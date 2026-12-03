@@ -29,75 +29,23 @@
         if (typeof escapeHtml === "function") {
             return escapeHtml;
         }
-        return (raw) => String(raw || "");
+        return window.NMPSharedApi.escapeHtml;
     }
 
     function fieldMarkupFactory(createFieldMarkup, escapeHtml) {
-        if (typeof createFieldMarkup === "function") {
-            return createFieldMarkup;
-        }
-        return (key, label, value, wide = false) => `
-            <label class="field ${wide ? "wide" : ""}">
-                <span>${escapeHtml(label)}</span>
-                <input name="${escapeHtml(key)}" value="${escapeHtml(value)}">
-            </label>
-        `;
+        return typeof createFieldMarkup === "function" ? createFieldMarkup : (key, label, value, wide = false) => window.NMPSharedUi.createFieldMarkup({ key, label, value, wide, escapeHtml });
     }
 
     function actionButtonFactory(escapeHtml) {
-        const shared = window.NMPSharedUi?.formControls?.createActionButtonMarkup;
-        if (typeof shared === "function") {
-            return (options = {}) => shared({
-                ...options,
-                escapeHtml,
-                escapeAttribute: escapeHtml,
-            });
-        }
-        return (options = {}) => {
-            const className = String(options.className || "toolbar-btn").trim() || "toolbar-btn";
-            const type = String(options.type || "button").trim() || "button";
-            const action = String(options.action || "").trim();
-            const label = String(options.label || "").trim();
-            return `
-                <button class="${escapeHtml(className)}" type="${escapeHtml(type)}" ${action ? `data-action="${escapeHtml(action)}"` : ""}>
-                    ${escapeHtml(label)}
-                </button>
-            `;
-        };
+        return (options = {}) => window.NMPSharedUi.formControls.createActionButtonMarkup({ ...options, escapeHtml, escapeAttribute: escapeHtml });
     }
 
     function iconActionButtonFactory(escapeHtml) {
-        const shared = window.NMPSharedUi?.formControls?.createIconActionButtonMarkup;
-        if (typeof shared === "function") {
-            return (options = {}) => shared({
-                ...options,
-                escapeHtml,
-                escapeAttribute: escapeHtml,
-            });
-        }
-        const createActionButton = actionButtonFactory(escapeHtml);
-        return (options = {}) => createActionButton({
-            ...options,
-            className: options.danger ? "inventory-action-btn danger" : "inventory-action-btn",
-            showIcon: false,
-        });
+        return (options = {}) => window.NMPSharedUi.formControls.createIconActionButtonMarkup({ ...options, escapeHtml, escapeAttribute: escapeHtml });
     }
 
     function modalActionsFactory(escapeHtml) {
-        const shared = window.NMPSharedUi?.formControls?.createModalActionsMarkup;
-        if (typeof shared === "function") {
-            return (options = {}) => shared({
-                ...options,
-                escapeHtml,
-                escapeAttribute: escapeHtml,
-            });
-        }
-        const createActionButton = actionButtonFactory(escapeHtml);
-        return (options = {}) => {
-            const buttons = Array.isArray(options.buttons) ? options.buttons : [];
-            const className = ["modal-actions", String(options.className || "").trim()].filter(Boolean).join(" ");
-            return `<div class="${escapeHtml(className)}">${buttons.map((button) => createActionButton(button)).join("")}</div>`;
-        };
+        return (options = {}) => window.NMPSharedUi.formControls.createModalActionsMarkup({ ...options, escapeHtml, escapeAttribute: escapeHtml });
     }
 
     function buildRolesModalMarkup(options = {}) {
@@ -180,6 +128,8 @@
         const escapeHtml = htmlEscapeFactory(options.escapeHtml);
         const createFieldMarkup = fieldMarkupFactory(options.createFieldMarkup, escapeHtml);
         const createModalActions = modalActionsFactory(escapeHtml);
+        const field = window.NMPSharedUi.createFieldMarkup;
+        const controls = window.NMPSharedUi.formControls;
         const role = options.role || null;
         const modules = asArray(options.modules).filter((module) => normalizeText(module?.code).toLowerCase() !== "admin");
         const selected = new Set(Array.isArray(role?.module_codes) ? role.module_codes : []);
@@ -200,22 +150,22 @@
             const hasModule = selected.has(module.code);
             const currentPermissions = Array.from(modulePermissions);
             const profile = !hasModule ? "none" : (moduleProfiles.find(([, , permissions]) => samePermissions(currentPermissions, permissions))?.[0] || "custom");
-            const profileOptions = [
-                ...moduleProfiles.map(([code, label]) => `<option value="${code}" ${profile === code ? "selected" : ""}>${label}</option>`),
-                `<option value="custom" ${profile === "custom" ? "selected" : ""}>Personnalise</option>`,
-            ].join("");
+            const profileOptions = [...moduleProfiles.map(([value, label]) => ({ value, label })), {value:"custom",label:"Personnalise"}];
             const columns = module.code === "module_builder" ? CUSTOM_MODULE_PERMISSION_COLUMNS : ROLE_PERMISSION_COLUMNS;
-            const permissionChecks = columns.map(([code, label]) => `<label class="check-field"><input type="checkbox" name="role_permission_${escapeHtml(module.code)}" value="${escapeHtml(code)}" ${modulePermissions.has(code) ? "checked" : ""}><span>${escapeHtml(label)}</span></label>`).join("");
-            return `<section class="role-module-card"><div class="role-module-summary"><div><strong>${escapeHtml(`${module.label || ""}${suffix}`)}</strong><code>${escapeHtml(module.code)}</code></div><label class="field"><span>Niveau d'acces</span><select name="role_module_profile_${escapeHtml(module.code)}">${profileOptions}</select></label></div><details class="role-module-details"><summary>Droits detailles</summary><div class="role-permission-grid">${permissionChecks}</div></details></section>`;
+            const permissionChecks = columns.map(([code, label]) => field({
+                key: 'role_permission_'+module.code, label, inputType: "checkbox", checked: modulePermissions.has(code), checkedValue: code, uncheckedValue: null,
+            })).join("");
+            return `<section class="role-module-card"><div class="role-module-summary"><div><strong>${escapeHtml(`${module.label || ""}${suffix}`)}</strong><code>${escapeHtml(module.code)}</code></div>${field({key:'role_module_profile_'+module.code,label:"Niveau d'acces",inputType:"select",value:profile,options:profileOptions})}</div><details class="role-module-details"><summary>Droits detailles</summary><div class="role-permission-grid">${permissionChecks}</div></details></section>`;
         }).join("");
         return `
             <form id="modal-role-form" class="modal-form" data-edit-code="${escapeHtml(role?.code || "")}" data-version-token="${escapeHtml(role?.version_token || "")}">
                 <div class="modal-settings-grid">
-                    ${createFieldMarkup("role_code", "Code role", role?.code || "")}
+                    ${field({key:"role_code",label:"Code role",value:role?.code||"",readOnly:Boolean(role?.code),required:true})}
                     ${createFieldMarkup("role_label", "Libelle role", role?.label || "")}
-                    <label class="field"><span>Modele global</span><select name="role_template"><option value="">Conserver les niveaux choisis</option><option value="administrator">Administrateur</option><option value="business_manager">Gestionnaire metier</option><option value="technician">Technicien</option><option value="reader">Lecteur</option></select></label>
+                    ${field({key:"role_template",label:"Modele global",inputType:"select",options:[{value:"",label:"Conserver les niveaux choisis"},...moduleProfiles.filter(([value])=>value!=="none").map(([value,label])=>({value,label}))]})}
                 </div>
                 <section class="role-access-intro"><strong>Acces aux modules</strong><p class="muted">Choisis un niveau par module. Une lecture ajoute automatiquement la lecture des modules relies, afin de consulter une fiche complete sans ouvrir de droits de modification. Le suivi reste propre au module : il exige la lecture et n'ajoute aucun droit de modification. Les administrateurs et proprietaires ne sont abonnes que par une case de suivi explicitement activee dans un role.</p></section>
+                ${buildRoleNavigationSection(options,role,modules)}
                 <div class="role-module-list">${moduleCards}</div>
                 ${createModalActions({
                     buttons: [
@@ -223,58 +173,46 @@
                         { preset: role ? "save" : "add", label: role ? "Enregistrer" : "Creer" },
                     ],
                 })}
-                <p id="modal-role-feedback" class="muted inventory-feedback"></p>
+                ${controls.createFeedbackMarkup({id:"modal-role-feedback",data:{feedback:""}})}
             </form>
         `;
     }
+    function buildRoleNavigationSection(options, role, modules) {
+        const ui = window.NMPSharedUi;
+        const field = ui.createFieldMarkup;
+        const all = Boolean(role && role.navigation_entity_codes == null);
+        const selected = new Set(role?.navigation_entity_codes || []);
+        const fields = Array.isArray(options.navigationEntities) ? [
+            field({key:'role_navigation_mode',label:'Entités visibles dans le menu',inputType:'select',value:all?'all':'selected',options:[{value:'selected',label:'Choisir les entités de ce rôle'},{value:'all',label:'Toutes les entités autorisées par les modules'}]}),
+            ...options.navigationEntities.map(entity=>field({key:'role_navigation_entity',label:entity.label,inputType:'checkbox',checkedValue:entity.code,checked:selected.has(entity.code),disabled:all,uncheckedValue:null,
+                help:(entity.modules || []).map(view=>modules.find(module=>module.code===view.module_code)?.label || view.module_code).join(', ') || 'Aucun module affecté'})),
+            '<p class="muted">Seuls les modules déjà autorisés apparaissent dans ces entités. Les droits des modules et l’accès aux fiches restent inchangés. Les sélections de plusieurs rôles se cumulent ; « Toutes les entités » conserve la visibilité globale.</p>',
+        ] : ['<p class="error-text" role="status">La liste des entités n’a pas pu être chargée. Rouvrez la liste des rôles pour réessayer ; les sélections existantes seront conservées.</p>',...(!role ? ['<input type="hidden" name="role_navigation_mode" value="selected">'] : [])];
+        return ui.formControls.createFormSectionMarkup({title:'Entités visibles pour ce rôle',fields});
+    }
+
+    function syncRoleNavigationMode(form) {
+        const all = form?.querySelector('[name="role_navigation_mode"]')?.value === 'all';
+        form?.querySelectorAll('[name="role_navigation_entity"]').forEach(control=>{control.disabled=all;});
+    }
+
     function buildUserFormMarkup(options = {}) {
         const escapeHtml = htmlEscapeFactory(options.escapeHtml);
-        const createFieldMarkup = fieldMarkupFactory(options.createFieldMarkup, escapeHtml);
-        const createModalActions = modalActionsFactory(escapeHtml);
         const user = options.user || null;
-        const roles = asArray(options.roles).map((role) => ({
-            code: String(role?.code || ""),
-            label: String(role?.label || ""),
-        }));
-        const selected = String((user?.role_codes || [])[0] || "");
-        const optionsMarkup = roles
-            .map((role) => `<option value="${escapeHtml(role.code)}" ${selected === role.code ? "selected" : ""}>${escapeHtml(role.label)}</option>`)
-            .join("");
-        const isEdit = Boolean(user && user.subject);
-        const subjectField = isEdit
-            ? `
-                <label class="field">
-                    <span>Identifiant</span>
-                    <input name="user_subject" value="${escapeHtml(user?.subject || "")}" disabled aria-disabled="true">
-                </label>
-            `
-            : createFieldMarkup("user_subject", "Identifiant", user?.subject || "");
-        return `
-            <form id="modal-user-form" class="modal-form" data-edit-subject="${escapeHtml(user?.subject || "")}" data-version-token="${escapeHtml(user?.version_token || "")}">
-                <div class="modal-settings-grid">
-                    ${subjectField}
-                    ${createFieldMarkup("user_label", "Libelle", user?.label || "")}
-                    ${createFieldMarkup("user_password", "Mot de passe", "")}
-                    <label class="field">
-                        <span>Role</span>
-                        <select name="user_role_code" required>
-                            <option value="">Choisir un role</option>
-                            ${optionsMarkup}
-                        </select>
-                    </label>
-                </div>
-                ${createModalActions({
-                    buttons: [
-                        { preset: "back", action: "admin-back-users" },
-                        {
-                            preset: user ? "save" : "add",
-                            label: user ? "Enregistrer" : "Creer",
-                        },
-                    ],
-                })}
-                <p id="modal-user-feedback" class="muted inventory-feedback"></p>
-            </form>
-        `;
+        const ui = window.NMPSharedUi;
+        const field = ui.createFieldMarkup;
+        const controls = ui.formControls;
+        const fields = [
+            field({ key: "user_subject", label: "Identifiant", value: user?.subject || "", readOnly: Boolean(user?.subject), required: !user?.subject }),
+            field({ key: "user_label", label: "Libelle", value: user?.label || "" }),
+            field({ key: "user_password", label: "Mot de passe", inputType: "password", autocomplete: "new-password", value: "" }),
+            field({ key: "user_role_code", label: "Role", inputType: "select", required: true, value: (user?.role_codes || [])[0] || "", options: [{value:"",label:"Choisir un role"}, ...asArray(options.roles).map(role => ({value:role.code,label:role.label}))] }),
+        ];
+        return `<form id="modal-user-form" class="modal-form" data-edit-subject="${escapeHtml(user?.subject || "")}" data-version-token="${escapeHtml(user?.version_token || "")}">
+            ${controls.createFormSectionMarkup({ title: "Compte utilisateur", fields })}
+            ${controls.createModalActionsMarkup({ buttons: [{preset:"back",action:"admin-back-users"},{preset:user?"save":"add",label:user?"Enregistrer":"Creer"}] })}
+            ${controls.createFeedbackMarkup({id:"modal-user-feedback",data:{feedback:""}})}
+        </form>`;
     }
 
     function parseRoleForm(form) {
@@ -310,6 +248,7 @@
                 label: normalizeText(formData.get("role_label")),
                 module_codes: moduleCodes,
                 module_permissions: modulePermissions,
+                ...(formData.get('role_navigation_mode') ? {navigation_entity_codes:formData.get('role_navigation_mode') === 'all' ? null : Array.from(form.querySelectorAll('input[name="role_navigation_entity"]:checked'),control=>control.value)} : {}),
                 is_system: false,
                 sort_order: 100,
                 version_token: normalizeText(form?.dataset?.versionToken),
@@ -407,6 +346,7 @@
         syncRolePermissionProfile,
         syncRolePermissionCheckbox,
         syncRoleTemplate,
+        syncRoleNavigationMode,
         parseUserForm,
     };
 })();

@@ -2,6 +2,11 @@
 
 import json
 
+FOLLOWUP = "Suivi uniquement"
+HARDWARE = "Achat de matériel"
+RENEWAL = "Renouvellement d’un engagement"
+LEGACY_HARDWARE = "Circuit d'achat"
+
 from monitoring.services.automation_engine import normalize_rules, normalize_validation_rules
 from monitoring.storage.mariadb_manager import MariaDBFileManager
 
@@ -37,13 +42,23 @@ def quote_rules(relation_id):
         rule("devis_brouillon", "mail_prepared", [condition("statut", "Brouillon")], [status("À valider")]),
         rule("devis_date_envoi", "mail_sent", active, [date("date_envoi", "sent_at")]),
         rule("devis_en_attente", "mail_sent", active + [condition("statut", "Devis reçu", "not_equals")],
-             [status("En attente du devis"), order(False, ["Brouillon"], sent)]),
+             [status("En attente du devis")]),
         rule("reception_devis_date", "document_linked", active, [date("date_reception_devis", "linked_at"), status("Devis reçu")]),
-        rule("devis_commande", "document_linked", active + [condition("suite_demande", "Circuit d'achat")],
-             [order(True, ["Brouillon", "Demande de devis"], received)]),
         rule("devis_information_suivi", "document_linked", active + [condition("suite_demande", "Suivi uniquement")],
              [{"type": "show_information", "value": "Le devis a été enregistré. Cette demande est en « Suivi uniquement ». Aucune commande ne sera créée à la réception de ce devis."}]),
-    ]
+        rule("devis_information_renouvellement", "document_linked", active + [condition("suite_demande", RENEWAL)],
+             [{"type": "show_information", "value": "Le devis de renouvellement a été enregistré. Aucune commande n’est créée et le contrat n’est pas renouvelé automatiquement. Après confirmation, actualisez l’échéance du même engagement et son statut ; l’historique est conservé."}]),
+    ] + [item for index, destination in enumerate((HARDWARE, LEGACY_HARDWARE)) for item in (
+        rule("devis_commande" if index == 0 else "devis_commande_legacy", "document_linked",
+             active + [condition("suite_demande", destination), condition("categorie", "Logiciel ou service", "not_equals")],
+             [order(True, ["Brouillon", "Demande de devis"], received)]),
+        rule(f"devis_commande_en_attente_{index}", "mail_sent",
+             active + [condition("suite_demande", destination), condition("categorie", "Logiciel ou service", "not_equals"), condition("statut", "Devis reçu", "not_equals")],
+             [order(False, ["Brouillon"], sent)]),
+        rule(f"devis_information_materiel_{index}", "document_linked",
+             active + [condition("suite_demande", destination), condition("categorie", "Logiciel ou service")],
+             [{"type": "show_information", "value": "Aucune commande n’est créée pour la catégorie « Logiciel ou service ». Choisissez le suivi seul ou le renouvellement d’un engagement ; les commandes sont réservées au matériel."}]),
+    )]
 
 
 def quote_validation_rules():
@@ -55,7 +70,11 @@ def quote_validation_rules():
         {"id": "devis_statut_recu_apres_envoi", "enabled": True,
          "condition": {"field_key": "statut", "operator": "equals", "value": "Devis reçu"},
          "required_field_keys": ["date_envoi"], "message": message},
-    ]
+    ] + [{"id": f"devis_materiel_champs_{index}", "enabled": True,
+          "condition": {"field_key": "suite_demande", "operator": "equals", "value": destination},
+          "required_field_keys": ["categorie", "mode_achat"],
+          "message": "Pour un achat de matériel, renseignez la catégorie et le mode d’achat."}
+         for index, destination in enumerate((HARDWARE, LEGACY_HARDWARE))]
 
 
 def install():

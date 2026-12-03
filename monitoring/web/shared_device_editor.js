@@ -5,12 +5,8 @@
 
     function text(value) { return String(value ?? ""); }
     function escapeHtml(value) { return text(value).replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll('"', "&quot;").replaceAll("'", "&#39;"); }
-    function field({ key, label, value = "", kind = "text", choices = [], wide = false, placeholder = "" }) {
-        const className = `field ${wide ? "wide" : ""}`;
-        if (kind === "choice") return `<label class="${className}"><span>${escapeHtml(label)}</span><select name="${escapeHtml(key)}">${choices.map((choice) => `<option value="${escapeHtml(choice.value ?? choice)}" ${text(choice.value ?? choice) === text(value) ? "selected" : ""}>${escapeHtml(choice.label ?? choice)}</option>`).join("")}</select></label>`;
-        if (kind === "checkbox") return `<label class="check-field ${wide ? "wide" : ""}"><input name="${escapeHtml(key)}" type="hidden" value="false"><input name="${escapeHtml(key)}" type="checkbox" value="true" ${["1", "true", "yes", "oui", "on"].includes(text(value).trim().toLowerCase()) ? "checked" : ""}><span>${escapeHtml(label)}</span></label>`;
-        if (kind === "textarea") return `<label class="${className}"><span>${escapeHtml(label)}</span><textarea name="${escapeHtml(key)}" placeholder="${escapeHtml(placeholder)}">${escapeHtml(value)}</textarea></label>`;
-        return `<label class="${className}"><span>${escapeHtml(label)}</span><input name="${escapeHtml(key)}" type="${kind === "url" ? "url" : (kind === "password" ? "password" : "text")}" value="${escapeHtml(value)}" placeholder="${escapeHtml(placeholder)}"></label>`;
+    function field({ key, label, value = "", kind = "text", choices = [], wide = false, placeholder = "", uncheckedValue }) {
+        return window.NMPSharedUi.createFieldMarkup({ key, label, value, inputType: kind, options: kind === "choice" ? choices : null, wide, placeholder, uncheckedValue, escapeHtml });
     }
 
     function schemaFieldKeys(schema) {
@@ -62,7 +58,7 @@
             const choices = text(definition?.options).split(",").map((value) => value.trim()).filter(Boolean);
             fields.push(field({ key: `custom:${key}`, label: text(definition?.label) || key, value: current.custom_data?.[key] ?? definition?.default_value ?? "", kind: kind === "choice" && choices.length ? "choice" : (kind === "textarea" ? "textarea" : "text"), choices, wide: kind === "textarea" }));
         });
-        return `<div class="modal-grid" data-shared-device-fields="true">${fields.join("")}</div>`;
+        return `<section data-shared-device-fields="true">${window.NMPSharedUi.formControls.createFormSectionMarkup({ title: "Informations de l’équipement", fields })}</section>`;
     }
 
     function remotePluginButtonsMarkup(device, schema) {
@@ -78,12 +74,11 @@
             const label = text(action.label || plugin?.title || remote.actionLabel(builtin)).trim();
             const title = available ? `Se connecter avec ${label}`
                 : (builtin === "ssh" ? "Adresse IP manquante pour ouvrir SSH." : status.message);
-            return `<button class="type-schema-action-tile device-remote-plugin" type="button"
-                data-device-remote-action="${escapeHtml(action.action_key)}"
-                title="${escapeHtml(title)}" aria-label="${escapeHtml(title)}" ${available ? "" : "disabled"}>
-                <span class="type-schema-action-badge">${escapeHtml(plugin?.badge || builtin.toUpperCase())}</span>
-                <span class="type-schema-action-label">${escapeHtml(label)}</span>
-            </button>`;
+            return window.NMPSharedUi.formControls.createActionButtonMarkup({
+                className: "type-schema-action-tile device-remote-plugin", type: "button", label, title,
+                data: { device_remote_action: action.action_key }, attrs: { "aria-label": title }, disabled: !available,
+                iconHtml: `<span class="type-schema-action-badge">${escapeHtml(plugin?.badge || builtin.toUpperCase())}</span>`,
+            });
         }).join("");
     }
 
@@ -116,13 +111,14 @@
             ? schemaSupportsNotifications
             : Boolean(options.notificationsEnabled);
         const notifyMarkup = notificationsEnabled
-            ? `<label class="check-field"><input name="notify" type="checkbox" ${current.notify ? "checked" : ""}><span>Alertes changement actives</span></label>`
+            ? field({ key: "notify", label: "Alertes changement actives", kind: "checkbox", value: current.notify, uncheckedValue: null })
             : "";
         const pluginButtons = options.remoteActionsEnabled ? remotePluginButtonsMarkup(current, schema) : "";
         const pluginMarkup = options.remoteActionsEnabled
             ? `<section class="inventory-subsection" data-device-remote-plugins="true" ${pluginButtons ? "" : "hidden"}><h4>Prise en main a distance</h4><div class="type-schema-plugin-catalog" data-device-remote-plugin-list="true">${pluginButtons}</div></section>`
             : "";
-        return `<form id="${escapeHtml(formId)}" class="modal-form" data-shared-device-editor="true">${pluginMarkup}${fieldsMarkup(current, schema, options)}<section data-device-access-credentials></section>${notifyMarkup}<p id="${escapeHtml(feedbackId)}" class="muted inventory-feedback"></p><div class="modal-actions"><button class="toolbar-btn" type="button" data-action="modal:close">Annuler</button><button class="primary-btn" type="submit">${escapeHtml(submitLabel)}</button></div></form>`;
+        const controls = window.NMPSharedUi.formControls;
+        return `<form id="${escapeHtml(formId)}" class="modal-form" data-shared-device-editor="true">${pluginMarkup}${fieldsMarkup(current, schema, options)}<section data-device-access-credentials></section>${notifyMarkup}${controls.createFeedbackMarkup({ id: feedbackId, data: { feedback: "" } })}${controls.createModalActionsMarkup({ buttons: [{ preset: "cancel" }, { preset: "save", label: submitLabel }] })}</form>`;
     }
 
     function refreshFields(form, current, schema, options = {}) {

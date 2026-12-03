@@ -2,13 +2,76 @@
 
 import json
 import re
+import uuid
 from collections.abc import Callable
+from pathlib import Path
 
 from monitoring.services.custom_service_schema import CUSTOM_SERVICE_CREDENTIAL_PURGE_KEYS
 
 _RESERVED_FOLDER_NAMES = {"CON", "PRN", "AUX", "NUL"} | {
     f"{prefix}{index}" for prefix in ("COM", "LPT") for index in range(1, 10)
 }
+
+
+def journal_document_event(store, *, service_code: str, record_id: str, row: dict,
+                           event_type: str, actor: str, physical: bool = False) -> None:
+    """Keep document provenance in the existing transactional execution journal."""
+    saver = getattr(store, "save_automation_execution_log", None)
+    if callable(saver):
+        saver(service_code=service_code, record_id=record_id, rule_id="",
+              event_type=event_type, actions=[{
+                  "type": event_type, "file_id": row["id"], "filename": row["filename"],
+                  "category": row["category"], "actor": actor, "physical": physical,
+              }])
+
+
+def remove_record_document(store, *, service: dict, record_id: str, file_id: str,
+                           actor: str, resolve_target: Callable | None = None) -> None:
+    """Detach under the source lock; restore a staged physical file on DB failure.
+
+    No business fields or relations are reverted by withdrawing a document.
+    A crash can leave a .itops-delete-* file for operator recovery; it is never
+    purged by a background job. Filesystem and MariaDB have no common commit.
+    """
+    target = staged = None
+    try:
+        with store.document_link_transaction(service_code=service["code"], record_id=record_id) as transaction:
+            if transaction is None:
+                raise LookupError("Fiche introuvable.")
+            row = transaction.get_linked_file(file_id=file_id)
+            if not row or (row["owner_kind"], row["module_code"], row["owner_id"]) != (
+                "custom_service_record", service["code"], record_id
+            ):
+                raise LookupError("Lien documentaire introuvable.")
+            guard = getattr(transaction, "require_no_sending_record_reminder", None)
+            if callable(guard):
+                guard(module_code=service["code"], record_id=record_id)
+            if resolve_target is not None:
+                target = Path(resolve_target(row))
+                if target.exists():
+                    if not target.is_file():
+                        raise ValueError("Le document hébergé ne désigne pas un fichier.")
+                    staged = target.with_name(f".itops-delete-{uuid.uuid4().hex}")
+                    target.rename(staged)
+            transaction.delete_linked_file(file_id=file_id)
+            journal_document_event(transaction, service_code=service["code"], record_id=record_id,
+                                   row=row, event_type="document_unlinked", actor=actor,
+                                   physical=resolve_target is not None)
+    except BaseException:
+        if staged is not None and staged.exists():
+            # Do not overwrite a file concurrently deposited at the former path.
+            if target.exists():
+                raise OSError(f"Restauration du document bloquée : fichier conservé dans {staged}.")
+            try:
+                staged.rename(target)
+            except OSError as exc:
+                raise OSError(f"Restauration impossible : fichier conservé dans {staged}.") from exc
+        raise
+    if staged is not None:
+        try:
+            staged.unlink()
+        except OSError as exc:
+            raise OSError(f"Lien supprimé ; fichier à nettoyer manuellement : {staged}.") from exc
 
 
 def document_entries(service: dict) -> list[dict]:

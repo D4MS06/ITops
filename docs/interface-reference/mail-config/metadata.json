@@ -1,0 +1,25 @@
+{
+  "stage": "mail-config",
+  "baselineRevision": "fb355a2a43d80db9594dae4f04b1c9fe6b2b41dd",
+  "startedAt": "2026-12-03T07:43:10.976Z",
+  "status": "passed",
+  "fixtureServer": "loopback, GET only, no production session",
+  "captures": [
+    "itops-module-mail-light-390.png",
+    "itops-module-mail-light-390-saved-template.png",
+    "itops-module-mail-light-390-edited-template.png",
+    "itops-module-mail-light-1440.png",
+    "itops-module-mail-light-1440-saved-template.png",
+    "itops-module-mail-light-1440-edited-template.png",
+    "itops-module-mail-dark-390.png",
+    "itops-module-mail-dark-390-saved-template.png",
+    "itops-module-mail-dark-390-edited-template.png",
+    "itops-module-mail-dark-1440.png",
+    "itops-module-mail-dark-1440-saved-template.png",
+    "itops-module-mail-dark-1440-edited-template.png"
+  ],
+  "zoom": "720 CSS pixels at scale 2 for a 1440 pixel image; layout equivalent to 200 percent",
+  "scenarios": [
+    "module-mail"
+  ]
+}

@@ -3,6 +3,7 @@
 Lire ce fichier pour orienter une intervention, puis consulter uniquement les documents lies au besoin.
 
 - [ARCHITECTURE.md](ARCHITECTURE.md) - couches, frontieres et composants structurants. A lire avant un changement transversal.
+- [INTERFACE_MIGRATION.md](INTERFACE_MIGRATION.md) - migration graphique par composants partages ; phases 0 a 6, evolutions ergonomiques et audit de consolidation du 2 decembre ; plan sequentiel, nettoyage, recette reproductible et limites de validation authentifiee.
 - [CONVENTIONS.md](CONVENTIONS.md) - contrats techniques et pratiques appliquees. A lire avant de creer une route, un service ou un composant partage.
 - [CURRENT_STATE.md](CURRENT_STATE.md) - fonctions confirmees, limites et renvois. A lire pour estimer le perimetre reel.
 - [ROADMAP.md](ROADMAP.md) - travaux explicitement restants ou proposes. A lire pour une evolution non encore implementee.

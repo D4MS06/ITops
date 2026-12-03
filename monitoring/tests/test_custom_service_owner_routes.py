@@ -1,5 +1,6 @@
 import base64
 import importlib
+import json
 from types import SimpleNamespace
 
 from fastapi import FastAPI
@@ -70,6 +71,39 @@ def _client():
         lambda: SimpleNamespace(subject=actor["subject"]),
     )
     return TestClient(app), store, actor
+
+
+def test_module_dashboard_indicators_roundtrip_and_reject_invalid_filter():
+    client, store, _actor = _client()
+    payload = {'code': 'existing', 'label': 'Original', 'version_token': _custom_service_version_token(store.rows['existing']),
+               'fields': [{'field_key': 'status', 'label': 'Statut', 'field_kind': 'list', 'options': 'Actif,En attente', 'quick_filter': True}],
+               'tile_config': {'dashboard_indicators': [{'label': 'à traiter', 'field': 'status', 'value': 'En attente'}]}}
+    response = client.put('/admin/custom-services/existing', json=payload)
+    assert response.status_code == 200, response.text
+    assert response.json()['tile_config']['dashboard_indicators'][0]['id'] == 'indicator-0'
+    payload['version_token'] = response.json()['version_token']
+    payload['tile_config']['dashboard_indicators'][0]['field'] = 'password'
+    assert client.put('/admin/custom-services/existing', json=payload).status_code == 422
+    assert json.loads(store.rows['existing']['treeview_config'])['tile']['dashboard_indicators'][0]['field'] == 'status'
+
+
+def test_module_record_mail_settings_roundtrip_and_reject_foreign_template():
+    client, store, _actor = _client()
+    store.get_notification_template = lambda **kw: {"is_active": True, "module_code": "existing", "task_type": "record:preview"}
+    payload = {"code": "existing", "label": "Original", "version_token": _custom_service_version_token(store.rows["existing"]),
+               "tile_config": {"show_count": False, "record_mail": {"enabled": True, "template_code": "letter"}}}
+    response = client.put("/admin/custom-services/existing", json=payload)
+    assert response.status_code == 200, response.text
+    assert response.json()["tile_config"] == payload["tile_config"]
+    assert json.loads(store.rows["existing"]["treeview_config"])["tile"] == payload["tile_config"]
+    payload["version_token"] = response.json()["version_token"]
+    store.get_notification_template = lambda **kw: {"is_active": True, "module_code": "another", "task_type": "record:preview"}
+    assert client.put("/admin/custom-services/existing", json=payload).status_code == 422
+    assert json.loads(store.rows["existing"]["treeview_config"])["tile"]["record_mail"]["enabled"] is True
+    payload["tile_config"]["record_mail"]["enabled"] = False
+    disabled = client.put("/admin/custom-services/existing", json=payload)
+    assert disabled.status_code == 200, disabled.text
+    assert disabled.json()["tile_config"]["record_mail"]["enabled"] is False
 
 
 def test_create_rejects_existing_code_without_changing_its_definition():

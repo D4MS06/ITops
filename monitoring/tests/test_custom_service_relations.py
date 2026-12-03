@@ -1146,6 +1146,7 @@ def test_delete_custom_service_cleans_incoming_outgoing_relations_and_links():
 
 def test_delete_local_custom_record_cleans_relation_links(monkeypatch):
     manager = _make_manager_stub()
+    manager.require_no_sending_record_reminder = lambda **_kwargs: None
     conn = _FakeConn(rowcounts={"UPDATE custom_service_records": 0})
     manager._ensure_database = lambda: None
     manager._connect = lambda: conn
@@ -1168,6 +1169,7 @@ def test_delete_local_custom_record_cleans_relation_links(monkeypatch):
 
 def test_delete_target_record_keeps_a_relation_history_event_for_the_source_record(monkeypatch):
     manager = _make_manager_stub()
+    manager.require_no_sending_record_reminder = lambda **_kwargs: None
     conn = _FakeConn(
         fetchall_values=[[(19, "copieur-1", "site-1", "copieurs")]],
         rowcounts={"UPDATE custom_service_records": 0},

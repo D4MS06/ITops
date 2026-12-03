@@ -2,9 +2,36 @@
 
 from __future__ import annotations
 
+import json
 import re
 
 from monitoring.services.custom_service_schema import CUSTOM_SERVICE_CREDENTIAL_PURGE_KEYS
+
+
+def record_mail_config(service: dict) -> dict:
+    """One opt-in capability shared by every custom module."""
+    tile = service.get("tile_config")
+    if not isinstance(tile, dict):
+        try:
+            config = json.loads(service.get("treeview_config") or "{}")
+            tile = config.get("tile", {}) if isinstance(config, dict) else {}
+        except (TypeError, ValueError):
+            tile = {}
+    value = tile.get("record_mail", {}) if isinstance(tile, dict) else {}
+    value = value if isinstance(value, dict) else {}
+    return {"enabled": value.get("enabled") is True,
+            "template_code": str(value.get("template_code") or "").strip().lower()}
+
+
+def validate_record_mail_config(store, *, service_code: str, value: object) -> dict:
+    if not isinstance(value, dict) or not isinstance(value.get("enabled", False), bool):
+        raise ValueError("La configuration des courriers doit contenir une activation booléenne.")
+    result = record_mail_config({"tile_config": {"record_mail": value}})
+    if result["enabled"] and result["template_code"]:
+        template = store.get_notification_template(code=result["template_code"])
+        if not template or not template.get("is_active") or template.get("module_code") != service_code or template.get("task_type") != "record:preview":
+            raise ValueError("Choisissez un modèle de courrier actif rattaché à ce module.")
+    return result
 
 
 def select_active_mail_template(rows: list[dict], *, module_code: str, task_type: str) -> dict | None:

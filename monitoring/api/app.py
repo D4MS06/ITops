@@ -23,13 +23,16 @@ import unicodedata
 from http.cookies import SimpleCookie
 from datetime import datetime, timedelta, timezone
 from queue import Empty, Queue
-from contextlib import asynccontextmanager, suppress
+from contextlib import asynccontextmanager, nullcontext, suppress
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Optional
 import threading
 
 import httpx
+from monitoring.services.navigation_entities import SETTINGS_KEY as NAVIGATION_SETTINGS_KEY, module_filter_catalog, normalize_entities, visible_entities, validate_role_entities
+from monitoring.services.dashboard_overview import build_dashboard_overview, normalize_dashboard_indicators, network_equipment_overview, directory_agents_overview
+from monitoring.storage.mariadb_settings import MariaDBSettingsStore
 from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request, WebSocket, WebSocketDisconnect, status
 from fastapi.responses import FileResponse, RedirectResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
@@ -52,12 +55,24 @@ from monitoring.services.module_notifications import (
     ModuleNotificationBlocked,
     automation_task_spec,
     module_followup_recipients,
+    scheduled_notification_identity,
+    scheduled_notification_is_current,
 )
-from monitoring.services.mail_templates import edited_record_mail, record_template_fields, render_mail_template_text, render_record_preview
+from monitoring.services.record_reminders import (
+    REMINDER_ACTION,
+    REMINDER_NOTIFICATION_FIELD,
+    process_record_reminders,
+    reminder_notification_cycle,
+    reminder_block_reason,
+    require_current_reminder,
+    sync_record_reminders,
+)
+from monitoring.services.mail_templates import edited_record_mail, record_template_fields, render_mail_template_text, render_record_preview, record_mail_config, validate_record_mail_config
 from monitoring.services.followup_requests import sync_followup_reminder
 from monitoring.services.provider_requests import MAIL_ACTIONS, ProviderRequestError, normalize_email_address, prepare_mail_provider_request
 from monitoring.services.password_inventory import build_password_inventory
 from monitoring.api.schemas import (
+    NavigationEntitiesRequest,
     AuthStatusResponse,
     AdminModuleActivationRequest,
     AdminModuleResponse,
@@ -142,6 +157,7 @@ from monitoring.api.schemas import (
     RecordTemplatePreviewRequest,
     RecordMailPrepare,
     RecordMailEdit,
+    RecordReminderDecision,
     NotificationTaskResponse,
     NotificationTaskStatusUpdateRequest,
     NotificationTaskUpdateRequest,
@@ -219,13 +235,15 @@ from monitoring.services.automation_engine import (
     normalize_validation_rules,
     validate_conditional_rules,
 )
-from monitoring.services.linked_record_automation import write_linked_record
+from monitoring.services.linked_record_automation import create_record_with_relations, record_write_transaction, write_linked_record
 from monitoring.services.custom_service_documents import (
     document_entries,
     document_category,
     list_record_documents,
     validate_document_sources,
     resolve_document_folder,
+    journal_document_event,
+    remove_record_document,
 )
 from monitoring.services.custom_service_schema import (
     CUSTOM_SERVICE_CREDENTIAL_LOGIN_KEY,
@@ -240,7 +258,7 @@ from monitoring.services.custom_service_schema import (
     validate_record_values,
 )
 from monitoring.services.custom_service_history import build_field_history_events
-from monitoring.services.custom_service_index import backfill_record_index
+from monitoring.services.custom_service_index import backfill_record_index, normalize_record_query_filters
 from monitoring.services.service_fields_import import (
     infer_service_fields_from_rows,
     infer_shared_list_items_from_rows,
@@ -768,7 +786,7 @@ def _automation_task_recipient_spec(task: dict) -> tuple[str, str]:
 def _automation_email_recipients(services: ApiServices, task: dict) -> list[str]:
     """Resolve an automation recipient when delivery occurs."""
     kind, value = _automation_task_recipient_spec(task)
-    if kind == "module_followup":
+    if kind == "module_followup" or task.get("trigger_field_key") == REMINDER_NOTIFICATION_FIELD:
         return module_followup_recipients(
             services.logs, service_code=str(task.get("source_service_code") or ""),
             record_id=str(task.get("source_record_id") or ""),
@@ -862,21 +880,39 @@ def _execute_notification_task(services: ApiServices, task: dict) -> dict:
     updater = getattr(services.logs, "set_notification_task_status", None)
     if not callable(updater):
         raise RuntimeError("Mise a jour des taches notification indisponible.")
+    guarded_date = task.get("trigger_field_key") == "automation" and str(task.get("trigger_value") or "").startswith("scheduled-")
+    if task.get("trigger_field_key") == REMINDER_NOTIFICATION_FIELD or guarded_date:
+        if not services.logs.claim_notification_task(task_id=task_id):
+            raise ValueError("Cette notification a déjà été prise en charge. Actualisez la liste.")
     if str(task.get("trigger_field_key") or "") == "followup_request":
         getter = getattr(services.logs, "get_provider_request", None)
         followup = getter(request_id=str(task.get("trigger_value") or "")) if callable(getter) else None
         if not followup or str(followup.get("status") or "").lower() not in {"sent", "partial"}:
             return dict(updater(task_id=task_id, status="cancelled") or {})
     try:
+        if guarded_date and not scheduled_notification_is_current(services.logs, task):
+            return dict(updater(task_id=task_id, status="cancelled") or {})
+        if task.get("trigger_field_key") == REMINDER_NOTIFICATION_FIELD:
+            request_id, _, expected_revision = str(task.get("trigger_value") or "").partition(":")
+            request = services.logs.get_provider_request(request_id=request_id)
+            if (not request or request["status"] != "awaiting_approval"
+                    or str(reminder_notification_cycle(request)) != expected_revision
+                    or reminder_block_reason(services.logs, request)):
+                return dict(updater(task_id=task_id, status="cancelled") or {})
         recipients = _automation_email_recipients(services, task)
         recipient_kind, _ = _automation_task_recipient_spec(task)
         if recipient_kind and not recipients:
             raise ModuleNotificationBlocked("Aucun destinataire valide et autorisé pour cette notification. Vérifiez son paramétrage.")
-    except ModuleNotificationBlocked:
+        title, message = _render_notification_task_message(services, task)
+    except ValueError:
         updater(task_id=task_id, status="blocked")
         raise
-    title, message = _render_notification_task_message(services, task)
-    send_alert_email(title, message, settings=services.settings_service.get(), recipients=recipients or None)
+    try:
+        send_alert_email(title, message, settings=services.settings_service.get(), recipients=recipients or None)
+    except Exception:
+        if task.get("trigger_field_key") == REMINDER_NOTIFICATION_FIELD or guarded_date:
+            updater(task_id=task_id, status="delivery_unknown")
+        raise
     return dict(updater(task_id=task_id, status="sent") or {})
 
 
@@ -886,7 +922,6 @@ def _run_custom_service_automation_processor(services: ApiServices) -> None:
     lister = getattr(logs, "list_custom_services", None)
     records_lister = getattr(logs, "list_custom_service_records", None)
     saver = getattr(logs, "save_custom_service_record", None)
-    task_upserter = getattr(logs, "upsert_notification_task", None)
     if not all(callable(item) for item in (lister, records_lister, saver)):
         return
     for service in list(lister() or []):
@@ -899,25 +934,16 @@ def _run_custom_service_automation_processor(services: ApiServices) -> None:
             continue
         code = str(service.get("code") or "").strip().lower()
         for record in list(records_lister(service_code=code) or []):
-            values = dict(record.get("values") or {})
-            original_values = dict(values)
             record_id = str(record.get("id") or "")
-            def apply_action(action: dict) -> None:
-                kind = str(action.get("type") or "").strip().lower()
-                if kind == "set_field":
-                    values[str(action.get("field_key") or "").strip()] = str(action.get("value") or "")
-                elif kind in {"notify", "email", "create_task"} and callable(task_upserter):
-                    template = str(action.get("template_type") or "").strip()
-                    task_upserter(source_service_code=code, source_record_id=record_id, trigger_field_key="automation", trigger_value=f"scheduled:{template}:{kind}:{str(action.get('recipient_kind') or '')}:{str(action.get('recipient_value') or '')}", title=f"Automatisation - {service.get('label') or code}", message=f"Regle planifiee appliquee a la fiche {record_id}.", due_at=datetime.now().strftime("%Y-%m-%d %H:%M:%S"))
             try:
-                results = execute_rules(rules, event={"type": "scheduled", "source": "scheduler", "updated_at": str(record.get("updated_at") or "")}, values=values, apply_action=apply_action)
-                if values != original_values:
-                    saver(service_code=code, record_id=record_id, values=values, children=list(record.get("children") or []), change_source="automation")
-                log_saver = getattr(logs, "save_automation_execution_log", None)
-                if callable(log_saver):
-                    for result in results:
-                        if result.matched or result.error:
-                            log_saver(service_code=code, record_id=record_id, rule_id=result.rule_id, event_type="scheduled", actions=result.actions, status="error" if result.error else "success", error=result.error)
+                transaction = getattr(logs, "record_automation_transaction", None)
+                with transaction(service_code=code, record_id=record_id) if callable(transaction) else nullcontext(logs) as store:
+                    if store is None:
+                        continue
+                    current = store.list_custom_service_records(service_code=code, record_id=record_id)[0] if callable(transaction) else record
+                    definition = store.get_custom_service(code=code) if callable(transaction) else service
+                    _execute_custom_service_automation_event(store, service=definition, record=current, actor="automation",
+                        event={"type": "scheduled", "source": "scheduler", "updated_at": str(current.get("updated_at") or "")})
             except Exception:
                 # One malformed module must not stop the notification worker.
                 continue
@@ -931,12 +957,16 @@ async def _run_notification_task_processor(services: ApiServices) -> None:
             if not callable(lister):
                 continue
             now = datetime.now()
+            now_utc = datetime.now(timezone.utc).replace(tzinfo=None)
+            if callable(getattr(services.logs, "list_record_mail_reminders", None)):
+                await asyncio.to_thread(process_record_reminders, services.logs)
             await asyncio.to_thread(_run_custom_service_automation_processor, services)
             pending_tasks = await asyncio.to_thread(lister, status_filter="pending", limit=100)
             due_tasks = [
                 dict(task or {})
                 for task in list(pending_tasks or [])
-                if (due_at := _notification_task_due_at(str((task or {}).get("due_at") or ""))) is not None and due_at <= now
+                if (due_at := _notification_task_due_at(str((task or {}).get("due_at") or ""))) is not None
+                and due_at <= (now_utc if task.get("trigger_field_key") == REMINDER_NOTIFICATION_FIELD else now)
             ]
             if not due_tasks:
                 continue
@@ -2102,6 +2132,7 @@ def _role_version_token(row: dict) -> str:
             "label": str(payload.get("label") or ""),
             "is_system": bool(payload.get("is_system", False)),
             "sort_order": int(payload.get("sort_order") or 0),
+            "navigation_entity_codes": sorted(payload["navigation_entity_codes"]) if isinstance(payload.get("navigation_entity_codes"),list) else None,
             "module_codes": sorted(str(item or "") for item in list(payload.get("module_codes") or [])),
             "module_permissions": {
                 str(code): sorted(str(permission or "") for permission in list(values or []))
@@ -6596,11 +6627,12 @@ def _execute_custom_service_automation_event(
             template = str(action.get("template_code") or action.get("template_type") or "").strip()
             title = str(action.get("title") or f"Automatisation - {service.get('label') or service_code}").strip()
             message = str(action.get("message") or f"Fiche {record_id} : action {kind}.").strip()
+            identity = scheduled_notification_identity(current_rule, initial_values) if event.get("type") == "scheduled" and current_rule.get("trigger", {}).get("type") == "date" else event.get("type", "")
             task_upserter(
                 source_service_code=service_code,
                 source_record_id=record_id,
                 trigger_field_key="automation",
-                trigger_value=f"{event.get('type', '')}:{template}:{kind}:{str(action.get('recipient_kind') or '')}:{str(action.get('recipient_value') or '')}",
+                trigger_value=f"{identity}:{template}:{kind}:{str(action.get('recipient_kind') or '')}:{str(action.get('recipient_value') or '')}",
                 title=title,
                 message=message,
                 due_at=str(action.get("due_at") or datetime.now().strftime("%Y-%m-%d %H:%M:%S")),
@@ -6620,9 +6652,12 @@ def _execute_custom_service_automation_event(
                 raise RuntimeError("Gestion des relations indisponible.")
             handler(service_code=service_code, record_id=record_id, relation_id=relation_id, linked_record_id=linked_record_id)
 
-    atomic = event.get("type") in {"document_linked", "mail_sent", "mail_prepared"}
+    atomic = bool(getattr(store, "_transaction_connection", None)) or event.get("type") in {"document_linked", "mail_sent", "mail_prepared"}
     try:
-        results = execute_rules(rules, event=event, values=values, old_values=old_values, apply_action=apply_action, atomic=atomic)
+        results = []
+        for index, raw_rule in enumerate(rules):
+            current_rule = {**raw_rule, "id": str(raw_rule.get("id") or index + 1)}
+            results.extend(execute_rules([current_rule], event=event, values=values, old_values=old_values, apply_action=apply_action, atomic=atomic))
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from exc
     if values != initial_values or event.get("type") == "document_linked":
@@ -6640,6 +6675,8 @@ def _execute_custom_service_automation_event(
             raise RuntimeError("Enregistrement de la fiche indisponible.")
         if callable(saver):
             record = saver(service_code=service_code, record_id=record_id, values=values, children=list(record.get("children") or []), change_source="automation", changed_by=actor)
+    if any(rule.get("trigger", {}).get("type") == "mail_followup" for rule in rules):
+        sync_record_reminders(store, service=service, record=record)
     log_saver = getattr(store, "save_automation_execution_log", None)
     if callable(log_saver):
         for result in results:
@@ -7508,6 +7545,12 @@ def _register_config_routes(app: FastAPI, get_services, require_session, require
         with api.logs.document_link_transaction(service_code=service_code, record_id=record_id) as store:
             if store is None:
                 raise HTTPException(status_code=404, detail="Fiche introuvable.")
+            guard = getattr(store, "require_no_sending_record_reminder", None)
+            if callable(guard):
+                try:
+                    guard(module_code=service_code, record_id=record_id)
+                except ValueError as exc:
+                    raise HTTPException(409, str(exc)) from exc
             category = _custom_record_document_category(payload.document_field_key)
             link_id = uuid.uuid4().hex
             row = store.upsert_linked_file(
@@ -7544,6 +7587,8 @@ def _register_config_routes(app: FastAPI, get_services, require_session, require
                 authorize=lambda code, permission: require_custom_service_permission(api=api, session=session, service_code=code, permission=permission),
                 actor=session.subject,
             )
+            journal_document_event(store, service_code=service_code, record_id=record_id,
+                                   row=row, event_type="document_linked", actor=session.subject)
             return {**row, "automation_information": updated["automation_information"]} if updated.get("automation_information") else dict(row)
 
     @app.delete("/admin/custom-services/{service_code}/records/{record_id}/document-links/{file_id}", response_model=MessageResponse)
@@ -7566,7 +7611,7 @@ def _register_config_routes(app: FastAPI, get_services, require_session, require
             "custom_service_record", service["code"], record_id
         ):
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Lien documentaire introuvable.")
-        if delete_physical_file:
+        def resolve_target(row):
             metadata = row.get("metadata") or {}
             if not metadata.get("root_id") or not metadata.get("path"):
                 raise HTTPException(409, "Emplacement du document inconnu. La dissociation reste possible.")
@@ -7575,15 +7620,19 @@ def _register_config_routes(app: FastAPI, get_services, require_session, require
             )
             if target != Path(row["stored_path"]):
                 raise HTTPException(409, "Le chemin de stockage du document a changé.")
-            try:
-                if target.exists() and not target.is_file():
-                    raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Le document heberge ne designe pas un fichier.")
-                target.unlink(missing_ok=True)
-            except PermissionError as exc:
-                raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=f"Droits insuffisants pour supprimer le fichier: {target}") from exc
-            except OSError as exc:
-                raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=f"Suppression du fichier impossible: {exc}") from exc
-        api.logs.delete_linked_file(file_id=str(file_id or "").strip())
+            return target
+
+        try:
+            remove_record_document(api.logs, service=service, record_id=record_id, file_id=file_id,
+                                   actor=session.subject, resolve_target=resolve_target if delete_physical_file else None)
+        except LookupError as exc:
+            raise HTTPException(404, str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(409, str(exc)) from exc
+        except PermissionError as exc:
+            raise HTTPException(403, "Droits insuffisants pour supprimer le fichier.") from exc
+        except OSError as exc:
+            raise HTTPException(500, f"Suppression du fichier impossible : {exc}") from exc
         return MessageResponse(message="Fichier et lien supprimes." if delete_physical_file else "Fichier dissocie de la fiche.")
 
     @app.get("/config-files/latest-download")
@@ -7848,8 +7897,13 @@ def _register_admin_routes(app: FastAPI, get_services, require_session) -> None:
         require_custom_service_permission(api=api, session=session, service_code=service_code, permission="update")
         require_relation_entity_permission(api=api, session=session, service_code=service_code)
 
+    def require_record_mail_enabled(api, service_code):
+        service = api.logs.get_custom_service(code=service_code)
+        if not service or not record_mail_config(service)["enabled"]:
+            raise HTTPException(409, "Les courriers depuis les fiches sont désactivés dans les paramètres de ce module.")
+
     def mail_linked_module(request):
-        if request and request.get("action_code") == "record_mail":
+        if request and request.get("action_code") in {"record_mail", REMINDER_ACTION}:
             return (request.get("original_values") or {}).get("linked_service_code", "")
         return ""
 
@@ -7858,17 +7912,21 @@ def _register_admin_routes(app: FastAPI, get_services, require_session) -> None:
         if linked:
             require_relation_entity_permission(api=api, session=session, service_code=linked)
 
-    def current_record_mail(api, session, service_code, record_id, revision=None):
-        draft = api.logs.get_provider_request(request_id=api.logs.record_mail_id(service_code, record_id))
+    def current_record_mail(api, session, service_code, record_id, revision=None, reminder_id=""):
+        draft = api.logs.get_provider_request(request_id=reminder_id or api.logs.record_mail_id(service_code, record_id))
+        if reminder_id and (not draft or draft["action_code"] != REMINDER_ACTION or draft["module_code"] != service_code or draft["record_id"] != record_id):
+            raise HTTPException(404, "Relance introuvable pour cette fiche.")
         require_mail_snapshot_access(api, session, draft)
         if revision is not None and revision != len(draft["events"] if draft else []):
             raise HTTPException(409, "Le courrier a changé. Rouvrez son aperçu.")
         return draft
 
-    def change_mail(api, session, service_code, record_id, action, revision, content=None):
+    def change_mail(api, session, service_code, record_id, action, revision, content=None, reminder_id=""):
         kwargs = dict(module_code=service_code, record_id=record_id, actor=session.subject,
                       action=action, revision=revision, content=content)
         try:
+            if reminder_id:
+                return api.logs.change_record_mail(**kwargs, reminder_id=reminder_id)
             event_type = {"prepare": "mail_prepared", "delivered": "mail_sent", "verified": "mail_sent"}.get(action)
             service = api.logs.get_custom_service(code=service_code) if event_type else None
             rules = _custom_service_config(service or {}).get("automation_rules", [])
@@ -7888,11 +7946,12 @@ def _register_admin_routes(app: FastAPI, get_services, require_session) -> None:
             raise HTTPException(409, str(exc)) from exc
 
     @app.get(mail_path)
-    def record_mail_context(service_code: str, record_id: str, api: ApiServices = Depends(get_services), session=Depends(require_session)):
+    def record_mail_context(service_code: str, record_id: str, reminder_id: str = "", api: ApiServices = Depends(get_services), session=Depends(require_session)):
         mail_access(api, session, service_code)
         templates = api.logs.list_notification_templates(module_code=service_code, task_type="record:preview", limit=1000)
-        draft = current_record_mail(api, session, service_code, record_id)
-        return {"templates": [{"code": t["code"], "label": t["label"]} for t in templates], "draft": draft}
+        draft = current_record_mail(api, session, service_code, record_id, reminder_id=reminder_id)
+        return {"templates": [{"code": t["code"], "label": t["label"]} for t in templates], "draft": draft,
+                "config": record_mail_config(api.logs.get_custom_service(code=service_code) or {})}
 
     def mail_template(api, service_code, code):
         template = api.logs.get_notification_template(code=code)
@@ -7901,9 +7960,10 @@ def _register_admin_routes(app: FastAPI, get_services, require_session) -> None:
         return template
 
     @app.post(mail_path + "/prepare")
-    def prepare_record_mail(service_code: str, record_id: str, payload: RecordMailPrepare, api: ApiServices = Depends(get_services), session=Depends(require_session)):
+    def prepare_record_mail(service_code: str, record_id: str, payload: RecordMailPrepare, reminder_id: str = "", api: ApiServices = Depends(get_services), session=Depends(require_session)):
         mail_access(api, session, service_code)
-        current_record_mail(api, session, service_code, record_id, payload.revision)
+        require_record_mail_enabled(api, service_code)
+        current_record_mail(api, session, service_code, record_id, payload.revision, reminder_id)
         template = mail_template(api, service_code, payload.template_code)
         preview = RecordTemplatePreviewRequest(record_id=record_id, recipient=payload.recipient,
             subject_template=template["subject_template"], body_template=template["body_template"])
@@ -7911,20 +7971,29 @@ def _register_admin_routes(app: FastAPI, get_services, require_session) -> None:
         if len(content["subject"]) > 255 or len(content["body"].encode()) > 65535:
             raise HTTPException(422, "Le courrier dépasse la taille autorisée.")
         content["target_value"] = template["code"]
-        return change_mail(api, session, service_code, record_id, "prepare", payload.revision, content)
+        return change_mail(api, session, service_code, record_id, "prepare", payload.revision, content, reminder_id)
 
     @app.post(mail_path + "/cancel")
-    def cancel_record_mail(service_code: str, record_id: str, revision: int, api: ApiServices = Depends(get_services), session=Depends(require_session)):
+    def cancel_record_mail(service_code: str, record_id: str, revision: int, reminder_id: str = "", api: ApiServices = Depends(get_services), session=Depends(require_session)):
         mail_access(api, session, service_code)
-        current_record_mail(api, session, service_code, record_id, revision)
-        return change_mail(api, session, service_code, record_id, "cancel", revision)
+        current_record_mail(api, session, service_code, record_id, revision, reminder_id)
+        return change_mail(api, session, service_code, record_id, "cancel", revision, reminder_id=reminder_id)
+
+    @app.post(mail_path + "/retry")
+    def retry_record_mail(service_code: str, record_id: str, revision: int, reminder_id: str = "",
+                          api: ApiServices = Depends(get_services), session=Depends(require_session)):
+        mail_access(api, session, service_code)
+        current_record_mail(api, session, service_code, record_id, revision, reminder_id)
+        return change_mail(api, session, service_code, record_id, "retry", revision, reminder_id=reminder_id)
 
     @app.post(mail_path + "/{decision}")
-    def edit_record_mail(service_code: str, record_id: str, decision: str, payload: RecordMailEdit, api: ApiServices = Depends(get_services), session=Depends(require_session)):
+    def edit_record_mail(service_code: str, record_id: str, decision: str, payload: RecordMailEdit, reminder_id: str = "", api: ApiServices = Depends(get_services), session=Depends(require_session)):
         mail_access(api, session, service_code)
         if decision not in {"save", "approve"}:
             raise HTTPException(404, "Action inconnue.")
-        draft = current_record_mail(api, session, service_code, record_id, payload.revision)
+        if decision == "approve":
+            require_record_mail_enabled(api, service_code)
+        draft = current_record_mail(api, session, service_code, record_id, payload.revision, reminder_id)
         if not draft or draft["status"] != "awaiting_approval":
             raise HTTPException(409, "Ce courrier n’est plus en attente de validation.")
         mail_template(api, service_code, draft["target_value"])
@@ -7942,7 +8011,7 @@ def _register_admin_routes(app: FastAPI, get_services, require_session) -> None:
                 raise HTTPException(409, "Configurez SMTP avant d’envoyer le courrier.")
             service = api.logs.get_custom_service(code=service_code)
             rules = _custom_service_config(service or {}).get("automation_rules", [])
-            if any(r.get("enabled", True) and r.get("trigger", {}).get("type") == "mail_sent" for r in rules):
+            if not reminder_id and any(r.get("enabled", True) and r.get("trigger", {}).get("type") == "mail_sent" for r in rules):
                 with api.logs.record_automation_transaction(service_code=service_code, record_id=record_id) as store:
                     if store is None:
                         raise HTTPException(404, "Fiche source indisponible.")
@@ -7950,7 +8019,7 @@ def _register_admin_routes(app: FastAPI, get_services, require_session) -> None:
                     _execute_custom_service_automation_event(store, service=service, record=record, validate_only=True,
                         event={"type": "mail_sent", "source": "manual", "sent_at": datetime.now(timezone.utc).date().isoformat()},
                         authorize=lambda code, permission: require_custom_service_permission(api=api, session=session, service_code=code, permission=permission))
-        updated = change_mail(api, session, service_code, record_id, decision, payload.revision, content)
+        updated = change_mail(api, session, service_code, record_id, decision, payload.revision, content, reminder_id)
         if decision == "save":
             return updated
         revision = payload.revision + 1
@@ -7961,13 +8030,33 @@ def _register_admin_routes(app: FastAPI, get_services, require_session) -> None:
             log_with_timestamp(f"Remise du courrier {updated['id']} à vérifier ({type(exc).__name__}).", level="WARNING")
             outcome = "uncertain"
         try:
-            result = change_mail(api, session, service_code, record_id, outcome, revision)
+            result = change_mail(api, session, service_code, record_id, outcome, revision, reminder_id=reminder_id)
         except Exception as exc:
             log_with_timestamp(f"Confirmation du courrier {updated['id']} indisponible ({type(exc).__name__}).", level="WARNING")
             raise HTTPException(503, "Confirmation indisponible. Vérifiez la remise dans la messagerie avant toute autre action.") from exc
         if outcome == "uncertain":
             raise HTTPException(502, "Remise du courrier à vérifier dans le suivi des demandes.")
         return result
+
+    @app.post("/followups/{request_id}/reminder-decision", response_model=ProviderRequestResponse)
+    def decide_record_reminder(request_id: str, payload: RecordReminderDecision,
+                               api: ApiServices = Depends(get_services), session=Depends(require_session)):
+        request = api.logs.get_provider_request(request_id=request_id)
+        if not request or request["action_code"] != REMINDER_ACTION:
+            raise HTTPException(404, "Relance introuvable.")
+        mail_access(api, session, request["module_code"])
+        require_mail_snapshot_access(api, session, request)
+        try:
+            with api.logs.record_automation_transaction(service_code=request["module_code"], record_id=request["record_id"]) as store:
+                if store is None:
+                    raise ValueError("Fiche source indisponible.")
+                current = store.get_provider_request(request_id=request_id)
+                require_current_reminder(store, current, allow_deferred=True)
+                return store.decide_record_mail_reminder(request_id=request_id, revision=payload.revision,
+                    decision="deferred" if payload.decision == "defer" else "ignored", actor=session.subject,
+                    due_at=payload.due_at, note=payload.note)
+        except ValueError as exc:
+            raise HTTPException(409, str(exc)) from exc
 
     def _expand_role_read_dependencies(*, api: ApiServices, module_codes: list[str], module_permissions: dict[str, list[str]]) -> tuple[list[str], dict[str, list[str]]]:
         """Grant read access to every relation endpoint needed to inspect a record.
@@ -8896,6 +8985,9 @@ def _register_admin_routes(app: FastAPI, get_services, require_session) -> None:
         } if documents.get("enabled") else set()
         for rule in rules:
             trigger = dict((rule or {}).get("trigger") or {})
+            for action in rule.get("actions", []):
+                if action.get("type") == "request_mail_reminder" and action.get("document_field_key") not in configured_fields:
+                    raise HTTPException(422, "Choisissez une rubrique documentaire configurée pour arrêter les relances.")
             if str(trigger.get("type") or "").strip().lower() != "document_linked":
                 continue
             if str(trigger.get("field_key") or "").strip() not in configured_fields:
@@ -9166,8 +9258,9 @@ def _register_admin_routes(app: FastAPI, get_services, require_session) -> None:
         require_custom_service_permission(api=api, session=session, service_code=request["module_code"], permission="update")
         try:
             require_mail_snapshot_access(api, session, request)
-            if request.get("action_code") == "record_mail":
-                sent = change_mail(api, session, request["module_code"], request["record_id"], "verified", len(request["events"]))
+            if request.get("action_code") in {"record_mail", REMINDER_ACTION}:
+                sent = change_mail(api, session, request["module_code"], request["record_id"], "verified", len(request["events"]),
+                                   reminder_id=request["id"] if request["action_code"] == REMINDER_ACTION else "")
             else:
                 sent = marker(request_id=request_id, sent_by=str(session.subject or ""))
         except ValueError as exc:
@@ -9230,6 +9323,17 @@ def _register_admin_routes(app: FastAPI, get_services, require_session) -> None:
         payload.notification_rules = _normalize_custom_service_notification_rules(normalized_fields, payload.notification_rules)
         payload.automation_rules = _normalize_custom_service_automation_rules(normalized_fields, payload.automation_rules)
         _validate_custom_service_document_automation_rules(payload.tile_config, payload.automation_rules)
+        if "record_mail" in payload.tile_config:
+            try:
+                payload.tile_config["record_mail"] = validate_record_mail_config(api.logs, service_code=normalized_code, value=payload.tile_config["record_mail"])
+            except ValueError as exc:
+                raise HTTPException(422, str(exc)) from exc
+        if "dashboard_indicators" in payload.tile_config:
+            try:
+                payload.tile_config['dashboard_indicators'] = normalize_dashboard_indicators(
+                    {'code': normalized_code, 'fields': normalized_fields}, payload.tile_config['dashboard_indicators'])
+            except ValueError as exc:
+                raise HTTPException(422, str(exc)) from exc
         try:
             validate_document_sources(api.logs, service_code=normalized_code, tile_config=payload.tile_config)
         except (TypeError, ValueError) as exc:
@@ -9347,6 +9451,58 @@ def _register_admin_routes(app: FastAPI, get_services, require_session) -> None:
             resolved_mappings.append(row)
         return [*base_fields, *created_fields], resolved_mappings, created_fields
 
+    @app.get("/navigation/entities")
+    def get_navigation_entities(api: ApiServices = Depends(get_services), session=Depends(require_session)):
+        document = MariaDBSettingsStore(api.logs).load_document(NAVIGATION_SETTINGS_KEY) or {"revision": 0, "entities": []}
+        modules = api.logs.list_subject_modules(subject=session.subject)
+        entity_codes = api.logs.subject_navigation_entity_codes(subject=session.subject)
+        visible = visible_entities(document, modules, entity_codes)
+        all_visible = visible_entities(document, modules)
+        return {"revision": document.get("revision", 0), "entities": visible,
+                "assigned_module_codes": sorted({view["module_code"] for entity in all_visible for view in entity["modules"]})}
+
+    @app.get("/dashboard/overview")
+    def get_dashboard_overview(response: Response, api: ApiServices = Depends(get_services), session=Depends(require_session)):
+        response.headers['Cache-Control'] = 'no-store'
+        document = MariaDBSettingsStore(api.logs).load_document(NAVIGATION_SETTINGS_KEY) or {'entities': []}
+        modules = api.logs.list_subject_modules(subject=session.subject)
+        entities = visible_entities(document, modules, api.logs.subject_navigation_entity_codes(subject=session.subject))
+        backfill_record_index(manager=api.logs, batch_size=500)
+        native_data = {}
+        def native_overview(code, opening):
+            if code == 'network_equipment':
+                if code not in native_data:
+                    native_data[code] = (api.model.list_devices(), api.logs.list_device_types())
+                return network_equipment_overview(*native_data[code], opening)
+            if code not in native_data:
+                native_data[code] = _directory_agents_page(api=api, view='all', export_all=True, count_only=True)
+            return directory_agents_overview(native_data[code], opening)
+        return build_dashboard_overview(api.logs, modules, entities, lambda code: require_custom_service_permission(
+            api=api, session=session, service_code=code, permission='read'),
+            resolve_service=lambda code: _get_custom_service_or_404(api, code), native_overview=native_overview)
+
+    @app.get("/admin/navigation/entities")
+    def get_navigation_entities_admin(api: ApiServices = Depends(get_services), session=Depends(require_session)):
+        require_module_activation_admin(api=api, session=session)
+        document = MariaDBSettingsStore(api.logs).load_document(NAVIGATION_SETTINGS_KEY) or {"revision": 0, "entities": []}
+        return {**document, "catalog": module_filter_catalog(api.logs)}
+
+    @app.put("/admin/navigation/entities")
+    def save_navigation_entities(payload: NavigationEntitiesRequest, api: ApiServices = Depends(get_services), session=Depends(require_session)):
+        require_module_activation_admin(api=api, session=session)
+        settings = MariaDBSettingsStore(api.logs)
+        previous = settings.load_document(NAVIGATION_SETTINGS_KEY) or {"revision": 0, "entities": []}
+        if previous.get("revision",0) != payload.revision:
+            raise HTTPException(409, "La navigation a changé. Rechargez sa configuration avant de réessayer.")
+        try:
+            entities = normalize_entities(payload.entities, module_filter_catalog(api.logs), previous.get("entities",[]))
+        except (ValueError, TypeError) as exc:
+            raise HTTPException(422, str(exc)) from exc
+        try:
+            return settings.save_versioned_document(NAVIGATION_SETTINGS_KEY, {"entities": entities}, expected_revision=payload.revision)
+        except ValueError as exc:
+            raise HTTPException(409, str(exc)) from exc
+
     @app.get("/admin/modules", response_model=list[AdminModuleResponse])
     def list_admin_modules(
         api: ApiServices = Depends(get_services),
@@ -9382,6 +9538,15 @@ def _register_admin_routes(app: FastAPI, get_services, require_session) -> None:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Module introuvable.")
         return AdminModuleResponse(**updated)
 
+    def role_navigation_kwargs(api, payload):
+        if "navigation_entity_codes" not in payload.model_fields_set:
+            return {}
+        document = MariaDBSettingsStore(api.logs).load_document(NAVIGATION_SETTINGS_KEY) or {"entities": []}
+        try:
+            return {"navigation_entity_codes": validate_role_entities(payload.navigation_entity_codes, document)}
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
+
     @app.get("/admin/roles", response_model=list[AdminRoleResponse])
     def list_admin_roles(
         api: ApiServices = Depends(get_services),
@@ -9402,6 +9567,7 @@ def _register_admin_routes(app: FastAPI, get_services, require_session) -> None:
         lister = getattr(api.logs, "list_auth_roles", None)
         if not callable(saver) or not callable(lister):
             raise HTTPException(status_code=status.HTTP_501_NOT_IMPLEMENTED, detail="Gestion des roles indisponible.")
+        navigation_kwargs = role_navigation_kwargs(api,payload)
         module_codes, module_permissions = _expand_role_read_dependencies(
             api=api, module_codes=list(payload.module_codes or []), module_permissions=dict(payload.module_permissions or {}),
         )
@@ -9412,6 +9578,7 @@ def _register_admin_routes(app: FastAPI, get_services, require_session) -> None:
             module_permissions=module_permissions,
             is_system=bool(payload.is_system),
             sort_order=int(payload.sort_order or 0),
+            **navigation_kwargs,
         )
         match = next((row for row in lister() if str(row.get("code")) == str(payload.code).strip().lower()), None)
         if not match:
@@ -9437,6 +9604,7 @@ def _register_admin_routes(app: FastAPI, get_services, require_session) -> None:
             received=str(payload.version_token or ""),
             resource_label=f"Role {role_code}",
         )
+        navigation_kwargs = role_navigation_kwargs(api,payload)
         module_codes, module_permissions = _expand_role_read_dependencies(
             api=api, module_codes=list(payload.module_codes or []), module_permissions=dict(payload.module_permissions or {}),
         )
@@ -9447,6 +9615,7 @@ def _register_admin_routes(app: FastAPI, get_services, require_session) -> None:
             module_permissions=module_permissions,
             is_system=bool(existing.get("is_system", False)),
             sort_order=int(payload.sort_order or 0),
+            **navigation_kwargs,
         )
         match = next((row for row in lister() if str(row.get("code")) == str(role_code).strip().lower()), None)
         if not match:
@@ -11271,23 +11440,10 @@ def _register_admin_routes(app: FastAPI, get_services, require_session) -> None:
             raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Filtres rapides invalides.") from exc
         if not isinstance(requested_filters, dict):
             raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Filtres rapides invalides.")
-        query_filters: dict[str, dict[str, str | bool]] = {}
-        for field in list(service.get("fields") or []):
-            if not bool(field.get("quick_filter", False)):
-                continue
-            field_key = str(field.get("field_key") or "").strip().lower()
-            raw_value = str(requested_filters.get(field_key) or "").strip()
-            if not field_key or not raw_value:
-                continue
-            mode = str(field.get("quick_filter_mode") or "exact").strip().lower()
-            if mode == "date_year":
-                if not re.fullmatch(r"\d{4}", raw_value):
-                    raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=f"Le filtre {field.get('label') or field_key} attend une annee.")
-            else:
-                mode = "exact"
-            # An active quick filter always matches a concrete value. The
-            # empty selection deliberately requests the unfiltered inventory.
-            query_filters[field_key] = {"mode": mode, "value": raw_value, "include_empty": False}
+        try:
+            query_filters = normalize_record_query_filters(service, requested_filters)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
         try:
             backfill_record_index(manager=api.logs, batch_size=500)
             page = querier(
@@ -11752,8 +11908,6 @@ def _register_admin_routes(app: FastAPI, get_services, require_session) -> None:
             if str(relation_id or "").strip()
         }
         relation_lister = getattr(api.logs, "list_custom_service_relations", None)
-        relation_link_saver = getattr(api.logs, "save_custom_service_record_relation_link", None)
-        relation_link_deleter = getattr(api.logs, "delete_custom_service_record", None)
         relations_by_id = {}
         if callable(relation_lister):
             relations_by_id = {str(r["id"]): r for r in relation_lister(service_code=normalized_service_code) or []}
@@ -11802,56 +11956,20 @@ def _register_admin_routes(app: FastAPI, get_services, require_session) -> None:
                     detail="Date de rappel requise pour passer un Email a supprimer.",
                 )
         try:
-            row = saver(
-                service_code=normalized_service_code,
-                values=normalized_values,
-                children=normalized_children,
-                record_id="",
-                change_source="manual",
-            )
-            if credentials_enabled and credential_password:
-                _store_custom_service_record_password(normalized_service_code, str(row.get("id") or ""), credential_password)
+            row = create_record_with_relations(api.logs, service=service, values=normalized_values,
+                children=normalized_children, relation_links=relation_links, relations_by_id=relations_by_id,
+                actor=session.subject, execute=lambda store, record: _execute_custom_service_automation_event(
+                    store, service=service, record=record, actor=session.subject,
+                    authorize=lambda code, permission: require_custom_service_permission(api=api, session=session, service_code=code, permission=permission),
+                    event={"type": "record_created", "source": "manual", "created_at": str(record.get("created_at") or "")}))
+        except HTTPException:
+            raise
         except ValueError as exc:
             raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
         except Exception as exc:
             raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=f"Creation de la fiche impossible: {exc}") from exc
-        try:
-            if relation_links and not callable(relation_link_saver):
-                raise ValueError("Gestion des relations de fiches indisponible.")
-            def relation_link_sort_key(item: tuple[str, list[str]]) -> tuple[int, int, int, int, str]:
-                relation_id, _linked_record_ids = item
-                relation = relations_by_id.get(str(relation_id)) or {}
-                try:
-                    numeric_id = int(relation_id)
-                except (TypeError, ValueError):
-                    numeric_id = 0
-                # Required links and links carrying a scoped unique value must
-                # exist before candidate filters can assess shared relations.
-                return (
-                    0 if bool(relation.get("required", False)) else 1,
-                    0 if str(relation.get("unique_value_field_key") or "").strip() else 1,
-                    0 if not bool(relation.get("filter_candidates_by_shared_relation", False)) else 1,
-                    numeric_id,
-                    str(relation_id),
-                )
-
-            for relation_id, linked_record_ids in sorted(relation_links.items(), key=relation_link_sort_key):
-                for linked_record_id in linked_record_ids:
-                    relation_link_saver(
-                        service_code=normalized_service_code,
-                        record_id=str(row.get("id") or ""),
-                        relation_id=int(relation_id or 0),
-                        linked_record_id=linked_record_id,
-                    )
-        except Exception as exc:
-            if callable(relation_link_deleter):
-                try:
-                    relation_link_deleter(service_code=normalized_service_code, record_id=str(row.get("id") or ""))
-                except Exception:
-                    pass
-            if isinstance(exc, ValueError):
-                raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
-            raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=f"Creation relation obligatoire impossible: {exc}") from exc
+        if credentials_enabled and credential_password:
+            _store_custom_service_record_password(normalized_service_code, str(row.get("id") or ""), credential_password)
         _sync_email_status_notification_task(
             api,
             service_code=normalized_service_code,
@@ -11860,7 +11978,6 @@ def _register_admin_routes(app: FastAPI, get_services, require_session) -> None:
             reminder_due_at=str(payload.reminder_due_at or ""),
         )
         _sync_custom_service_date_notification_tasks(api, service=service, record=row)
-        row = _execute_custom_service_automation_event(api.logs, service=service, record=row, event={"type": "record_created", "source": "manual", "created_at": str(row.get("created_at") or "")})
         return CustomServiceRecordResponse(
             **_custom_service_record_response(
                 api,
@@ -11955,23 +12072,35 @@ def _register_admin_routes(app: FastAPI, get_services, require_session) -> None:
                     status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
                     detail="Date de rappel requise pour passer un Email a supprimer.",
                 )
-        try:
-            row = saver(
-                service_code=normalized_service_code,
-                values=merged_values,
-                children=normalized_children,
-                record_id=str(record_id or ""),
-                change_source="manual",
-                record_history=not skip_history_changes,
-                changed_by=session.subject,
-                history_changed_at=str(payload.history_changed_at or ""),
+        with record_write_transaction(api.logs, service=service, record_id=record_id) as store:
+            if store is None:
+                raise HTTPException(404, "Fiche introuvable.")
+            if store is not api.logs:
+                current, = store.list_custom_service_records(service_code=normalized_service_code, record_id=record_id)
+                _assert_version_token(expected=_custom_service_record_version_token(current),
+                                      received=str(payload.version_token or ""), resource_label=f"Fiche {record_id}")
+            try:
+                row = store.save_custom_service_record(
+                    service_code=normalized_service_code,
+                    values=merged_values,
+                    children=normalized_children,
+                    record_id=str(record_id or ""),
+                    change_source="manual",
+                    record_history=not skip_history_changes,
+                    changed_by=session.subject,
+                    history_changed_at=str(payload.history_changed_at or ""),
+                )
+            except ValueError as exc:
+                raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
+            changed_key = next((str(event.get("field_key") or "") for event in history_events if str(event.get("old_value") or "") != str(event.get("new_value") or "")), "")
+            row = _execute_custom_service_automation_event(
+                store, service=service, record=row,
+                event={"type": "field_changed" if changed_key else "record_updated", "field_key": changed_key, "source": "manual", "updated_at": str(row.get("updated_at") or "")},
+                old_values=dict(existing.get("values") or {}), actor=session.subject,
+                authorize=lambda code, permission: require_custom_service_permission(api=api, session=session, service_code=code, permission=permission),
             )
-            if credentials_enabled and credential_password:
-                _store_custom_service_record_password(normalized_service_code, str(row.get("id") or record_id), credential_password)
-        except ValueError as exc:
-            raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
-        except Exception as exc:
-            raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=f"Mise a jour de la fiche impossible: {exc}") from exc
+        if credentials_enabled and credential_password:
+            _store_custom_service_record_password(normalized_service_code, str(row.get("id") or record_id), credential_password)
         if normalized_service_code.strip().lower() == "emails":
             if new_status == "a supprimer" and (old_status != "a supprimer" or str(payload.reminder_due_at or "").strip()):
                 _sync_email_status_notification_task(
@@ -11990,12 +12119,6 @@ def _register_admin_routes(app: FastAPI, get_services, require_session) -> None:
                     reminder_due_at="",
                 )
         _sync_custom_service_date_notification_tasks(api, service=service, record=row)
-        changed_key = next((str(event.get("field_key") or "") for event in history_events if str(event.get("old_value") or "") != str(event.get("new_value") or "")), "")
-        row = _execute_custom_service_automation_event(
-            api.logs, service=service, record=row,
-            event={"type": "field_changed" if changed_key else "record_updated", "field_key": changed_key, "source": "manual", "updated_at": str(row.get("updated_at") or "")},
-            old_values=dict(existing.get("values") or {}),
-        )
         return CustomServiceRecordResponse(
             **_custom_service_record_response(
                 api,
@@ -12685,6 +12808,213 @@ def _enrich_email_records_with_agent_services(api: ApiServices, rows: list[dict]
     return rows
 
 
+def _directory_agents_page(
+    api: ApiServices,
+    *,
+    limit: int = 500,
+    offset: int = 0,
+    view: str = "active",
+    record_id: str = "",
+    export_all: bool = False,
+    count_only: bool = False,
+) -> dict:
+    normalized_record_id = str(record_id or "").strip()
+    if normalized_record_id:
+        entries = api.logs.list_sync_source_cache_entries_by_external_ids(
+            source_kind="active_directory",
+            target_kind="users",
+            external_ids=[normalized_record_id],
+        )
+    else:
+        # Pagination belongs to the directory projection, after its
+        # source rows from every AD are merged, filtered and sorted.  A
+        # SQL LIMIT here used to return only the first alphabetical source
+        # (Écoles in production), even though the principal cache had
+        # already received all Mairie users.
+        entries = api.logs.list_sync_source_cache_entries(
+            source_kind="active_directory",
+            target_kind="users",
+            limit=None if export_all else 5000,
+        )
+    requested_view = str(view or "active").strip().lower()
+    requested_view = requested_view if requested_view in {"active", "disabled", "all", "trash"} else "active"
+    settings = api.settings_service.get()
+    rows = []
+    for entry in entries:
+        payload = entry.get("payload") if isinstance(entry.get("payload"), dict) else {}
+        # The shared AD cache also serves explicitly mapped secondary
+        # directories.  The system Agents inventory is reserved for the
+        # historic principal directory.
+        if str(payload.get("__sync_source_id") or "primary").strip() != "primary":
+            continue
+        if _is_active_directory_technical_account_entry(settings, payload):
+            continue
+        distinguished_name = _directory_payload_value(payload, "distinguishedName", "dn")
+        cn = _directory_dn_component_value(distinguished_name, "CN")
+        identity = (
+            _directory_payload_value(payload, "displayName")
+            or cn
+            or _directory_payload_value(payload, "cn", "name")
+            or str(entry.get("display_label") or "")
+        )
+        rows.append(
+            {
+                "id": str(entry.get("external_id") or entry.get("id") or ""),
+                "label": identity,
+                "identity": identity,
+                "cn": cn,
+                "login": _directory_payload_value(payload, "sAMAccountName", "userPrincipalName", "cn"),
+                "status": _directory_agent_status(payload),
+                "mail": _directory_payload_value(payload, "mail", "userPrincipalName"),
+                "ad_emails": _directory_payload_email_addresses(payload),
+                "linked_services": "",
+                "linked_services_source": "",
+                "linked_service_ids": [],
+                "linked_emails": "",
+                "linked_email_ids": [],
+                "ad_email_ids": [],
+                "distinguished_name": distinguished_name,
+                "synced_at": str(entry.get("synced_at") or ""),
+                "source_label": "Active Directory",
+                "is_manual": False,
+                "is_trashed": False,
+            }
+        )
+    manual_lister = getattr(api.logs, "list_manual_directory_users", None)
+    if callable(manual_lister):
+        try:
+            try:
+                manual_rows = list(manual_lister(record_id=normalized_record_id, include_trashed=True) or [])
+            except TypeError:
+                manual_rows = list(manual_lister(record_id=normalized_record_id) or [])
+            for manual in manual_rows:
+                identity = str(manual.get("display_name") or manual.get("login") or "Agent").strip()
+                rows.append(
+                    {
+                        "id": str(manual.get("id") or ""),
+                        "label": identity,
+                        "identity": identity,
+                        "cn": "",
+                        "login": str(manual.get("login") or ""),
+                        "status": str(manual.get("status") or "Actif"),
+                        "mail": str(manual.get("email") or ""),
+                        "ad_emails": [],
+                        "linked_services": "",
+                        "linked_services_source": "",
+                        "linked_service_ids": [],
+                        "linked_emails": "",
+                        "linked_email_ids": [],
+                        "ad_email_ids": [],
+                        "distinguished_name": "",
+                        "synced_at": str(manual.get("updated_at") or ""),
+                        "source": "manual",
+                        "source_label": "Manuel",
+                        "is_manual": True,
+                        "is_trashed": str(manual.get("sync_status") or "").strip().lower() == "trashed",
+                        "trashed_at": str(manual.get("trashed_at") or ""),
+                        "trash_reason": str(manual.get("trash_reason") or ""),
+                    }
+                )
+        except Exception:
+            pass
+    if requested_view == "trash":
+        rows = [row for row in rows if bool(row.get("is_manual")) and bool(row.get("is_trashed"))]
+    else:
+        rows = [row for row in rows if not bool(row.get("is_trashed"))]
+        if requested_view == "active":
+            rows = [row for row in rows if str(row.get("status") or "Actif").strip().lower() == "actif"]
+        elif requested_view == "disabled":
+            rows = [row for row in rows if str(row.get("status") or "").strip().lower() == "desactive"]
+    rows.sort(key=lambda row: (str(row.get("identity") or row.get("label") or "").casefold(), str(row.get("id") or "")))
+    total = len(rows)
+    if count_only:
+        return {'total': total, 'active': sum(str(row.get('status') or 'Actif').strip().lower() == 'actif' for row in rows),
+                'disabled': sum(str(row.get('status') or '').strip().lower() == 'desactive' for row in rows)}
+    page_offset = max(0, int(offset or 0))
+    page_limit = len(rows) if export_all else max(1, min(int(limit or 500), 500))
+    rows = rows[page_offset:page_offset + page_limit]
+    relation_lister = getattr(api.logs, "list_custom_service_relations", None)
+    batch_link_lister = getattr(api.logs, "list_custom_service_relation_links_for_record_ids", None)
+    if not export_all and callable(relation_lister) and callable(batch_link_lister) and rows:
+        try:
+            relation_by_target = {}
+            for item in list(relation_lister(service_code="utilisateurs") or []):
+                if (
+                    str(item.get("source_service_code") or "").strip().lower() == "utilisateurs"
+                    and str(item.get("cardinality") or "").strip().lower() == "many_to_many"
+                    and bool(item.get("is_active", True))
+                ):
+                    relation_by_target[str(item.get("target_service_code") or "").strip().lower()] = item
+            for target_code, label_key, id_key, source_key in (
+                ("services", "linked_services", "linked_service_ids", "linked_services_source"),
+                ("emails", "linked_emails", "linked_email_ids", ""),
+            ):
+                relation = relation_by_target.get(target_code)
+                if not relation:
+                    continue
+                links_by_agent = batch_link_lister(
+                    service_code="utilisateurs",
+                    record_ids=[str(row.get("id") or "") for row in rows],
+                    relation_id=int(relation.get("id") or 0),
+                )
+                for row in rows:
+                    links = list(links_by_agent.get(str(row.get("id") or ""), []) or [])
+                    labels = [
+                        _directory_record_primary_label(link.get("linked_record") if isinstance(link, dict) else {})
+                        for link in links
+                    ]
+                    ids = [
+                        str((link.get("linked_record") or {}).get("id") or "").strip()
+                        for link in links
+                        if isinstance(link, dict)
+                    ]
+                    explicit_labels = [label for label in labels if label]
+                    explicit_ids = [item for item in ids if item]
+                    if explicit_labels:
+                        if target_code == "services":
+                            row[label_key] = ", ".join(explicit_labels[:3])
+                            row[id_key] = explicit_ids[:3]
+                            row[source_key] = "relation"
+                        else:
+                            protected_emails = {
+                                _directory_normalized_email(item)
+                                for item in list(row.get("ad_emails") or [])
+                                if _directory_normalized_email(item)
+                            }
+                            primary_email = _directory_normalized_email(str(row.get("mail") or ""))
+                            protected_ids: list[str] = []
+                            secondary_labels: list[str] = []
+                            secondary_ids: list[str] = []
+                            for link in links:
+                                linked_record = link.get("linked_record") if isinstance(link, dict) else {}
+                                linked_values = linked_record.get("values") if isinstance(linked_record, dict) and isinstance(linked_record.get("values"), dict) else {}
+                                linked_id = str(linked_record.get("id") if isinstance(linked_record, dict) else "").strip()
+                                linked_email = _directory_email_record_address(linked_values)
+                                if linked_id and linked_email in protected_emails and linked_id not in protected_ids:
+                                    protected_ids.append(linked_id)
+                                if linked_email and primary_email and linked_email == primary_email:
+                                    continue
+                                label = _directory_record_primary_label(linked_record if isinstance(linked_record, dict) else {})
+                                if label and label not in secondary_labels:
+                                    secondary_labels.append(label)
+                                    if linked_id:
+                                        secondary_ids.append(linked_id)
+                            row[label_key] = ", ".join(secondary_labels)
+                            row[id_key] = secondary_ids
+                            row["ad_email_ids"] = protected_ids
+                        if source_key:
+                            row[source_key] = "relation"
+        except Exception:
+            pass
+    if not export_all:
+        try:
+            _directory_agent_inherited_module_sections(api, rows)
+        except Exception:
+            for row in rows:
+                row.setdefault("inherited_module_sections", [])
+    return {"items": rows, "total": total, "limit": page_limit, "offset": page_offset, "view": requested_view}
+
+
 def _register_directory_routes(
     app: FastAPI,
     get_services,
@@ -12700,208 +13030,6 @@ def _register_directory_routes(
             csv_bytes=export_custom_service_records_to_csv(service=service, rows=records),
             filename=filename,
         )
-
-    def _directory_agents_page(
-        api: ApiServices,
-        *,
-        limit: int = 500,
-        offset: int = 0,
-        view: str = "active",
-        record_id: str = "",
-        export_all: bool = False,
-    ) -> dict:
-        normalized_record_id = str(record_id or "").strip()
-        if normalized_record_id:
-            entries = api.logs.list_sync_source_cache_entries_by_external_ids(
-                source_kind="active_directory",
-                target_kind="users",
-                external_ids=[normalized_record_id],
-            )
-        else:
-            # Pagination belongs to the directory projection, after its
-            # source rows from every AD are merged, filtered and sorted.  A
-            # SQL LIMIT here used to return only the first alphabetical source
-            # (Écoles in production), even though the principal cache had
-            # already received all Mairie users.
-            entries = api.logs.list_sync_source_cache_entries(
-                source_kind="active_directory",
-                target_kind="users",
-                limit=None if export_all else 5000,
-            )
-        requested_view = str(view or "active").strip().lower()
-        requested_view = requested_view if requested_view in {"active", "disabled", "all", "trash"} else "active"
-        settings = api.settings_service.get()
-        rows = []
-        for entry in entries:
-            payload = entry.get("payload") if isinstance(entry.get("payload"), dict) else {}
-            # The shared AD cache also serves explicitly mapped secondary
-            # directories.  The system Agents inventory is reserved for the
-            # historic principal directory.
-            if str(payload.get("__sync_source_id") or "primary").strip() != "primary":
-                continue
-            if _is_active_directory_technical_account_entry(settings, payload):
-                continue
-            distinguished_name = _directory_payload_value(payload, "distinguishedName", "dn")
-            cn = _directory_dn_component_value(distinguished_name, "CN")
-            identity = (
-                _directory_payload_value(payload, "displayName")
-                or cn
-                or _directory_payload_value(payload, "cn", "name")
-                or str(entry.get("display_label") or "")
-            )
-            rows.append(
-                {
-                    "id": str(entry.get("external_id") or entry.get("id") or ""),
-                    "label": identity,
-                    "identity": identity,
-                    "cn": cn,
-                    "login": _directory_payload_value(payload, "sAMAccountName", "userPrincipalName", "cn"),
-                    "status": _directory_agent_status(payload),
-                    "mail": _directory_payload_value(payload, "mail", "userPrincipalName"),
-                    "ad_emails": _directory_payload_email_addresses(payload),
-                    "linked_services": "",
-                    "linked_services_source": "",
-                    "linked_service_ids": [],
-                    "linked_emails": "",
-                    "linked_email_ids": [],
-                    "ad_email_ids": [],
-                    "distinguished_name": distinguished_name,
-                    "synced_at": str(entry.get("synced_at") or ""),
-                    "source_label": "Active Directory",
-                    "is_manual": False,
-                    "is_trashed": False,
-                }
-            )
-        manual_lister = getattr(api.logs, "list_manual_directory_users", None)
-        if callable(manual_lister):
-            try:
-                try:
-                    manual_rows = list(manual_lister(record_id=normalized_record_id, include_trashed=True) or [])
-                except TypeError:
-                    manual_rows = list(manual_lister(record_id=normalized_record_id) or [])
-                for manual in manual_rows:
-                    identity = str(manual.get("display_name") or manual.get("login") or "Agent").strip()
-                    rows.append(
-                        {
-                            "id": str(manual.get("id") or ""),
-                            "label": identity,
-                            "identity": identity,
-                            "cn": "",
-                            "login": str(manual.get("login") or ""),
-                            "status": str(manual.get("status") or "Actif"),
-                            "mail": str(manual.get("email") or ""),
-                            "ad_emails": [],
-                            "linked_services": "",
-                            "linked_services_source": "",
-                            "linked_service_ids": [],
-                            "linked_emails": "",
-                            "linked_email_ids": [],
-                            "ad_email_ids": [],
-                            "distinguished_name": "",
-                            "synced_at": str(manual.get("updated_at") or ""),
-                            "source": "manual",
-                            "source_label": "Manuel",
-                            "is_manual": True,
-                            "is_trashed": str(manual.get("sync_status") or "").strip().lower() == "trashed",
-                            "trashed_at": str(manual.get("trashed_at") or ""),
-                            "trash_reason": str(manual.get("trash_reason") or ""),
-                        }
-                    )
-            except Exception:
-                pass
-        if requested_view == "trash":
-            rows = [row for row in rows if bool(row.get("is_manual")) and bool(row.get("is_trashed"))]
-        else:
-            rows = [row for row in rows if not bool(row.get("is_trashed"))]
-            if requested_view == "active":
-                rows = [row for row in rows if str(row.get("status") or "Actif").strip().lower() == "actif"]
-            elif requested_view == "disabled":
-                rows = [row for row in rows if str(row.get("status") or "").strip().lower() == "desactive"]
-        rows.sort(key=lambda row: (str(row.get("identity") or row.get("label") or "").casefold(), str(row.get("id") or "")))
-        total = len(rows)
-        page_offset = max(0, int(offset or 0))
-        page_limit = len(rows) if export_all else max(1, min(int(limit or 500), 500))
-        rows = rows[page_offset:page_offset + page_limit]
-        relation_lister = getattr(api.logs, "list_custom_service_relations", None)
-        batch_link_lister = getattr(api.logs, "list_custom_service_relation_links_for_record_ids", None)
-        if not export_all and callable(relation_lister) and callable(batch_link_lister) and rows:
-            try:
-                relation_by_target = {}
-                for item in list(relation_lister(service_code="utilisateurs") or []):
-                    if (
-                        str(item.get("source_service_code") or "").strip().lower() == "utilisateurs"
-                        and str(item.get("cardinality") or "").strip().lower() == "many_to_many"
-                        and bool(item.get("is_active", True))
-                    ):
-                        relation_by_target[str(item.get("target_service_code") or "").strip().lower()] = item
-                for target_code, label_key, id_key, source_key in (
-                    ("services", "linked_services", "linked_service_ids", "linked_services_source"),
-                    ("emails", "linked_emails", "linked_email_ids", ""),
-                ):
-                    relation = relation_by_target.get(target_code)
-                    if not relation:
-                        continue
-                    links_by_agent = batch_link_lister(
-                        service_code="utilisateurs",
-                        record_ids=[str(row.get("id") or "") for row in rows],
-                        relation_id=int(relation.get("id") or 0),
-                    )
-                    for row in rows:
-                        links = list(links_by_agent.get(str(row.get("id") or ""), []) or [])
-                        labels = [
-                            _directory_record_primary_label(link.get("linked_record") if isinstance(link, dict) else {})
-                            for link in links
-                        ]
-                        ids = [
-                            str((link.get("linked_record") or {}).get("id") or "").strip()
-                            for link in links
-                            if isinstance(link, dict)
-                        ]
-                        explicit_labels = [label for label in labels if label]
-                        explicit_ids = [item for item in ids if item]
-                        if explicit_labels:
-                            if target_code == "services":
-                                row[label_key] = ", ".join(explicit_labels[:3])
-                                row[id_key] = explicit_ids[:3]
-                                row[source_key] = "relation"
-                            else:
-                                protected_emails = {
-                                    _directory_normalized_email(item)
-                                    for item in list(row.get("ad_emails") or [])
-                                    if _directory_normalized_email(item)
-                                }
-                                primary_email = _directory_normalized_email(str(row.get("mail") or ""))
-                                protected_ids: list[str] = []
-                                secondary_labels: list[str] = []
-                                secondary_ids: list[str] = []
-                                for link in links:
-                                    linked_record = link.get("linked_record") if isinstance(link, dict) else {}
-                                    linked_values = linked_record.get("values") if isinstance(linked_record, dict) and isinstance(linked_record.get("values"), dict) else {}
-                                    linked_id = str(linked_record.get("id") if isinstance(linked_record, dict) else "").strip()
-                                    linked_email = _directory_email_record_address(linked_values)
-                                    if linked_id and linked_email in protected_emails and linked_id not in protected_ids:
-                                        protected_ids.append(linked_id)
-                                    if linked_email and primary_email and linked_email == primary_email:
-                                        continue
-                                    label = _directory_record_primary_label(linked_record if isinstance(linked_record, dict) else {})
-                                    if label and label not in secondary_labels:
-                                        secondary_labels.append(label)
-                                        if linked_id:
-                                            secondary_ids.append(linked_id)
-                                row[label_key] = ", ".join(secondary_labels)
-                                row[id_key] = secondary_ids
-                                row["ad_email_ids"] = protected_ids
-                            if source_key:
-                                row[source_key] = "relation"
-            except Exception:
-                pass
-        if not export_all:
-            try:
-                _directory_agent_inherited_module_sections(api, rows)
-            except Exception:
-                for row in rows:
-                    row.setdefault("inherited_module_sections", [])
-        return {"items": rows, "total": total, "limit": page_limit, "offset": page_offset, "view": requested_view}
 
     @app.get("/directory/agents")
     def list_directory_agents(

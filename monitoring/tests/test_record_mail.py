@@ -16,6 +16,7 @@ from monitoring.storage.mariadb_manager import MariaDBFileManager
 def test_mail_validation_failure_prevents_approval_and_smtp(monkeypatch):
     service = {
         "code": "quotes",
+        "tile_config": {"record_mail": {"enabled": True}},
         "automation_rules": [{"trigger": {"type": "mail_sent"}, "actions": [
             {"type": "set_field", "field_key": "statut", "value": "Envoyé"},
         ]}],
@@ -85,7 +86,7 @@ def test_approved_record_mail(monkeypatch, failure):
         denied_modules = set()
         monkeypatch.setattr(manager, "subject_has_module_permission",
                             lambda **kw: kw["permission"] in allowed and kw["module_code"] not in denied_modules)
-        monkeypatch.setattr(manager, "get_custom_service", lambda **kw: {"label": "Test", "fields": [{"field_key": "email", "label": "Email"}], **kw})
+        monkeypatch.setattr(manager, "get_custom_service", lambda **kw: {"label": "Test", "tile_config": {"record_mail": {"enabled": True}}, "fields": [{"field_key": "email", "label": "Email"}], **kw})
         monkeypatch.setattr(manager, "list_custom_service_relations", lambda **kw: [
             {"id": 7, "source_service_code": "quotes", "target_service_code": "vendors", "is_active": True}])
         monkeypatch.setattr(manager, "list_custom_service_record_relation_links", lambda **kw: [

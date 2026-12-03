@@ -22,6 +22,7 @@ from monitoring.repositories.mariadb_repositories import (
     StorageTargetRepository,
 )
 from monitoring.services.custom_service_history import build_field_history_events
+from monitoring.services.navigation_entities import decode_role_entities, combine_role_entities
 from monitoring.services.custom_service_index import delete_record_index, upsert_record_index
 from monitoring.services.module_permissions import (
     MODULE_ACCESS_PERMISSION_CODES,
@@ -66,6 +67,8 @@ class MariaDBFileManager(ProviderRequestMixin):
     OS_FIELD_DEFAULT = "Windows"
     ALL_OS_SCOPE = "windows,linux,firmware,autre"
     HIDDEN_AUTH_MODULE_CODES = frozenset({"interventions"})
+    # Native reference modules have no custom_services row to carry this flag.
+    TECHNICAL_SYSTEM_MODULE_CODES = frozenset({"directory_services"})
     RELATION_SYSTEM_ENTITY_ALIASES = {
         "utilisateur": "utilisateurs",
         "utilisateurs": "utilisateurs",
@@ -221,7 +224,7 @@ class MariaDBFileManager(ProviderRequestMixin):
         )
 
     @contextmanager
-    def record_automation_transaction(self, *, service_code: str, record_id: str):
+    def record_automation_transaction(self, *, service_code: str, record_id: str, allow_missing: bool = False):
         """Lock the active record and share one transaction with its automation actions."""
         self._ensure_database()
         with self._lock, self._connect() as connection:
@@ -233,7 +236,7 @@ class MariaDBFileManager(ProviderRequestMixin):
                         (service_code, record_id),
                     )
                     exists = cursor.fetchone() is not None
-                if exists:
+                if exists or allow_missing:
                     # A request-local view also binds repositories created by _init_repositories.
                     store = copy(self)
                     store._transaction_connection = _TransactionParticipant(connection)
@@ -2130,7 +2133,7 @@ class MariaDBFileManager(ProviderRequestMixin):
                 "label": str(label),
                 "route_path": str(route_path),
                 "is_active": bool(is_active),
-                "is_technical": bool(is_technical),
+                "is_technical": bool(is_technical) or str(code).strip().lower() in self.TECHNICAL_SYSTEM_MODULE_CODES,
                 "icon": str(icon or ""),
                 "color": str(color or ""),
                 "treeview_config": str(treeview_config or ""),
@@ -2353,6 +2356,7 @@ class MariaDBFileManager(ProviderRequestMixin):
                 "route_path": str(route_path),
                 "is_active": bool(is_active),
                 "sort_order": int(sort_order or 0),
+                "is_technical": str(code).strip().lower() in self.TECHNICAL_SYSTEM_MODULE_CODES,
             }
             for code, label, route_path, is_active, sort_order in rows
             if str(code or "").strip().lower() not in hidden_codes
@@ -2452,7 +2456,7 @@ class MariaDBFileManager(ProviderRequestMixin):
                 with conn.cursor() as cursor:
                     cursor.execute(
                         """
-                        SELECT code, label, is_system, sort_order
+                        SELECT code, label, is_system, sort_order, navigation_entities_json
                         FROM auth_roles
                         ORDER BY sort_order, label
                         """
@@ -2478,6 +2482,7 @@ class MariaDBFileManager(ProviderRequestMixin):
                 "label": str(label),
                 "is_system": bool(is_system),
                 "sort_order": int(sort_order or 0),
+                "navigation_entity_codes": decode_role_entities(navigation_entities_json),
                 "module_codes": sorted(
                     module_code
                     for module_code in module_map.get(str(role_code), [])
@@ -2489,10 +2494,10 @@ class MariaDBFileManager(ProviderRequestMixin):
                     if str(module_code or "").strip().lower() not in hidden_codes
                 },
             }
-            for role_code, label, is_system, sort_order in role_rows
+            for role_code, label, is_system, sort_order, navigation_entities_json in role_rows
         ]
 
-    def save_auth_role(self, *, code: str, label: str, module_codes: List[str], module_permissions: dict | None = None, is_system: bool = False, sort_order: int = 0) -> None:
+    def save_auth_role(self, *, code: str, label: str, module_codes: List[str], module_permissions: dict | None = None, is_system: bool = False, sort_order: int = 0, navigation_entity_codes=...) -> None:
         normalized_code = str(code or "").strip().lower()
         hidden_codes = self.HIDDEN_AUTH_MODULE_CODES
         normalized_modules = sorted(
@@ -2531,7 +2536,20 @@ class MariaDBFileManager(ProviderRequestMixin):
                             """,
                             [(normalized_code, module_code, json.dumps(normalized_permissions[module_code])) for module_code in normalized_modules],
                         )
+                    if navigation_entity_codes is not ...:
+                        cursor.execute("UPDATE auth_roles SET navigation_entities_json=%s WHERE code=%s",
+                                       (None if navigation_entity_codes is None else json.dumps(navigation_entity_codes), normalized_code))
                 conn.commit()
+
+    def subject_navigation_entity_codes(self, *, subject: str) -> list[str] | None:
+        self._ensure_database()
+        with self._connect() as conn, conn.cursor() as cursor:
+            cursor.execute("""SELECT r.navigation_entities_json FROM auth_users u
+                JOIN auth_user_roles ur ON ur.subject=u.subject
+                JOIN auth_roles r ON r.code=ur.role_code
+                WHERE u.subject=%s AND u.is_active=1""", (str(subject or "").strip().lower(),))
+            selections = [decode_role_entities(row[0]) for row in cursor.fetchall()]
+        return combine_role_entities(selections)
 
     def list_auth_users(self) -> List[dict]:
         with MariaDBFileManager._lock:
@@ -5384,12 +5402,12 @@ class MariaDBFileManager(ProviderRequestMixin):
                     )
                     VALUES (%s, %s, %s, %s, %s, %s, %s, %s, 'pending', NULL, NULL)
                     ON DUPLICATE KEY UPDATE
-                        title = IF(status IN ('sent', 'done', 'blocked'), title, VALUES(title)),
-                        message = IF(status IN ('sent', 'done', 'blocked'), message, VALUES(message)),
-                        due_at = IF(status IN ('sent', 'done', 'blocked'), due_at, VALUES(due_at)),
-                        sent_at = IF(status IN ('sent', 'done', 'blocked'), sent_at, NULL),
-                        status = IF(status IN ('sent', 'done', 'blocked'), status, 'pending'),
-                        completed_at = IF(status IN ('sent', 'done', 'blocked'), completed_at, NULL)
+                        title = IF(status IN ('sent', 'done', 'blocked', 'sending', 'delivery_unknown'), title, VALUES(title)),
+                        message = IF(status IN ('sent', 'done', 'blocked', 'sending', 'delivery_unknown'), message, VALUES(message)),
+                        due_at = IF(status IN ('sent', 'done', 'blocked', 'sending', 'delivery_unknown'), due_at, VALUES(due_at)),
+                        sent_at = IF(status IN ('sent', 'done', 'blocked', 'sending', 'delivery_unknown'), sent_at, NULL),
+                        status = IF(status IN ('sent', 'done', 'blocked', 'sending', 'delivery_unknown'), status, 'pending'),
+                        completed_at = IF(status IN ('sent', 'done', 'blocked', 'sending', 'delivery_unknown'), completed_at, NULL)
                     """,
                     (
                         task_id,
@@ -5405,10 +5423,19 @@ class MariaDBFileManager(ProviderRequestMixin):
                 conn.commit()
         return next((row for row in self.list_notification_tasks(limit=1000) if row.get("id") == task_id), {})
 
+    def claim_notification_task(self, *, task_id: str) -> bool:
+        """Reserve one delivery before SMTP, across workers and manual execution."""
+        self._ensure_database()
+        with self._connect() as conn, conn.cursor() as cursor:
+            cursor.execute("UPDATE notification_tasks SET status='sending' WHERE id=%s AND status='pending'", (task_id,))
+            claimed = cursor.rowcount == 1
+            conn.commit()
+            return claimed
+
     def set_notification_task_status(self, *, task_id: str, status: str) -> dict | None:
         normalized_id = str(task_id or "").strip()
         normalized_status = str(status or "").strip().lower()
-        if normalized_status not in {"pending", "sent", "done", "cancelled", "blocked"}:
+        if normalized_status not in {"pending", "sent", "done", "cancelled", "blocked", "sending", "delivery_unknown"}:
             raise ValueError("Statut de tache invalide.")
         if not normalized_id:
             return None
@@ -5462,8 +5489,21 @@ class MariaDBFileManager(ProviderRequestMixin):
         source_record_id: str,
         trigger_field_key: str = "",
         trigger_value: str = "",
+        trigger_value_prefix: str = "",
     ) -> int:
-        clauses = ["source_service_code = %s", "source_record_id = %s", "status = 'pending'"]
+        self._ensure_database()
+        with self._connect() as conn, conn.cursor() as cursor:
+            changed = self._cancel_notification_tasks(cursor, source_service_code=source_service_code,
+                source_record_id=source_record_id, trigger_field_key=trigger_field_key,
+                trigger_value=trigger_value, trigger_value_prefix=trigger_value_prefix)
+            conn.commit()
+            return changed
+
+    @staticmethod
+    def _cancel_notification_tasks(cursor, *, source_service_code: str, source_record_id: str,
+                                   trigger_field_key: str = "", trigger_value: str = "", trigger_value_prefix: str = "") -> int:
+        """Apply the common cancellation inside the caller's transaction."""
+        clauses = ["source_service_code = %s", "source_record_id = %s", "status IN ('pending','blocked')"]
         params: list[object] = [str(source_service_code or "").strip().lower(), str(source_record_id or "").strip()]
         if trigger_field_key:
             clauses.append("trigger_field_key = %s")
@@ -5471,20 +5511,11 @@ class MariaDBFileManager(ProviderRequestMixin):
         if trigger_value:
             clauses.append("trigger_value = %s")
             params.append(str(trigger_value or "").strip())
-        self._ensure_database()
-        with self._connect() as conn:
-            with conn.cursor() as cursor:
-                cursor.execute(
-                    f"""
-                    UPDATE notification_tasks
-                    SET status = 'cancelled', completed_at = CURRENT_TIMESTAMP
-                    WHERE {' AND '.join(clauses)}
-                    """,
-                    params,
-                )
-                changed = int(cursor.rowcount or 0)
-                conn.commit()
-        return changed
+        if trigger_value_prefix:
+            clauses.append("LEFT(trigger_value,CHAR_LENGTH(%s))=%s")
+            params.extend([trigger_value_prefix, trigger_value_prefix])
+        cursor.execute(f"UPDATE notification_tasks SET status='cancelled', completed_at=UTC_TIMESTAMP() WHERE {' AND '.join(clauses)}", params)
+        return int(cursor.rowcount or 0)
 
     @staticmethod
     def _notification_template_from_row(row) -> dict:
@@ -5951,6 +5982,8 @@ class MariaDBFileManager(ProviderRequestMixin):
                     )
                     existing = cursor.fetchone()
                     old_values = self._decode_json_map(existing[1]) if existing is not None else {}
+                    if existing:
+                        self.require_no_sending_record_reminder(module_code=normalized_code, record_id=normalized_record_id, cursor=cursor)
                     if normalized_code == "demandes_de_devis" and existing:
                         if old_values.get("statut") == "Annulée" and values.get("statut") != "Annulée":
                             raise ValueError("Cette demande est déjà annulée.")
@@ -6379,13 +6412,14 @@ class MariaDBFileManager(ProviderRequestMixin):
             self._ensure_database()
             with self._connect() as conn:
                 with conn.cursor() as cursor:
+                    cursor.execute("SELECT payload_json FROM custom_service_records WHERE service_code=%s AND id=%s FOR UPDATE",
+                                   (normalized_code, normalized_record_id))
+                    current = cursor.fetchone()
+                    if not current:
+                        return 0
+                    self.require_no_sending_record_reminder(module_code=normalized_code, record_id=normalized_record_id, cursor=cursor)
                     if normalized_code == "demandes_de_devis":
-                        cursor.execute("SELECT payload_json FROM custom_service_records WHERE service_code=%s AND id=%s FOR UPDATE",
-                                       (normalized_code, normalized_record_id))
-                        quote = cursor.fetchone()
-                        if not quote:
-                            return 0
-                        self.close_quote_followup(cursor, normalized_code, normalized_record_id, self._decode_json_map(quote[0]),
+                        self.close_quote_followup(cursor, normalized_code, normalized_record_id, self._decode_json_map(current[0]),
                                                  actor=changed_by, deleting=True)
                     cursor.execute(
                         """
@@ -6661,6 +6695,7 @@ class MariaDBFileManager(ProviderRequestMixin):
         offset: int = 0,
         sort: str = "label",
         direction: str = "asc",
+        count_only: bool = False,
     ) -> dict:
         normalized_code = str(service_code or "").strip().lower()
         safe_limit = max(1, min(int(limit or 50), 500))
@@ -6730,6 +6765,8 @@ class MariaDBFileManager(ProviderRequestMixin):
                     )
                     total_row = cursor.fetchone()
                     total = int(total_row[0] or 0) if total_row else 0
+                    if count_only:
+                        return {"total": total, "items": [], "limit": safe_limit, "offset": safe_offset}
                     cursor.execute(
                         f"""
                         SELECT r.id, r.service_code, r.payload_json, r.created_at, r.updated_at, i.label_value

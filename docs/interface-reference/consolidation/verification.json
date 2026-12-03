@@ -1,0 +1,218 @@
+{
+  "startedAt": "2026-12-03T07:41:50.308Z",
+  "mode": "full",
+  "status": "passed",
+  "steps": [
+    {
+      "name": "Syntax app.js",
+      "status": "passed",
+      "durationMs": 74
+    },
+    {
+      "name": "Syntax portal.js",
+      "status": "passed",
+      "durationMs": 73
+    },
+    {
+      "name": "Syntax setup.js",
+      "status": "passed",
+      "durationMs": 55
+    },
+    {
+      "name": "Syntax shared_admin_controller.js",
+      "status": "passed",
+      "durationMs": 48
+    },
+    {
+      "name": "Syntax shared_admin_store.js",
+      "status": "passed",
+      "durationMs": 49
+    },
+    {
+      "name": "Syntax shared_admin_ui.js",
+      "status": "passed",
+      "durationMs": 47
+    },
+    {
+      "name": "Syntax shared_api.js",
+      "status": "passed",
+      "durationMs": 50
+    },
+    {
+      "name": "Syntax shared_auth.js",
+      "status": "passed",
+      "durationMs": 47
+    },
+    {
+      "name": "Syntax shared_config_storage.js",
+      "status": "passed",
+      "durationMs": 48
+    },
+    {
+      "name": "Syntax shared_device_config_files.js",
+      "status": "passed",
+      "durationMs": 51
+    },
+    {
+      "name": "Syntax shared_device_editor.js",
+      "status": "passed",
+      "durationMs": 51
+    },
+    {
+      "name": "Syntax shared_device_editor_controller.js",
+      "status": "passed",
+      "durationMs": 48
+    },
+    {
+      "name": "Syntax shared_device_repository.js",
+      "status": "passed",
+      "durationMs": 49
+    },
+    {
+      "name": "Syntax shared_device_workflow.js",
+      "status": "passed",
+      "durationMs": 51
+    },
+    {
+      "name": "Syntax shared_download.js",
+      "status": "passed",
+      "durationMs": 51
+    },
+    {
+      "name": "Syntax shared_help.js",
+      "status": "passed",
+      "durationMs": 52
+    },
+    {
+      "name": "Syntax shared_icons.js",
+      "status": "passed",
+      "durationMs": 51
+    },
+    {
+      "name": "Syntax shared_import.js",
+      "status": "passed",
+      "durationMs": 57
+    },
+    {
+      "name": "Syntax shared_menu.js",
+      "status": "passed",
+      "durationMs": 51
+    },
+    {
+      "name": "Syntax shared_monitoring_module.js",
+      "status": "passed",
+      "durationMs": 53
+    },
+    {
+      "name": "Syntax shared_navigation_entities.js",
+      "status": "passed",
+      "durationMs": 47
+    },
+    {
+      "name": "Syntax shared_network_scan.js",
+      "status": "passed",
+      "durationMs": 50
+    },
+    {
+      "name": "Syntax shared_remote_actions.js",
+      "status": "passed",
+      "durationMs": 50
+    },
+    {
+      "name": "Syntax shared_ui.js",
+      "status": "passed",
+      "durationMs": 51
+    },
+    {
+      "name": "JavaScript contracts",
+      "status": "passed",
+      "durationMs": 2152
+    },
+    {
+      "name": "Browser layout",
+      "status": "passed",
+      "durationMs": 53494,
+      "views": 155,
+      "captures": 359
+    },
+    {
+      "name": "Browser entities",
+      "status": "passed",
+      "durationMs": 4202,
+      "views": 4,
+      "captures": 20
+    },
+    {
+      "name": "Browser role-entities",
+      "status": "passed",
+      "durationMs": 2724,
+      "views": 4,
+      "captures": 12
+    },
+    {
+      "name": "Browser interface",
+      "status": "passed",
+      "durationMs": 3245,
+      "views": 4,
+      "captures": 20
+    },
+    {
+      "name": "Browser native-tiles",
+      "status": "passed",
+      "durationMs": 2861,
+      "views": 4,
+      "captures": 20
+    },
+    {
+      "name": "Browser tile-titles",
+      "status": "passed",
+      "durationMs": 2182,
+      "views": 4,
+      "captures": 16
+    },
+    {
+      "name": "Browser interface-polish",
+      "status": "passed",
+      "durationMs": 2786,
+      "views": 4,
+      "captures": 16
+    },
+    {
+      "name": "Browser loading",
+      "status": "passed",
+      "durationMs": 1871,
+      "views": 4,
+      "captures": 16
+    },
+    {
+      "name": "Browser tree-ergonomics",
+      "status": "passed",
+      "durationMs": 2529,
+      "views": 4,
+      "captures": 16
+    },
+    {
+      "name": "Browser mail",
+      "status": "passed",
+      "durationMs": 1287,
+      "views": 4,
+      "captures": 4
+    },
+    {
+      "name": "Browser mail-config",
+      "status": "passed",
+      "durationMs": 2005,
+      "views": 4,
+      "captures": 12
+    },
+    {
+      "name": "Browser consolidation",
+      "status": "passed",
+      "durationMs": 1875,
+      "views": 4,
+      "captures": 8
+    }
+  ],
+  "fixtureOnly": true,
+  "finishedAt": "2026-12-03T07:43:14.816Z"
+}

@@ -11,14 +11,16 @@ test("l'export de vue transmet les colonnes visibles dans leur ordre et les lign
         NMPSharedDownload: { triggerBrowserDownload: (blob, filename) => { download = { blob, filename }; } },
     };
     const source = fs.readFileSync(path.join(__dirname, "..", "web", "shared_import.js"), "utf8");
-    vm.runInNewContext(source, {
+    const sandbox = {
         window,
         Blob,
         fetch: async (path) => {
             authorizationPath = path;
-            return { ok: true };
+            return { ok: true, status: 204 };
         },
-    });
+    };
+    vm.runInNewContext(fs.readFileSync(path.join(__dirname, "..", "web", "shared_api.js"), "utf8"), sandbox);
+    vm.runInNewContext(source, sandbox);
 
     await window.NMPSharedImport.downloadTreeViewExport({
         resourceCode: "copieurs",
@@ -26,13 +28,12 @@ test("l'export de vue transmet les colonnes visibles dans leur ordre et les lign
             getVisibleColumns: () => [
                 { key: "linked", label: "Service lié" },
                 { key: "name", label: "Nom" },
-                { key: "actions", label: "Actions" },
+                { key: "actions", label: "Actions", actions: true },
             ],
             getVisibleRows: () => Array.from({ length: 1201 }, (_, index) => ({
                 linked: "Informatique; Accueil", name: `Copieur ${index + 1}`,
             })),
         },
-        includeColumn: (column) => column.key !== "actions",
     });
 
     assert.equal(authorizationPath, "/exports/treeview/authorize?resource_code=copieurs");

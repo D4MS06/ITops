@@ -1,9 +1,33 @@
 from __future__ import annotations
 
 from typing import Iterable
+import re
+
+from monitoring.services.custom_service_schema import CUSTOM_SERVICE_CREDENTIAL_PURGE_KEYS, parse_list_options
 
 
 SENSITIVE_RECORD_KEYS = frozenset({"device_login", "device_password"})
+
+
+def normalize_record_query_filters(service: dict, requested: dict, *, strict: bool = False) -> dict:
+    """Inventory and dashboard share the same exact/year filter semantics."""
+    fields = {str(field.get('field_key') or '').strip().lower(): field for field in service.get('fields', [])
+              if field.get('quick_filter') and field.get('field_key') not in CUSTOM_SERVICE_CREDENTIAL_PURGE_KEYS}
+    if strict and any(key not in fields for key in requested):
+        raise ValueError('Un filtre du module a changé. Vérifiez le paramétrage de cette vue.')
+    result = {}
+    for key, field in fields.items():
+        value = str(requested.get(key) or '').strip()
+        if not key or not value:
+            continue
+        mode = 'date_year' if field.get('quick_filter_mode') == 'date_year' else 'exact'
+        if mode == 'date_year' and not re.fullmatch(r'\d{4}', value):
+            raise ValueError(f"Le filtre {field.get('label') or key} attend une année.")
+        options = parse_list_options(field.get('options')) if field.get('field_kind') == 'list' else []
+        if strict and options and value not in options:
+            raise ValueError('La valeur du filtre ne correspond plus au module.')
+        result[key] = {'mode': mode, 'value': value, 'include_empty': False}
+    return result
 
 
 def _clean_text(value: object, *, max_length: int | None = None) -> str:

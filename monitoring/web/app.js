@@ -381,6 +381,34 @@ let deviceTypesTreeView = null;
 let configFilesTreeView = null;
 let configLibraryTreeView = null;
 let profileMenuController = null;
+let applicationPageShell = null;
+
+function ensureApplicationPageShell() {
+    // The portal owns the surrounding navigation for an embedded full module.
+    if (portalModuleEmbeddedInPortal) return null;
+    if (applicationPageShell) return applicationPageShell;
+    applicationPageShell = window.NMPSharedUi?.shell?.createPageShell?.({
+        root: dashboardPanel, menuBar: monitoringMenuBar, profileButton: profileMenuButton,
+        headerNode: dashboardPanel.querySelector(".topbar"), overlayNodes: [topMenuPanel, profileMenuPanel],
+        title: networkEquipmentModuleContext ? "Équipements réseau" : "Monitoring", homeHref: "/portal",
+        onLayoutChange: () => { closeTopMenu(); closeProfileMenu(); },
+        navigation: { getSubject:()=>state.sessionSubject,requestJson,onError: error => showItopsAlert({ title: "Navigation", message: normalizeErrorMessage(error.message) }) },
+    }) || null;
+    return applicationPageShell;
+}
+
+function updateApplicationPageShell() {
+    if (!applicationPageShell) return;
+    const currentId = networkEquipmentModuleContext ? "network_equipment" : "monitoring";
+    const entries = [{ id: "home", label: "Vue d’ensemble", icon: "home", href: "/portal", onSelect: () => window.location.assign("/portal") },
+        ...window.NMPSharedMenu.moduleNavigationEntries(state.moduleAccess, {
+            entities: state.navigationEntities || [],
+            assignedModuleCodes: state.navigationAssignedModules,
+            entityOverviewHref:entity=>`/portal#entity=${encodeURIComponent(entity.code)}`,
+            onSelect: (row,view) => { if (view || row.code !== currentId) window.location.assign(`/portal#module=${encodeURIComponent(row.code)}${view ? `&entity=${encodeURIComponent(view.entityCode)}` : ""}`); },
+        })];
+    applicationPageShell.update({ entries, activeId: currentId, title: networkEquipmentModuleContext ? "Équipements réseau" : "Monitoring" });
+}
 let authFailureHandling = false;
 const modalController = window.NMPSharedUi?.shell?.createModalController?.({
     modal: appModal,
@@ -388,6 +416,7 @@ const modalController = window.NMPSharedUi?.shell?.createModalController?.({
     bodyNode: appModalBody,
     panelNode: appModalPanel,
     defaultWidth: "min(980px, calc(100vw - 40px))",
+    onRequestClose: () => closeModal(),
     onBeforeClose: () => {
         if (state.networkToolAbortController) {
             state.networkToolAbortController.abort();
@@ -496,40 +525,9 @@ function normalizeErrorMessage(message) {
 async function requestJson(path, options = {}) {
     const endEmbeddedLoading = embeddedPortalModuleLoading?.begin?.();
     try {
-        const sharedRequest = window.NMPSharedApi?.requestJson;
-        if (typeof sharedRequest === "function") {
-            return await sharedRequest(path, options, {
-                token: state.token,
-                normalizeErrorMessage,
-                onAuthFailure: handleAuthFailure,
-            });
-        }
-        const response = await fetch(path, {
-            ...options,
-            headers: {
-                "Content-Type": "application/json",
-                ...headers(),
-                ...(options.headers || {}),
-            },
+        return await window.NMPSharedApi.requestJson(path, options, {
+            token: state.token, getToken:()=>state.token, normalizeErrorMessage, onAuthFailure: handleAuthFailure,
         });
-        if (!response.ok) {
-            let detail = `${response.status} ${response.statusText}`;
-            try {
-                const body = await response.json();
-                detail = body.detail || body.message || detail;
-            } catch (_error) {
-            }
-            const message = normalizeErrorMessage(detail);
-            const lowered = String(detail || "").toLowerCase();
-            if ((response.status === 401 && state.token) || lowered.includes("invalid or expired session")) {
-                await handleAuthFailure();
-            }
-            throw new Error(message);
-        }
-        if (response.status === 204) {
-            return null;
-        }
-        return response.json();
     } finally {
         endEmbeddedLoading?.();
     }
@@ -664,107 +662,6 @@ function openSupervisionFilteredView(typeCode = "global", status = "") {
     });
 }
 
-function createSupervisionStatButtonMarkup({ typeCode = "global", status = "", label = "", value = 0, className = "", available = true } = {}) {
-    const normalizedStatus = normalizeStatusFilter(status);
-    const count = Math.max(0, Number(value || 0));
-    const displayValue = available ? String(count) : "-";
-    const disabled = !available || count <= 0 ? " disabled" : "";
-    return `
-        <button
-            class="stat-filter-btn ${escapeHtml(className)}"
-            type="button"
-            data-supervision-type="${escapeHtml(typeCode || "global")}"
-            data-supervision-status="${escapeHtml(normalizedStatus)}"
-            ${disabled}
-        >
-            <span>${escapeHtml(label)}</span>
-            <strong>${escapeHtml(displayValue)}</strong>
-        </button>
-    `;
-}
-
-function createSupervisionStatsMarkup(typeCode, stats = {}) {
-    const total = Math.max(0, Number(stats.total || 0));
-    const online = Math.max(0, Number(stats.online || 0));
-    const offline = Math.max(0, Number(stats.offline || 0));
-    const monitoringRunning = stats.running !== false;
-    const entries = [
-        createSupervisionStatButtonMarkup({ typeCode, label: "Total", value: total }),
-        createSupervisionStatButtonMarkup({ typeCode, status: "online", label: "En ligne", value: online, className: "stat-online", available: monitoringRunning }),
-        createSupervisionStatButtonMarkup({ typeCode, status: "offline", label: "Hors ligne", value: offline, className: "stat-offline", available: monitoringRunning }),
-    ];
-    return entries.join("");
-}
-
-function monitoringTypeMetricRows(types = []) {
-    const source = Array.isArray(types) ? types : [];
-    const wanted = [
-        { key: "switch", fallbackLabel: "Switch" },
-        { key: "server", fallbackLabel: "Serveur" },
-        { key: "firewall", fallbackLabel: "Firewall" },
-    ];
-    const rows = wanted
-        .map((wantedRow) => {
-            const row = source.find((item) => {
-                const code = String(item?.type_code || "").trim().toLowerCase();
-                const label = String(item?.label || "").trim().toLowerCase();
-                return code === wantedRow.key
-                    || label === wantedRow.key
-                    || (wantedRow.key === "server" && label === "serveur")
-                    || (wantedRow.key === "firewall" && ["pare-feu", "pare feu"].includes(label));
-            });
-            if (!row) {
-                return null;
-            }
-            return {
-                label: String(row.label || wantedRow.fallbackLabel).trim() || wantedRow.fallbackLabel,
-                online: Math.max(0, Number(row.online || 0)),
-                total: Math.max(0, Number(row.total || 0)),
-            };
-        })
-        .filter(Boolean);
-    if (rows.length) {
-        return rows;
-    }
-    return source.slice(0, 2).map((row) => ({
-        label: String(row?.label || row?.type_code || "Type").trim() || "Type",
-        online: Math.max(0, Number(row?.online || 0)),
-        total: Math.max(0, Number(row?.total || 0)),
-    }));
-}
-
-function createMonitoringTypeMetricsMarkup(types = []) {
-    const rows = monitoringTypeMetricRows(types);
-    if (!rows.length) {
-        return '<span class="monitoring-type-metric-empty">Aucun device suivi</span>';
-    }
-    return rows.map((row) => `
-        <span class="monitoring-type-metric-row">
-            <span>${escapeHtml(row.label)}</span>
-            <strong>${escapeHtml(`${row.online}/${row.total}`)}</strong>
-        </span>
-    `).join("");
-}
-
-function bindSupervisionStatFilterButtons(container, fallbackTypeCode = "global") {
-    if (!(container instanceof HTMLElement)) {
-        return;
-    }
-    for (const button of Array.from(container.querySelectorAll("[data-supervision-type]"))) {
-        button.addEventListener("click", (event) => {
-            event.preventDefault();
-            event.stopPropagation();
-            if (button.disabled) {
-                return;
-            }
-            openSupervisionFilteredView(
-                button.dataset.supervisionType || fallbackTypeCode,
-                button.dataset.supervisionStatus || "",
-            );
-        });
-    }
-}
-
 function statusTransitionClass(oldStatus, newStatus) {
     const oldNorm = String(oldStatus || "").trim().toLowerCase();
     const newNorm = String(newStatus || "").trim().toLowerCase();
@@ -824,15 +721,6 @@ function normalizeBooleanFlag(value) {
 
 function hasAssignedConfigFiles(device) {
     return normalizeBooleanFlag(device?.has_saved_config);
-}
-
-function buildDeviceConfigContextMenuMarkup(device) {
-    return window.NMPSharedMenu.buildDeviceConfigSubmenu({
-        createButton: createMenuButton,
-        configEnabled: Boolean(typeMeta(device?.device_type)?.config_backups_enabled),
-        hasConfigFiles: hasAssignedConfigFiles(device),
-        actions: { download: "config:download", import: "config:import", manage: "config:manage" },
-    });
 }
 
 function typeHasConfigSupport(typeCode) {
@@ -1167,6 +1055,37 @@ function supervisionSourceRows() {
     return visibleRowsForCurrentView(state.snapshot).map((item) => resolveDeviceRecord(item));
 }
 
+async function refreshSupervisionTreeFilters(filters) {
+    applyMonitoringTreeFilters(filters);
+    await ensureMonitoringFilterSchema();
+    if (state.snapshot) applyCurrentView();
+}
+
+function supervisionTreeContextActions(rows) {
+    const actions = networkEquipmentContextActions(rows).filter(action => !["device:edit", "device:delete", "device:batch-delete", "device:batch-deployment", "device:batch-notify-on", "device:batch-notify-off"].includes(action.id));
+    if (rows.length !== 1) return actions;
+    const configEnabled=actions.some(action=>action.id==='config:import' && !action.disabled);
+    return [
+        {id:"device:open-inventory-edit",label:"Modifier dans Equipements reseau"},
+        {id:"device:notify",label:rows[0].notify?"Désactiver les alertes":"Activer les alertes"},
+        {id:"device:logs",label:"Afficher les journaux"},
+        ...actions.map(action=>action.id.startsWith('config:')?{...action,group:'Configuration',visible:configEnabled}
+            : action.id.startsWith('remote:')?{...action,group:'Prise en main'}
+            : action.id.startsWith('device:copy-')?{...action,group:'Copier'}:action),
+        ...["ping", "port", "traceroute", "dns", "http", "snmp"].map(key=>({id:`tool:${key}`,label:networkToolTitle(`tool:${key}`),group:'Outils réseau'})),
+    ];
+}
+
+function deviceTypeTreeBatchActions(rows) {
+    return [
+        ...[["monitoring","monitoring_enabled","le monitoring"],["config","config_backups_enabled","la gestion de configuration"],["credentials","credentials_enabled","la gestion des identifiants"]].flatMap(([key,field,label])=>[
+            {id:`type:batch-${key}-on`,label:`Activer ${label}`,disabled:!rows.length||rows.every(row=>row[field])},
+            {id:`type:batch-${key}-off`,label:`Desactiver ${label}`,disabled:!rows.length||rows.every(row=>!row[field])},
+        ]),
+        {id:"type:batch-delete",label:"Supprimer la selection",danger:true,disabled:!rows.some(row=>row.can_delete)},
+    ];
+}
+
 class SupervisionDevicesTreeView extends (window.NMPSharedUi?.treeView?.SharedTreeView || class {}) {
     constructor() {
         super({
@@ -1175,9 +1094,9 @@ class SupervisionDevicesTreeView extends (window.NMPSharedUi?.treeView?.SharedTr
             searchInput: deviceFilter,
             sortState: state.supervisionSort,
             renderHead: true,
-            manageSortBinding: false,
-            manageSearchBinding: false,
-            selectable: true,
+            manageSortBinding: true,
+            manageSearchBinding: true,
+            selectable: false,
             searchThreshold: 5,
             emptyMessage: "Aucun equipement",
             getColumns: () => this._columns,
@@ -1201,85 +1120,28 @@ class SupervisionDevicesTreeView extends (window.NMPSharedUi?.treeView?.SharedTr
             getRowAttributes: (item) => ({
                 "data-device-key": deviceKey(item),
             }),
-            onBackgroundContextMenu: ({ event, x, y }) => {
-                closeTopMenu();
-                if (openDeviceBatchContextMenu(x, y, selectedSupervisionRows())) {
-                    return;
-                }
-                if (openSelectedDeviceContextMenuFromTreeBody(event)) {
-                    return;
-                }
-                openSupervisionBackgroundContextMenu(x, y);
+            rowActions: ([row]) => [
+                ...(hasStoredDevicePassword(row)?[{id:"device:reveal-password",iconHtml:"&#128065;",title:"Afficher le mot de passe stocke"}]:[]),
+                {id:"device:open-inventory-edit",icon:"edit",title:"Modifier dans Equipements reseau"},
+            ],
+            contextActions: rows => supervisionTreeContextActions(rows),
+            backgroundActions: [{id:"device:open-inventory-module",label:"Gerer les equipements reseau"}],
+            prepareContext: ({rows:[row]}) => ensureDeviceTypeSchema(row.device_type),
+            onTreeAction: ({actionId,rows}) => {
+                if(actionId.startsWith("device:batch-")) state.deviceBatchContextRows=rows;
+                if(actionId==="device:remote-default")return runConfiguredDefaultRemoteAction(rows[0]);
+                return runDeviceContextAction(actionId,rows[0]);
             },
-            onRowsRendered: (rows) => {
-                const body = this.bodyElement;
-                if (!(body instanceof HTMLElement)) {
-                    return;
-                }
-                const rowsByKey = new Map(rows.map((row) => [deviceKey(row), row]));
-                for (const tr of Array.from(body.querySelectorAll("tr[data-device-key]"))) {
-                    const key = String(tr.getAttribute("data-device-key") || "").trim();
-                    const device = rowsByKey.get(key);
-                    if (!device) {
-                        continue;
-                    }
-                    const revealButton = tr.querySelector('[data-row-action="reveal_password"]');
-                    if (revealButton instanceof HTMLButtonElement) {
-                        revealButton.addEventListener("click", async (event) => {
-                            event.preventDefault();
-                            event.stopPropagation();
-                            await openDevicePasswordRevealModal(device);
-                        });
-                    }
-                    const editInInventoryButton = tr.querySelector('[data-row-action="open_inventory"]');
-                    if (editInInventoryButton instanceof HTMLButtonElement) {
-                        editInInventoryButton.addEventListener("click", (event) => {
-                            event.preventDefault();
-                            event.stopPropagation();
-                            openDeviceInNetworkEquipmentModule(device);
-                        });
-                    }
-                    bindDeviceConfigDropHandlers(tr, device);
-                    tr.addEventListener("click", (event) => {
-                        const target = event.target;
-                        if (target instanceof Element && target.closest("[data-tree-select-row]")) {
-                            return;
-                        }
-                        state.selectedDeviceKey = deviceKey(device);
-                        closeContextMenu();
-                        closeTopMenu();
-                        if (state.snapshot) {
-                            renderDevices(state.snapshot);
-                        }
-                    });
-                    tr.addEventListener("dblclick", async (event) => {
-                        const target = event.target;
-                        if (target instanceof Element && target.closest("[data-tree-select-row]")) {
-                            return;
-                        }
-                        state.selectedDeviceKey = deviceKey(device);
-                        closeTopMenu();
-                        await handleDeviceTreeDoubleClick(device);
-                    });
-                    tr.addEventListener("contextmenu", async (event) => {
-                        const target = event.target;
-                        if (target instanceof Element && target.closest("[data-tree-select-row]")) {
-                            return;
-                        }
-                        event.preventDefault();
-                        event.stopPropagation();
-                        const selectedRows = selectedSupervisionRowsIncluding(device);
-                        if (selectedRows.length) {
-                            closeTopMenu();
-                            openDeviceBatchContextMenu(event.clientX, event.clientY, selectedRows);
-                            return;
-                        }
-                        state.selectedDeviceKey = deviceKey(device);
-                        if (state.snapshot) {
-                            renderDevices(state.snapshot);
-                        }
-                        await openContextMenu(event.clientX, event.clientY, device);
-                    });
+            onRowClick: row => {state.selectedDeviceKey=deviceKey(row);closeContextMenu();closeTopMenu();if(state.snapshot)renderDevices(state.snapshot);},
+            onRowDoubleClick: row => handleDeviceTreeDoubleClick(row),
+            filters: [
+                {element:supervisionTypeFilter,onChange:value=>refreshSupervisionTreeFilters({typeCode:value||"global",status:state.supervisionStatusFilter})},
+                {element:supervisionStatusFilter,onChange:value=>refreshSupervisionTreeFilters({typeCode:currentMonitoringTreeFilters().typeCode,status:value})},
+            ],
+            onRowsRendered: rows => {
+                const byKey=new Map(rows.map(row=>[deviceKey(row),row]));
+                for(const element of this.bodyElement.querySelectorAll('tr[data-device-key]')) {
+                    const device=byKey.get(element.dataset.deviceKey);if(device)bindDeviceConfigDropHandlers(element,device);
                 }
             },
         });
@@ -1328,6 +1190,75 @@ function ensureSupervisionTreeView() {
 
 // Standard shared TreeView for the Network Equipment system module.
 // Only SupervisionDevicesTreeView carries Monitoring-specific behavior.
+function networkEquipmentRowActions(device) {
+    const remote = configuredDefaultRemoteActionForTree(device);
+    return [
+        ...(hasStoredDevicePassword(device) ? [{ id: "device:reveal-password", iconHtml: "&#128065;", title: "Afficher le mot de passe stocke" }] : []),
+        ...(remote ? [{ id: "device:remote-default", icon: "open", title: `Prise en main avec ${remote.label || remote.action_key}` }] : []),
+        { id: "device:edit", icon: "edit", title: "Modifier" },
+        { id: "device:delete", icon: "delete", title: "Supprimer", danger: true },
+    ];
+}
+
+function networkEquipmentBatchActions() {
+    return networkEquipmentModuleContext ? [
+        { id: "device:batch-deployment", label: "Modifier le statut de déploiement" },
+        { id: "device:batch-delete", label: "Supprimer la sélection", danger: true },
+    ] : [
+        { id: "device:batch-notify-on", label: "Activer les alertes changement" },
+        { id: "device:batch-notify-off", label: "Désactiver les alertes changement" },
+    ];
+}
+
+function networkEquipmentContextActions(rows) {
+    if (rows.length !== 1) return networkEquipmentBatchActions();
+    const device = rows[0], schema = state.deviceSchemas[device.device_type] || {};
+    const configEnabled = typeHasConfigSupport(device.device_type), hasConfig = hasAssignedConfigFiles(device);
+    return [
+        ...networkEquipmentRowActions(device),
+        ...schemaRemoteActionsForDevice(schema, device).map(action => ({
+            id: `remote:${encodeURIComponent(action.action_key)}`, label: action.label || actionLabel(action.action_key),
+            disabled: !remoteActionWebStatus(device, action).ok,
+        })),
+        { id: "config:download", label: "Télécharger la configuration", disabled: !configEnabled || !hasConfig },
+        { id: "config:import", label: "Importer un fichier de configuration", disabled: !configEnabled },
+        { id: "config:manage", label: "Gérer les fichiers de configuration", disabled: !configEnabled || !hasConfig },
+        { id: "device:copy-name", label: "Copier le nom" },
+        { id: "device:copy-ip", label: "Copier l’IP" },
+        ...networkEquipmentBatchActions(),
+    ];
+}
+
+async function selectInventoryDevice(item) {
+    state.selectedDeviceKey = deviceKey(item);
+    closeInventoryEditMode(); closeContextMenu(); closeTopMenu();
+    renderInventorySelectedDetail(item);
+    await ensureInventorySideData(item);
+}
+
+async function refreshInventorySelectionAfterFilter() {
+    ensureSelectedDevice(); closeInventoryEditMode(); renderInventoryDetail();
+    const selected = getSelectedDevice();
+    if (selected) await ensureInventorySideData(selected);
+}
+
+async function applyInventoryTypeFilter() {
+    const type = String(inventoryTypeFilter.value || "").trim();
+    updateInventoryEditTypeButton();
+    renderNavigation(state.snapshot?.types || []);
+    if (type) await ensureDeviceTypeSchema(type);
+    await refreshInventorySelectionAfterFilter();
+}
+
+async function handleNetworkEquipmentTreeAction(actionId, rows) {
+    closeTopMenu(); closeContextMenu();
+    if (actionId.startsWith("device:batch-")) state.deviceBatchContextRows = rows;
+    const item = rows[0];
+    if (item) { state.selectedDeviceKey = deviceKey(item); renderInventorySelectedDetail(item); }
+    if (actionId === "device:remote-default") return runConfiguredDefaultRemoteAction(item);
+    return runDeviceContextAction(actionId, item);
+}
+
 class NetworkEquipmentTreeView extends (window.NMPSharedUi?.treeView?.SharedTreeView || class {}) {
     constructor() {
         super({
@@ -1336,10 +1267,11 @@ class NetworkEquipmentTreeView extends (window.NMPSharedUi?.treeView?.SharedTree
             searchInput: inventorySearch,
             sortState: state.inventorySort,
             renderHead: true,
-            manageSortBinding: false,
-            manageSearchBinding: false,
+            manageSortBinding: true,
+            manageSearchBinding: true,
             selectable: true,
-            searchThreshold: 5,
+            searchThreshold: 0,
+            responsive: true,
             emptyMessage: "Aucun equipement",
             getColumns: () => this._columns,
             getRows: () => inventorySourceRows(),
@@ -1364,16 +1296,20 @@ class NetworkEquipmentTreeView extends (window.NMPSharedUi?.treeView?.SharedTree
             getRowAttributes: (item) => ({
                 "data-device-key": deviceKey(item),
             }),
-            onBackgroundContextMenu: ({ event, x, y }) => {
-                closeTopMenu();
-                if (openInventoryBatchContextMenu(x, y)) {
-                    return;
-                }
-                if (openSelectedDeviceContextMenuFromTreeBody(event)) {
-                    return;
-                }
-                openInventoryBackgroundContextMenu(x, y);
-            },
+            rowActions: ([row]) => networkEquipmentRowActions(row),
+            batchActions: () => networkEquipmentBatchActions(),
+            contextActions: rows => networkEquipmentContextActions(rows),
+            backgroundActions: () => [{ id: "device:add", label: "Ajouter", disabled: !state.deviceTypes.length }],
+            batchActionsElement: document.getElementById("inventory-batch-actions"),
+            onTreeAction: ({ actionId, rows }) => handleNetworkEquipmentTreeAction(actionId, rows),
+            onRowClick: item => selectInventoryDevice(item),
+            onRowDoubleClick: item => handleNetworkEquipmentTreeAction("device:edit", [item]),
+            filters: [
+                { key: "type", element: inventoryTypeFilter, onChange: applyInventoryTypeFilter },
+                { key: "deployment", element: inventoryDeploymentStatusFilter, onChange: refreshInventorySelectionAfterFilter },
+            ],
+            onSearchChanged: () => refreshInventorySelectionAfterFilter(),
+            onSortChanged: () => refreshInventorySelectionAfterFilter(),
             onRowsRendered: (rows) => {
                 const body = this.bodyElement;
                 if (!(body instanceof HTMLElement)) {
@@ -1404,6 +1340,7 @@ class NetworkEquipmentTreeView extends (window.NMPSharedUi?.treeView?.SharedTree
             includeActions: true,
             includeCustomFields: Boolean(filterType),
         });
+        this._columns = this._columns.map(column => ({ ...column, priority: column.key === "name" ? "primary" : "secondary" }));
         return super.render();
     }
 }
@@ -1485,7 +1422,7 @@ class ConfigFilesTreeView extends (window.NMPSharedUi?.treeView?.SharedTreeView 
                 { key: "modified_at", label: "Modifie" },
                 { key: "size_bytes", label: "Taille" },
                 { key: "sync_status", label: "Etat" },
-                { key: "", label: "Actions" },
+                { key: "actions", label: "Actions", actions:true, sortable:false, hideable:false },
             ],
             getRows: () => (mode === "library" ? state.configLibraryRows : state.configFilesModalRows),
             searchText: (row) => [
@@ -1498,7 +1435,12 @@ class ConfigFilesTreeView extends (window.NMPSharedUi?.treeView?.SharedTreeView 
             ].join(" "),
             compareRows: (column, direction, left, right) => compareConfigFileRows(column, direction, left, right),
             getRowKey: (row, index) => String(row?.id || row?.path || `config-file-${index}`),
-            renderRowCells: (row) => {
+            rowActions: ([row]) => [
+                ...(row.id?[{action:"config-file:download",icon:"download",title:"Telecharger",data:{file_id:row.id}}]:[]),
+                {action:"config-file:delete",icon:"delete",title:"Supprimer",danger:true,disabled:!row.id,data:{file_id:row.id||"",file_name:row.name||""}},
+            ],
+            onTreeAction: ({trigger}) => handleApplicationModalClick({target:trigger,preventDefault(){},stopPropagation(){}}),
+            renderRowCells: (row, index) => {
                 const fileId = String(row?.id || "").trim();
                 const canDelete = Boolean(fileId);
                 const status = [
@@ -1515,22 +1457,7 @@ class ConfigFilesTreeView extends (window.NMPSharedUi?.treeView?.SharedTreeView 
                     <td>${escapeHtml(row?.modified_at || "")}</td>
                     <td>${escapeHtml(formatFileSize(row?.size_bytes))}</td>
                     <td>${escapeHtml(status || "-")}</td>
-                    <td class="inventory-row-actions">
-                        ${fileId ? createIconActionButtonMarkup({
-                            icon: "download",
-                            action: "config-file:download",
-                            title: "Telecharger",
-                            data: { file_id: fileId },
-                        }) : ""}
-                        ${createIconActionButtonMarkup({
-                            icon: "delete",
-                            danger: true,
-                            action: "config-file:delete",
-                            title: canDelete ? "Supprimer" : "Ancien fichier non supprimable depuis cette vue",
-                            data: { file_id: fileId, file_name: row?.name || "" },
-                            disabled: !canDelete,
-                        })}
-                    </td>
+                    <td class="shared-treeview-actions-cell">${this.renderRowActions(row,index)}</td>
                 `;
             },
         });
@@ -1544,11 +1471,12 @@ class DeviceTypesModalTreeView extends (window.NMPSharedUi?.treeView?.SharedTree
             headElement: document.getElementById("device-types-head"),
             bodyElement: document.getElementById("device-types-body"),
             searchInput: document.getElementById("modal-device-types-search"),
+            batchActionsElement: document.getElementById("device-types-batch-actions"),
             sortState: state.deviceTypesModalSort,
             columnAttr: "types-col",
             renderHead: true,
-            manageSortBinding: false,
-            manageSearchBinding: false,
+            manageSortBinding: true,
+            manageSearchBinding: true,
             selectable: true,
             searchThreshold: 5,
             emptyMessage: "Aucun type d'equipement.",
@@ -1557,7 +1485,7 @@ class DeviceTypesModalTreeView extends (window.NMPSharedUi?.treeView?.SharedTree
                 { key: "monitoring_enabled", label: "Monitoring", className: "cell-center" },
                 { key: "config_backups_enabled", label: "Configs", className: "cell-center" },
                 { key: "credentials_enabled", label: "Gestion identifiants", className: "cell-center" },
-                { key: "", label: "Actions" },
+                { key: "actions", label: "Actions", actions:true, sortable:false, hideable:false },
             ],
             getRows: () => (Array.isArray(state.deviceTypesModalRows) ? state.deviceTypesModalRows : []),
             searchText: (item) => `${String(item?.label || "")} ${String(item?.code || "")}`,
@@ -1566,75 +1494,23 @@ class DeviceTypesModalTreeView extends (window.NMPSharedUi?.treeView?.SharedTree
             getRowAttributes: (item) => ({
                 "data-type-code": String(item?.code || ""),
             }),
-            onBackgroundContextMenu: ({ x, y }) => {
-                closeTopMenu();
-                openDeviceTypesBackgroundContextMenu(x, y);
-            },
-            renderRowCells: (item) => {
+            rowActions: ([row]) => [{id:"type:edit",icon:"edit",title:"Modifier"},{id:"type:delete",icon:"delete",title:"Supprimer",danger:true,disabled:!row.can_delete}],
+            batchActions: rows => deviceTypeTreeBatchActions(rows),
+            contextActions: rows => [...(rows.length===1?[{id:"type:view",label:"Voir"},{id:"type:edit",label:"Modifier"},{id:"type:delete",label:"Supprimer",danger:true,disabled:!rows[0].can_delete}]:[]),...deviceTypeTreeBatchActions(rows)],
+            backgroundActions:[{id:"types:add",label:"Ajouter un type"}],
+            onTreeAction:({actionId,rows})=>{state.deviceTypeBatchContextRows=rows;return runDeviceContextAction(actionId,null,rows[0]?.code||"");},
+            onRowDoubleClick:row=>openDeviceTypeEditorModal(row.code,{}),
+            renderRowCells: (item, index) => {
                 const code = String(item?.code || "");
                 return `
                     <td>${escapeHtml(String(item?.label || code))}</td>
                     <td class="cell-center">${item?.monitoring_enabled ? "Oui" : "Non"}</td>
                     <td class="cell-center">${item?.config_backups_enabled ? "Oui" : "Non"}</td>
                     <td class="cell-center">${item?.credentials_enabled ? "Oui" : "Non"}</td>
-                    <td class="cell-actions">
-                        ${createActionButtonMarkup({
-                            preset: "settings",
-                            action: "types:edit",
-                            title: "Modifier",
-                            data: { type_code: code },
-                            showLabel: false,
-                            label: "",
-                        })}
-                        ${createActionButtonMarkup({
-                            className: "toolbar-btn",
-                            type: "button",
-                            action: "types:delete",
-                            label: "Supprimer",
-                            iconHtml: "&#128465;",
-                            data: { type_code: code },
-                            disabled: !item?.can_delete,
-                        })}
-                    </td>
+                    <td class="shared-treeview-actions-cell">${this.renderRowActions(item,index)}</td>
                 `;
             },
-            onRowsRendered: (rows) => {
-                const body = this.bodyElement;
-                if (!(body instanceof HTMLElement)) {
-                    return;
-                }
-                const rowsByCode = new Set((Array.isArray(rows) ? rows : []).map((row) => String(row?.code || "").trim()));
-                for (const tr of Array.from(body.querySelectorAll("tr[data-type-code]"))) {
-                    const typeCode = String(tr.getAttribute("data-type-code") || "").trim();
-                    if (!typeCode || !rowsByCode.has(typeCode)) {
-                        continue;
-                    }
-                    tr.addEventListener("dblclick", async (event) => {
-                        const target = event.target;
-                        if (target instanceof Element && target.closest("[data-tree-select-row]")) {
-                            return;
-                        }
-                        event.preventDefault();
-                        closeContextMenu();
-                        await openDeviceTypeEditorModal(typeCode, {});
-                    });
-                    tr.addEventListener("contextmenu", (event) => {
-                        const target = event.target;
-                        if (target instanceof Element && target.closest("[data-tree-select-row]")) {
-                            return;
-                        }
-                        event.preventDefault();
-                        event.stopPropagation();
-                        closeTopMenu();
-                        const selectedRows = selectedDeviceTypeRowsIncluding(typeCode);
-                        if (selectedRows.length) {
-                            openDeviceTypeBatchContextMenu(event.clientX, event.clientY, selectedRows);
-                            return;
-                        }
-                        openDeviceTypeContextMenu(event.clientX, event.clientY, typeCode);
-                    });
-                }
-            },
+
         });
     }
 }
@@ -1889,22 +1765,14 @@ function configManagerDevice() {
 }
 
 function closeContextMenu() {
+    window.NMPSharedUi.shell.closeContextMenu(contextMenu);
     contextMenu.hidden = true;
     contextMenu.innerHTML = "";
     state.contextMenuDeviceKey = "";
     state.contextMenuTypeCode = "";
 }
 
-function closeTopMenu() {
-    if (topMenuController) {
-        topMenuController.close();
-        return;
-    }
-    const sharedCloseTopMenu = window.NMPSharedUi?.closeTopMenu;
-    if (typeof sharedCloseTopMenu === "function") {
-        sharedCloseTopMenu(state, topMenuPanel, [menuModules, menuSupervision, menuEquipments, menuTools, menuHelp]);
-    }
-}
+function closeTopMenu() { topMenuController.close(); }
 
 async function handleAuthFailure() {
     if (authFailureHandling) {
@@ -1976,10 +1844,12 @@ function enterInlineModalMode(hostKey) {
 }
 
 function openModal(title, bodyMarkup, options = {}) {
+    const presentation = window.NMPSharedUi.shell.resolvePresentation(bodyMarkup, options);
+    const retainWorkspace = presentation === "sheet" && appModal.classList.contains("app-modal-inline");
     const inlineHostKey = String(options.inlineHost || "").trim().toLowerCase();
-    if (inlineHostKey) {
+    if (presentation === "workspace" && inlineHostKey) {
         enterInlineModalMode(inlineHostKey);
-    } else {
+    } else if (!retainWorkspace) {
         exitInlineModalMode();
     }
     if (appModalClose instanceof HTMLElement) {
@@ -1989,32 +1859,14 @@ function openModal(title, bodyMarkup, options = {}) {
         modalController.open(title, bodyMarkup, options);
         return;
     }
-    appModalTitle.textContent = title;
-    appModalBody.innerHTML = bodyMarkup;
-    appModalPanel.style.width = options.width || "min(980px, calc(100vw - 40px))";
-    appModal.hidden = false;
+    throw new Error("Shared modal controller unavailable.");
 }
 
-function closeModal() {
-    if (modalController) {
-        modalController.close("manual");
-        exitInlineModalMode();
-        return;
-    }
-    if (state.networkToolAbortController) {
-        state.networkToolAbortController.abort();
-        state.networkToolAbortController = null;
-    }
-    appModal.hidden = true;
-    appModalBody.innerHTML = "";
-    if (appModalClose instanceof HTMLElement) {
-        appModalClose.hidden = false;
-    }
-    exitInlineModalMode();
-    state.configManagerDeviceKey = "";
-    clearTypeSchemaEditorNavigationState();
-    clearWatermarkEditorDraft();
-    state.remoteDesktopLaunchDeviceKey = "";
+function closeModal(reason = "manual") {
+    const restoreWorkspace = modalController?.hasWorkspace;
+    if (modalController?.close(reason) === false) return false;
+    if (!restoreWorkspace) exitInlineModalMode();
+    return true;
 }
 
 function clearTypeSchemaEditorState() {
@@ -2412,19 +2264,23 @@ async function runRemoteAction(device, actionKey) {
 }
 
 function defaultRemoteActionButtonMarkup(device) {
-    const schema = state.deviceSchemas[device.device_type];
-    const action = schema && window.NMPRemoteActions?.configuredDefaultActionForDevice(schema, device);
+    const action = configuredDefaultRemoteActionForTree(device);
     if (!action) return "";
-    const status = remoteActionWebStatus(device, action);
-    const available = status.ok || (status.builtin === "ssh" && Boolean(builtinActionUrl(device, "ssh")));
-    if (!available) return "";
     const label = String(action.label || window.NMPRemoteActions?.actionLabel(action.action_key) || action.action_key);
     return createIconActionButtonMarkup({
-        iconHtml: '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="13" rx="1.5"/><path d="M8 21h8m-4-4v4"/></svg>',
-        title: `Prise en main à distance avec ${label}`,
+        icon: "open", title: `Prise en main à distance avec ${label}`,
         ariaLabel: `Se connecter à ${device.name || device.ip} avec ${label}`,
         data: { row_action: "remote_default", remote_action_key: action.action_key },
     });
+}
+
+function configuredDefaultRemoteActionForTree(device) {
+    const schema = state.deviceSchemas[device.device_type];
+    const action = schema && window.NMPRemoteActions?.configuredDefaultActionForDevice(schema, device);
+    if (!action) return null;
+    const status = remoteActionWebStatus(device, action);
+    const available = status.ok || (status.builtin === "ssh" && Boolean(builtinActionUrl(device, "ssh")));
+    return available ? action : null;
 }
 
 async function runConfiguredDefaultRemoteAction(device) {
@@ -2638,10 +2494,6 @@ function selectedInventoryRowsIncluding(device) {
     return selectedRowsIncluding(selectedInventoryRows(), device, deviceKey);
 }
 
-function selectedSupervisionRowsIncluding(device) {
-    return selectedRowsIncluding(selectedSupervisionRows(), device, deviceKey);
-}
-
 function activeDeviceBatchRows() {
     if (Array.isArray(state.deviceBatchContextRows) && state.deviceBatchContextRows.length) {
         return state.deviceBatchContextRows;
@@ -2655,15 +2507,6 @@ function selectedDeviceTypeRows() {
         return [];
     }
     return tree.getSelectedRows();
-}
-
-function selectedDeviceTypeRowsIncluding(typeCode) {
-    const normalized = String(typeCode || "").trim();
-    return selectedRowsIncluding(
-        selectedDeviceTypeRows(),
-        { code: normalized },
-        (item) => String(item?.code || "").trim(),
-    );
 }
 
 function activeDeviceTypeBatchRows() {
@@ -2759,7 +2602,7 @@ function buildDeviceTreeColumns({
         });
     }
     if (contextFieldVisibleInTable({ rows, typeCode: normalizedType, fieldKey: "name" })) {
-        columns.push({ key: "name", label: "Nom" });
+        columns.push({ key: "name", label: "Nom", priority:"primary" });
     }
     if (contextFieldVisibleInTable({ rows, typeCode: normalizedType, fieldKey: "ip" })) {
         columns.push({ key: "ip", label: "IP" });
@@ -2818,43 +2661,7 @@ function buildDeviceTreeColumns({
         }
     }
     if (includeActions || includeCredentialReveal || includeInventoryLink) {
-        columns.push({
-            key: "actions",
-            label: "Actions",
-            sortable: false,
-            cellClassName: "inventory-row-actions",
-            renderCell: (item) => `
-                ${hasStoredDevicePassword(item) ? createIconActionButtonMarkup({
-                    iconHtml: "&#128065;",
-                    iconClass: "reveal-password",
-                    title: hasStoredDevicePassword(item) ? "Afficher le mot de passe stocke" : "Aucun mot de passe stocke",
-                    ariaLabel: hasStoredDevicePassword(item) ? "Afficher le mot de passe stocke" : "Aucun mot de passe stocke",
-                    data: { row_action: "reveal_password" },
-                }) : ""}
-                ${includeInventoryLink ? createIconActionButtonMarkup({
-                    icon: "edit",
-                    title: "Modifier dans Équipements réseau",
-                    ariaLabel: `Modifier ${item.name} dans Équipements réseau`,
-                    data: { row_action: "open_inventory" },
-                }) : ""}
-                ${includeActions ? `
-                ${defaultRemoteActionButtonMarkup(item)}
-                ${createIconActionButtonMarkup({
-                    icon: "edit",
-                    title: "Modifier",
-                    ariaLabel: `Modifier ${item.name}`,
-                    data: { row_action: "edit" },
-                })}
-                ${createIconActionButtonMarkup({
-                    icon: "delete",
-                    danger: true,
-                    title: "Supprimer",
-                    ariaLabel: `Supprimer ${item.name}`,
-                    data: { row_action: "delete" },
-                })}
-                ` : ""}
-            `,
-        });
+        columns.push({key:"actions",label:"Actions",actions:true,sortable:false,hideable:false});
     }
     return columns;
 }
@@ -3111,6 +2918,8 @@ async function loadAuthMode() {
 }
 
 function showDashboard() {
+    ensureApplicationPageShell()?.setVisible(true);
+    updateApplicationPageShell();
     authScreen.hidden = true;
     dashboardPanel.hidden = false;
     authScreen.style.display = "none";
@@ -3122,6 +2931,7 @@ function showDashboard() {
 }
 
 function showAuth() {
+    applicationPageShell?.setVisible(false);
     dashboardPanel.hidden = true;
     authScreen.hidden = false;
     dashboardPanel.style.display = "none";
@@ -3390,89 +3200,8 @@ function resolveDeviceRecord(item) {
 }
 
 function renderDevices(snapshot) {
-    syncMonitoringTreeFilterControls();
-    const tree = ensureSupervisionTreeView();
-    if (tree) {
-        tree.render();
-        return;
-    }
-    const tbody = document.getElementById("devices-body");
-    if (!(tbody instanceof HTMLElement)) {
-        return;
-    }
-    tbody.innerHTML = "";
-    const rows = visibleRowsForCurrentView(snapshot).map((item) => resolveDeviceRecord(item));
-    const filterType = currentMonitoringTreeFilters().typeCode;
-    const showCfg = filterType === "global"
-        ? rows.some((item) => typeHasConfigSupport(item.device_type))
-        : typeHasConfigSupport(filterType);
-    const showCredentials = filterType === "global"
-        ? rows.some((item) => typeHasCredentialsSupport(item.device_type))
-        : typeHasCredentialsSupport(filterType);
-    const cfgHead = document.querySelector('#devices-head th[data-col="config_saved"]');
-    if (cfgHead) {
-        cfgHead.hidden = !showCfg;
-    }
-    const loginHead = document.querySelector('#devices-head th[data-col="device_login"]');
-    if (loginHead) {
-        loginHead.hidden = !showCredentials;
-    }
-    updateSearchVisibility(deviceFilter, rows.length, 5);
-    const query = (deviceFilter.value || "").trim().toLowerCase();
-    filterAndSortRows(rows, {
-        query,
-        searchText: (item) => [
-            item.device_type,
-            item.name,
-            item.ip,
-            item.device_login,
-            item.status,
-            item.description,
-            hasAssignedConfigFiles(item) ? "oui" : "non",
-        ].join(" "),
-        sortColumn: state.supervisionSort.column,
-        sortDirection: state.supervisionSort.direction,
-        compare: compareByColumn,
-    }).forEach((item) => {
-            const device = item;
-            const tr = document.createElement("tr");
-            if (deviceKey(device) === state.selectedDeviceKey) {
-                tr.classList.add("is-selected");
-            }
-            tr.innerHTML = `
-                <td>${escapeHtml(item.device_type || "")}</td>
-                <td>${escapeHtml(item.name || "")}</td>
-                <td>${escapeHtml(item.ip || "")}</td>
-                ${showCredentials ? `<td>${escapeHtml(item.device_login || "")}</td>` : ""}
-                <td><span class="status-badge ${statusClass(item.status)}">${escapeHtml(localizeStatus(item.status || "idle"))}</span></td>
-                ${showCfg ? `<td>${hasAssignedConfigFiles(device) ? "✓" : "-"}</td>` : ""}
-                <td>${escapeHtml(item.description || "")}</td>
-            `;
-            bindDeviceConfigDropHandlers(tr, device);
-            tr.addEventListener("click", () => {
-                state.selectedDeviceKey = deviceKey(device);
-                closeContextMenu();
-                closeTopMenu();
-                if (state.snapshot) {
-                    renderDevices(state.snapshot);
-                }
-            });
-            tr.addEventListener("dblclick", async () => {
-                state.selectedDeviceKey = deviceKey(device);
-                closeTopMenu();
-                await handleDeviceTreeDoubleClick(device);
-            });
-            tr.addEventListener("contextmenu", async (event) => {
-                event.preventDefault();
-                event.stopPropagation();
-                state.selectedDeviceKey = deviceKey(device);
-                if (state.snapshot) {
-                    renderDevices(state.snapshot);
-                }
-                await openContextMenu(event.clientX, event.clientY, device);
-            });
-            tbody.appendChild(tr);
-        });
+    if (!snapshot) return;
+    ensureSupervisionTreeView()?.render();
 }
 
 function applyCurrentView() {
@@ -3570,64 +3299,8 @@ function updateInventoryImportButton() {
 }
 
 function renderInventoryList() {
-    const tree = ensureInventoryTreeView();
-    if (tree) {
-        const rowsFromTree = tree.render();
-        inventoryFeedback.textContent = `${rowsFromTree.length} equipement(s) affiches`;
-        return;
-    }
-    const rows = inventoryRows();
-    const filterType = String(inventoryTypeFilter.value || "").trim();
-    const showCfg = filterType
-        ? typeHasConfigSupport(filterType)
-        : rows.some((item) => typeHasConfigSupport(item.device_type));
-    const showCredentials = filterType
-        ? typeHasCredentialsSupport(filterType)
-        : rows.some((item) => typeHasCredentialsSupport(item.device_type));
-    const cfgHead = document.querySelector('#inventory-head th[data-col="config_saved"]');
-    if (cfgHead) {
-        cfgHead.hidden = !showCfg;
-    }
-    const loginHead = document.querySelector('#inventory-head th[data-col="device_login"]');
-    if (loginHead) {
-        loginHead.hidden = !showCredentials;
-    }
-    inventoryBody.innerHTML = "";
+    const rows = ensureInventoryTreeView().render();
     inventoryFeedback.textContent = `${rows.length} equipement(s) affiches`;
-    rows.forEach((item) => {
-        const selected = deviceKey(item) === state.selectedDeviceKey;
-        const tr = document.createElement("tr");
-        tr.dataset.deviceKey = deviceKey(item);
-        if (selected) {
-            tr.classList.add("is-selected");
-        }
-        tr.innerHTML = `
-            <td>${escapeHtml(typeLabel(item.device_type))}</td>
-            <td>${escapeHtml(item.name)}</td>
-            <td>${escapeHtml(item.ip)}</td>
-            ${showCredentials ? `<td>${escapeHtml(item.device_login || "")}</td>` : ""}
-            <td>${item.notify ? "Oui" : "Non"}</td>
-            ${showCfg ? `<td>${hasAssignedConfigFiles(item) ? "✓" : "-"}</td>` : ""}
-            <td class="inventory-row-actions">
-                ${defaultRemoteActionButtonMarkup(item)}
-                ${createIconActionButtonMarkup({
-                    icon: "edit",
-                    title: "Modifier",
-                    ariaLabel: `Modifier ${item.name}`,
-                    data: { row_action: "edit" },
-                })}
-                ${createIconActionButtonMarkup({
-                    icon: "delete",
-                    danger: true,
-                    title: "Supprimer",
-                    ariaLabel: `Supprimer ${item.name}`,
-                    data: { row_action: "delete" },
-                })}
-            </td>
-        `;
-        bindDeviceConfigDropHandlers(tr, item);
-        inventoryBody.appendChild(tr);
-    });
 }
 
 function renderInventorySelectionState() {
@@ -3740,160 +3413,20 @@ async function loadInventoryLogs(device) {
     }
 }
 
-function createFieldMarkup({ key, label, value, multiline = false, wide = false, inputType = "text", options = null }) {
-    const sharedFieldMarkup = window.NMPSharedUi?.createFieldMarkup;
-    if (typeof sharedFieldMarkup === "function") {
-        return sharedFieldMarkup({
-            key,
-            label,
-            value,
-            multiline,
-            wide,
-            inputType,
-            options,
-            escapeHtml,
-        });
-    }
-    if (Array.isArray(options) && options.length) {
-        const normalizedValue = String(value ?? "");
-        return `
-            <label class="field ${wide ? "wide" : ""}">
-                <span>${escapeHtml(label)}</span>
-                <select name="${escapeAttribute(key)}">
-                    ${options.map((option) => {
-                        const optionValue = String(option?.value ?? "");
-                        return `
-                            <option value="${escapeAttribute(optionValue)}" ${optionValue === normalizedValue ? "selected" : ""}>
-                                ${escapeHtml(option?.label ?? optionValue)}
-                            </option>
-                        `;
-                    }).join("")}
-                </select>
-            </label>
-        `;
-    }
-    if (multiline) {
-        return `
-            <label class="field ${wide ? "wide" : ""}">
-                <span>${escapeHtml(label)}</span>
-                <textarea name="${escapeHtml(key)}">${escapeHtml(value)}</textarea>
-            </label>
-        `;
-    }
-    return `
-        <label class="field ${wide ? "wide" : ""}">
-            <span>${escapeHtml(label)}</span>
-            <input name="${escapeHtml(key)}" type="${escapeHtml(inputType || "text")}" value="${escapeHtml(value)}">
-    </label>
-    `;
+function createFieldMarkup(spec = {}) {
+    return window.NMPSharedUi.createFieldMarkup({ ...spec, escapeHtml });
 }
 
 function createActionButtonMarkup(options = {}) {
-    const sharedBuilder = window.NMPSharedUi?.formControls?.createActionButtonMarkup;
-    if (typeof sharedBuilder === "function") {
-        return sharedBuilder({
-            ...options,
-            escapeHtml,
-            escapeAttribute,
-        });
-    }
-    const classes = String(options.className || "toolbar-btn").trim() || "toolbar-btn";
-    const type = String(options.type || "button").trim() || "button";
-    const action = String(options.action || "").trim();
-    const label = String(options.label || "").trim();
-    const title = String(options.title || "").trim();
-    const id = String(options.id || "").trim();
-    const name = String(options.name || "").trim();
-    const value = String(options.value || "").trim();
-    const iconHtml = String(options.iconHtml || "").trim();
-    const showIcon = options.showIcon !== false && Boolean(iconHtml);
-    const attrs = [
-        `class="${escapeAttribute(classes)}"`,
-        `type="${escapeAttribute(type)}"`,
-    ];
-    if (action) {
-        attrs.push(`data-action="${escapeAttribute(action)}"`);
-    }
-    if (title) {
-        attrs.push(`title="${escapeAttribute(title)}"`);
-    }
-    if (id) {
-        attrs.push(`id="${escapeAttribute(id)}"`);
-    }
-    if (name) {
-        attrs.push(`name="${escapeAttribute(name)}"`);
-    }
-    if (value) {
-        attrs.push(`value="${escapeAttribute(value)}"`);
-    }
-    const dataAttrs = options.data && typeof options.data === "object" ? options.data : {};
-    Object.entries(dataAttrs).forEach(([rawName, rawValue]) => {
-        const dataName = String(rawName || "").trim();
-        if (!dataName || rawValue === undefined || rawValue === null || rawValue === false) {
-            return;
-        }
-        const normalized = dataName
-            .replaceAll("_", "-")
-            .replaceAll(" ", "-")
-            .replace(/[A-Z]/g, (match) => `-${match.toLowerCase()}`);
-        if (rawValue === true) {
-            attrs.push(`data-${normalized}`);
-            return;
-        }
-        attrs.push(`data-${normalized}="${escapeAttribute(String(rawValue))}"`);
-    });
-    const extraAttrs = options.attrs && typeof options.attrs === "object" ? options.attrs : {};
-    Object.entries(extraAttrs).forEach(([rawName, rawValue]) => {
-        const nameAttr = String(rawName || "").trim();
-        if (!nameAttr || rawValue === undefined || rawValue === null || rawValue === false) {
-            return;
-        }
-        if (rawValue === true) {
-            attrs.push(nameAttr);
-            return;
-        }
-        attrs.push(`${nameAttr}="${escapeAttribute(String(rawValue))}"`);
-    });
-    if (options.disabled) {
-        attrs.push("disabled");
-    }
-    const iconMarkup = showIcon ? `<span class="ui-action-btn-icon" aria-hidden="true">${iconHtml}</span>` : "";
-    const labelMarkup = label ? `<span class="ui-action-btn-label">${escapeHtml(label)}</span>` : "";
-    return `<button ${attrs.join(" ")}>${iconMarkup}${labelMarkup}</button>`;
+    return window.NMPSharedUi.formControls.createActionButtonMarkup({ ...options, escapeHtml, escapeAttribute: escapeAttribute });
 }
 
 function createIconActionButtonMarkup(options = {}) {
-    const sharedBuilder = window.NMPSharedUi?.formControls?.createIconActionButtonMarkup;
-    if (typeof sharedBuilder === "function") {
-        return sharedBuilder({
-            ...options,
-            escapeHtml,
-            escapeAttribute,
-        });
-    }
-    const className = String(options.className || "inventory-action-btn").trim() || "inventory-action-btn";
-    return createActionButtonMarkup({
-        ...options,
-        className: options.danger ? `${className} danger` : className,
-        type: String(options.type || "button").trim() || "button",
-        showIcon: options.showIcon !== false,
-    });
+    return window.NMPSharedUi.formControls.createIconActionButtonMarkup({ ...options, escapeHtml, escapeAttribute: escapeAttribute });
 }
 
 function createModalActionsMarkup(options = {}) {
-    const sharedBuilder = window.NMPSharedUi?.formControls?.createModalActionsMarkup;
-    if (typeof sharedBuilder === "function") {
-        return sharedBuilder({
-            ...options,
-            escapeHtml,
-            escapeAttribute,
-        });
-    }
-    const buttons = Array.isArray(options.buttons) && options.buttons.length
-        ? options.buttons
-        : [{ className: "toolbar-btn", type: "button", action: "modal:close", label: "Annuler" }, { className: "primary-btn", type: "submit", label: "Enregistrer" }];
-    const className = ["modal-actions", String(options.className || "").trim()].filter(Boolean).join(" ");
-    return `<div class="${escapeAttribute(className)}">${buttons.map((button) => createActionButtonMarkup(button)).join("")}</div>`;
+    return window.NMPSharedUi.formControls.createModalActionsMarkup({ ...options, escapeHtml, escapeAttribute: escapeAttribute });
 }
 
 function showItopsConfirm(options = {}) {
@@ -4196,62 +3729,11 @@ function buildMonitoringNotificationSettingsMarkup(settings) {
 
 function buildWebServerSettingsMarkup(settings) {
     const sharedBuilder = window.NMPSharedUi?.webServer?.buildSettingsMarkup;
-    if (typeof sharedBuilder === "function") {
-        return sharedBuilder({
-            settings,
-            field: (key, label, value, wide = false) => createFieldMarkup({ key, label, value, wide }),
-        });
-    }
-    const rawProxy = String(settings.web_server_reverse_proxy_type || "aucun").trim().toLowerCase();
-    const reverseProxyType = ["aucun", "nginx", "caddy"].includes(rawProxy) ? rawProxy : "aucun";
-    return `
-        <form id="modal-webserver-form" class="modal-form">
-            <div class="modal-settings-grid">
-                ${createFieldMarkup({ key: "web_server_host", label: "Host", value: settings.web_server_host || "127.0.0.1" })}
-                ${createFieldMarkup({ key: "web_server_port", label: "Port", value: settings.web_server_port || 8000 })}
-                ${createFieldMarkup({ key: "web_session_ttl_minutes", label: "Deconnexion apres inactivite (minutes)", value: Math.max(5, Math.round(Number(settings.web_session_ttl_seconds || 900) / 60)) })}
-                ${createFieldMarkup({ key: "web_server_public_url", label: "URL publique", value: settings.web_server_public_url || "", wide: true })}
-                <label class="field">
-                    <span>Reverse proxy</span>
-                    <select name="web_server_reverse_proxy_type">
-                        <option value="aucun" ${reverseProxyType === "aucun" ? "selected" : ""}>Aucun</option>
-                        <option value="nginx" ${reverseProxyType === "nginx" ? "selected" : ""}>Nginx</option>
-                        <option value="caddy" ${reverseProxyType === "caddy" ? "selected" : ""}>Caddy</option>
-                    </select>
-                </label>
-            </div>
-            <label class="check-field">
-                <input name="web_server_autostart" type="checkbox" ${settings.web_server_autostart ? "checked" : ""}>
-                <span>Demarrage automatique</span>
-            </label>
-            <label class="check-field">
-                <input name="web_server_use_public_url" type="checkbox" ${settings.web_server_use_public_url ? "checked" : ""}>
-                <span>Utiliser l'URL publique</span>
-            </label>
-            <p id="modal-webserver-feedback" class="muted inventory-feedback"></p>
-            ${createModalActionsMarkup({
-                buttons: [{ preset: "cancel" }, { preset: "save" }],
-            })}
-        </form>
-    `;
-}
 
-async function applySettingsPatch(patch, feedbackElementId = "") {
-    const current = await requestJson("/settings");
-    const payload = { ...current, ...patch };
-    const feedback = feedbackElementId ? document.getElementById(feedbackElementId) : null;
-    if (feedback) {
-        feedback.textContent = "Enregistrement...";
-    }
-    await requestJson("/settings", {
-        method: "PUT",
-        body: JSON.stringify(payload),
+    return sharedBuilder({
+        settings,
+        field: (key, label, value, wide = false) => createFieldMarkup({ key, label, value, wide }),
     });
-    await loadUiConfig();
-    await refreshSnapshot();
-    if (feedback) {
-        feedback.textContent = "Parametres enregistres.";
-    }
 }
 
 function clampNumber(value, minimum, maximum, fallback) {
@@ -4843,47 +4325,11 @@ async function openConfigLibraryExplorerModal() {
 
 async function downloadConfigLibraryFile(fileId) {
     const normalizedId = String(fileId || "").trim();
-    if (!normalizedId) {
-        throw new Error("Fichier introuvable.");
-    }
-    const url = `/config-files/${encodeURIComponent(normalizedId)}/download`;
-    const sharedDownload = window.NMPSharedDownload?.downloadFile;
-    if (typeof sharedDownload === "function") {
-        await sharedDownload({
-            url,
-            method: "GET",
-            headers: {
-                ...headers(),
-            },
-            defaultFilename: "config.cfg",
-            normalizeErrorMessage,
-        });
-        return;
-    }
-    const response = await fetch(url, {
-        method: "GET",
-        headers: {
-            ...headers(),
-        },
+    if (!normalizedId) throw new Error("Fichier introuvable.");
+    return window.NMPSharedDownload.downloadBinary({
+        url: `/config-files/${encodeURIComponent(normalizedId)}/download`,
+        headers: headers(), defaultFilename: "config.cfg", normalizeErrorMessage,
     });
-    if (!response.ok) {
-        let detail = `${response.status} ${response.statusText}`;
-        try {
-            const body = await response.json();
-            detail = body.detail || body.message || detail;
-        } catch (_error) {
-        }
-        throw new Error(detail);
-    }
-    const blob = await response.blob();
-    const objectUrl = window.URL.createObjectURL(blob);
-    const link = document.createElement("a");
-    link.href = objectUrl;
-    link.download = "config.cfg";
-    document.body.appendChild(link);
-    link.click();
-    link.remove();
-    window.URL.revokeObjectURL(objectUrl);
 }
 
 async function deleteConfigFile(fileId, fileName = "") {
@@ -5070,23 +4516,12 @@ async function reloadStorageExplorerModal(path = state.storageExplorer.path) {
 
 async function downloadStorageExplorerItem(path) {
     const rootId = String(state.storageExplorer.rootId || "").trim();
-    if (!rootId) {
-        throw new Error("Racine de stockage introuvable.");
-    }
+    if (!rootId) throw new Error("Racine de stockage introuvable.");
     const params = new URLSearchParams({ root_id: rootId, path: String(path || "") });
-    const url = `/storage/explorer/download?${params.toString()}`;
-    const sharedDownload = window.NMPSharedDownload?.downloadFile;
-    if (typeof sharedDownload === "function") {
-        await sharedDownload({
-            url,
-            method: "GET",
-            headers: { ...headers() },
-            defaultFilename: String(path || "fichier").split("/").pop() || "fichier",
-            normalizeErrorMessage,
-        });
-        return;
-    }
-    window.open(url, "_blank", "noopener,noreferrer");
+    return window.NMPSharedDownload.downloadBinary({
+        url: `/storage/explorer/download?${params}`, headers: headers(),
+        defaultFilename: String(path || "fichier").split("/").pop() || "fichier", normalizeErrorMessage,
+    });
 }
 
 async function createStorageExplorerFolder() {
@@ -6198,7 +5633,7 @@ function buildDeviceTypeSchemaEditorMarkup() {
     }
     const title = editor.createMode ? "Nouveau type" : `Edition du type: ${editor.typeLabel || editor.typeCode}`;
     return `
-        <form id="modal-device-type-schema-form" class="modal-form">
+        <form id="modal-device-type-schema-form" class="modal-form" data-shared-surface="workspace">
             <section class="modal-section">
                 <h3>${escapeHtml(title)}</h3>
                 <div class="modal-settings-grid">
@@ -6584,7 +6019,8 @@ function buildDeviceTypesSettingsMarkup(types) {
                     label: "Ajouter",
                 })}
             </div>
-            <div class="table-wrap">
+            <div id="device-types-batch-actions" class="shared-treeview-batch-actions"></div>
+                <div class="table-wrap">
                 <table class="device-table">
                     <thead id="device-types-head">
                     <tr>
@@ -6615,61 +6051,7 @@ async function openDeviceTypesModal() {
 }
 
 function applyDeviceTypesModalFilterSort() {
-    const tree = ensureDeviceTypesTreeView();
-    if (tree) {
-        tree.render();
-        return;
-    }
-    const tbody = document.getElementById("device-types-body");
-    const searchInput = document.getElementById("modal-device-types-search");
-    if (!(tbody instanceof HTMLElement)) {
-        return;
-    }
-    const source = Array.isArray(state.deviceTypesModalRows) ? state.deviceTypesModalRows.slice() : [];
-    updateSearchVisibility(searchInput instanceof HTMLInputElement ? searchInput : null, source.length, 5);
-    const query = normalizeSearchText(searchInput?.value || "");
-    const col = String(state.deviceTypesModalSort.column || "label");
-    const direction = String(state.deviceTypesModalSort.direction || "asc");
-    const rows = source
-        .filter((item) => !query || normalizeSearchText(`${String(item?.label || "")} ${String(item?.code || "")}`).includes(query))
-        .sort((left, right) => compareDeviceTypesModalRows(col, direction, left, right));
-    if (!rows.length) {
-        tbody.innerHTML = '<tr><td colspan="5">Aucun type d\'equipement.</td></tr>';
-        return;
-    }
-    tbody.innerHTML = rows.map((item) => {
-        const code = String(item?.code || "");
-        return `
-            <tr data-type-code="${escapeAttribute(code)}">
-                <td>${escapeHtml(String(item?.label || code))}</td>
-                <td class="cell-center">${item?.monitoring_enabled ? "Oui" : "Non"}</td>
-                <td class="cell-center">${item?.config_backups_enabled ? "Oui" : "Non"}</td>
-                <td class="cell-center">${item?.credentials_enabled ? "Oui" : "Non"}</td>
-                <td class="cell-actions">
-                    ${createActionButtonMarkup({
-                        preset: "settings",
-                        action: "types:edit",
-                        title: "Modifier",
-                        data: { type_code: code },
-                        showLabel: false,
-                        label: "",
-                    })}
-                    ${createActionButtonMarkup({
-                        className: "toolbar-btn",
-                        type: "button",
-                        action: "types:delete",
-                        label: "Supprimer",
-                        iconHtml: "&#128465;",
-                        data: { type_code: code },
-                        disabled: !item?.can_delete,
-                    })}
-                </td>
-            </tr>
-        `;
-    }).join("");
-    if (deviceTypesTreeView) {
-        deviceTypesTreeView = null;
-    }
+    ensureDeviceTypesTreeView()?.render();
 }
 
 async function openInventoryEditMode(device = getSelectedDevice(), options = {}) {
@@ -6746,7 +6128,7 @@ async function openDeviceModal(device = getSelectedDevice(), options = {}) {
             onRevealPassword: (current, feedbackNode) => openDevicePasswordRevealModal(current, { feedbackNode }),
             present: ({ title, bodyMarkup, width }) => {
                 openModal(title, bodyMarkup, { width });
-                return { body: appModalBody, close: () => closeModal() };
+                return { body: appModalBody, close: reason => closeModal(reason) };
             },
             onSaved: async () => {
                 await loadInventory();
@@ -6776,10 +6158,13 @@ async function openDeviceModal(device = getSelectedDevice(), options = {}) {
         deviceType: targetType,
         deviceTypes: state.deviceTypes,
         formId: "shared-network-device-create-form",
+        canManageCredentials: (state.moduleAccess || []).some((module) =>
+            ["network_equipment", "monitoring"].includes(module.code) && module.granted
+            && (module.permissions || []).includes("credentials_manage")),
         feedbackId: "shared-network-device-create-feedback",
         present: ({ title, bodyMarkup, width }) => {
             openModal(title, bodyMarkup, { width });
-            return { body: appModalBody, close: () => closeModal() };
+            return { body: appModalBody, close: reason => closeModal(reason) };
         },
         onSaved: async () => {
             await loadInventory();
@@ -6818,36 +6203,7 @@ function closeInventoryEditMode() {
 }
 
 function createMenuButton(label, action, hint = "", disabled = false) {
-    const shared = window.NMPSharedMenu;
-    if (shared && typeof shared.createMenuButton === "function") {
-        return shared.createMenuButton(escapeHtml(label), escapeAttribute(action), escapeHtml(hint), disabled);
-    }
-    return `
-    <button class="context-menu-item" type="button" data-action="${escapeAttribute(action)}" ${disabled ? "disabled" : ""}>
-        <span>${escapeHtml(label)}</span>
-        <span class="context-menu-hint">${escapeHtml(hint)}</span>
-    </button>
-    `;
-}
-
-function createSubmenu(label, itemsMarkup, disabled = false) {
-    const shared = window.NMPSharedMenu;
-    if (shared && typeof shared.createSubmenu === "function") {
-        return shared.createSubmenu(escapeHtml(label), itemsMarkup, disabled);
-    }
-    return `
-    <div class="context-menu-submenu">
-        <button class="context-menu-summary" type="button" ${disabled ? "disabled" : ""}>
-            <span>${escapeHtml(label)}</span>
-            <span class="context-menu-hint">${disabled ? "Indisponible" : ">"}</span>
-        </button>
-        ${disabled ? "" : `<div class="context-menu-submenu-panel">${itemsMarkup}</div>`}
-    </div>
-    `;
-}
-
-function createTopMenuEntry(label, action = "", disabled = false) {
-    return createMenuButton(label, action, "", disabled);
+    return window.NMPSharedMenu.createMenuButton(label, action, hint, disabled);
 }
 
 function topMenuDefinitions() {
@@ -6963,92 +6319,18 @@ function topMenuDefinitions() {
     return definitions;
 }
 
-function renderTopMenuEntry(entry) {
-    if (Array.isArray(entry?.items) && entry.items.length) {
-        const itemsMarkup = entry.items
-            .map((item) => createTopMenuEntry(item.label, item.action, Boolean(item.disabled)))
-            .join("");
-        return createSubmenu(entry.label, itemsMarkup, Boolean(entry.disabled));
-    }
-    return createTopMenuEntry(entry.label, entry.action, Boolean(entry.disabled));
-}
-
 function topMenuMarkup(menuKey) {
     const definitions = topMenuDefinitions();
-    const entries = definitions[menuKey] || definitions.help;
-    const shared = window.NMPSharedMenu;
-    if (shared && typeof shared.renderTopMenuGroup === "function") {
-        return shared.renderTopMenuGroup(entries);
-    }
-    return `<div class="context-menu-group">${entries.map((entry) => renderTopMenuEntry(entry)).join("")}</div>`;
+    return window.NMPSharedMenu.renderTopMenuGroup(definitions[menuKey] || definitions.help);
 }
 
 function refreshEquipmentsTopMenuIfOpen() {
-    loadConfigStorageState()
-        .then(() => {
-            if (state.openTopMenu === "equipments" && !topMenuPanel.hidden) {
-                topMenuPanel.innerHTML = topMenuMarkup("equipments");
-            }
-        })
-        .catch(() => {
-        });
+    loadConfigStorageState().then(() => topMenuController.refresh({ menuKey: "equipments" })).catch(() => {});
 }
 
 async function openTopMenu(button, menuKey) {
     closeProfileMenu();
-    if (topMenuController) {
-        topMenuController.open(button, menuKey, {
-            buildMarkup: topMenuMarkup,
-            onBeforeOpen: () => closeContextMenu(),
-            onAfterOpen: (openedKey) => {
-                if (openedKey === "equipments") {
-                    refreshEquipmentsTopMenuIfOpen();
-                }
-            },
-        });
-        return;
-    }
-    const sharedOpenTopMenu = window.NMPSharedUi?.openTopMenu;
-    if (typeof sharedOpenTopMenu === "function") {
-        sharedOpenTopMenu({
-            state,
-            panel: topMenuPanel,
-            buttons: [menuModules, menuSupervision, menuEquipments, menuTools, menuHelp],
-            button,
-            menuKey,
-            buildMarkup: topMenuMarkup,
-            onBeforeOpen: () => closeContextMenu(),
-            onAfterOpen: (openedKey) => {
-                if (openedKey === "equipments") {
-                    refreshEquipmentsTopMenuIfOpen();
-                }
-            },
-        });
-        return;
-    }
-    if (state.openTopMenu === menuKey && !topMenuPanel.hidden) {
-        closeTopMenu();
-        return;
-    }
-    closeContextMenu();
-    state.openTopMenu = menuKey;
-    topMenuPanel.innerHTML = topMenuMarkup(menuKey);
-    topMenuPanel.hidden = false;
-    [menuModules, menuSupervision, menuEquipments, menuTools, menuHelp].forEach((entry) => {
-        entry.classList.toggle("active", entry === button);
-    });
-    const rect = button.getBoundingClientRect();
-    topMenuPanel.style.left = `${Math.max(8, rect.left)}px`;
-    topMenuPanel.style.top = `${rect.bottom + 4}px`;
-    if (menuKey === "equipments") {
-        refreshEquipmentsTopMenuIfOpen();
-    }
-}
-
-async function buildContextMenuMarkup(device) {
-    return networkEquipmentModuleContext
-        ? buildNetworkEquipmentContextMenuMarkup(device)
-        : buildMonitoringContextMenuMarkup(device);
+    topMenuController.open(button, menuKey);
 }
 
 function networkEquipmentModuleUrl(device = null) {
@@ -7087,7 +6369,7 @@ function pendingNetworkEquipmentDeviceNavigation(url) {
         device_id: String(url.searchParams.get("device_id") || "").trim(),
         edit: url.searchParams.get("edit") === "1",
     };
-    if (fromUrl.device_type && fromUrl.device_id) {
+    if (fromUrl.device_type) {
         return fromUrl;
     }
     try {
@@ -7111,7 +6393,12 @@ async function consumeNetworkEquipmentDeviceNavigation() {
     const deviceType = target.device_type;
     const deviceId = target.device_id;
     const shouldEdit = target.edit;
-    if (!deviceType || !deviceId) {
+    if (!deviceType) {
+        return null;
+    }
+    if(!deviceId){
+        if(!state.deviceTypes.some(type=>type.code===deviceType)){inventoryFeedback.textContent='Ce type d’équipement n’existe plus.';return null;}
+        await viewDeviceTypeInventory(deviceType);
         return null;
     }
     const device = inventoryDeviceByTypeAndId(deviceType, deviceId);
@@ -7131,395 +6418,6 @@ async function consumeNetworkEquipmentDeviceNavigation() {
     url.searchParams.delete("edit");
     window.history.replaceState({}, "", `${url.pathname}${url.search}${url.hash}`);
     return device;
-}
-
-function buildRemoteActionsSubmenu(device, schema) {
-    const remoteRows = schemaRemoteActionsForDevice(schema, device);
-    const configuredAction = String(device?.action_double_click || "").trim().toLowerCase();
-    const items = remoteRows.map((item) => {
-        const actionKey = String(item.action_key || "").trim().toLowerCase();
-        const label = String(item.label || actionLabel(actionKey)).trim() || actionLabel(actionKey);
-        const status = remoteActionWebStatus(device, item);
-        const isConfigured = configuredAction === actionKey
-            || configuredAction === String(item.target_value || "").trim().toLowerCase();
-        return createMenuButton(
-            label,
-            `remote:${encodeURIComponent(actionKey)}`,
-            isConfigured ? "Defaut" : "",
-            !status.ok,
-        );
-    }).join("");
-    return createSubmenu(
-        "Prise en main a distance",
-        items || `<div class="muted">Aucune action disponible</div>`,
-        !items,
-    );
-}
-
-async function buildNetworkEquipmentContextMenuMarkup(device) {
-    const credentialsEnabled = typeHasCredentialsSupport(device.device_type);
-    const hasPassword = Boolean(device?.has_device_password);
-    const schema = await ensureDeviceTypeSchema(device.device_type);
-    const remoteMenu = buildRemoteActionsSubmenu(device, schema);
-    const configMenu = buildDeviceConfigContextMenuMarkup(device);
-    const copyMenu = createSubmenu(
-        "Copier",
-        [
-            createMenuButton("Nom", "device:copy-name"),
-            createMenuButton("IP", "device:copy-ip"),
-        ].join(""),
-        false,
-    );
-    return `
-        <div class="context-menu-group">
-            ${remoteMenu}
-            ${createMenuButton("Modifier la fiche", "device:edit")}
-            ${createMenuButton("Supprimer", "device:delete")}
-        </div>
-        <div class="context-menu-group">
-            ${createMenuButton("Afficher le mot de passe", "device:reveal-password", "", !credentialsEnabled || !hasPassword)}
-            ${configMenu}
-        </div>
-        <div class="context-menu-group">
-            ${copyMenu}
-        </div>
-    `;
-}
-
-async function buildMonitoringContextMenuMarkup(device) {
-    const schema = await ensureDeviceTypeSchema(device.device_type);
-    const remoteMenu = buildRemoteActionsSubmenu(device, schema);
-    const configMenu = buildDeviceConfigContextMenuMarkup(device);
-
-    const toolsMenu = createSubmenu(
-        "Outils reseau",
-        [
-            createMenuButton("Ping", "tool:ping"),
-            createMenuButton("Port check", "tool:port"),
-            createMenuButton("Traceroute", "tool:traceroute"),
-            createMenuButton("DNS lookup", "tool:dns"),
-            createMenuButton("HTTP(S) check (avec certificat)", "tool:http"),
-            createMenuButton("SNMP", "tool:snmp"),
-        ].join(""),
-        false,
-    );
-    const copyMenu = createSubmenu(
-        "Copier",
-        [
-            createMenuButton("Nom", "device:copy-name"),
-            createMenuButton("IP", "device:copy-ip"),
-        ].join(""),
-        false,
-    );
-
-    const notifyActionLabel = device.notify
-        ? "Desactiver les alertes changement"
-        : "Activer les alertes changement";
-
-    return `
-        <div class="context-menu-group">
-            ${remoteMenu}
-            ${createMenuButton("Modifier dans Équipements réseau", "device:open-inventory-edit")}
-        </div>
-        <div class="context-menu-group">
-            ${createMenuButton(notifyActionLabel, "device:notify")}
-            ${createMenuButton("Afficher logs", "device:logs")}
-            ${configMenu}
-            ${copyMenu}
-        </div>
-        <div class="context-menu-group">
-            ${toolsMenu}
-        </div>
-    `;
-}
-
-function buildBooleanStateMenuButtons(rows, options = {}) {
-    const safeRows = Array.isArray(rows) ? rows : [];
-    const key = String(options.key || "").trim();
-    const actionPrefix = String(options.actionPrefix || "").trim();
-    const enableLabel = String(options.enableLabel || "Activer").trim();
-    const disableLabel = String(options.disableLabel || "Desactiver").trim();
-    if (!key || !actionPrefix) {
-        return "";
-    }
-    if (!safeRows.length) {
-        return [
-            createMenuButton(enableLabel, `${actionPrefix}-on`, "", true),
-            createMenuButton(disableLabel, `${actionPrefix}-off`, "", true),
-        ].join("");
-    }
-    const enabledCount = safeRows.filter((item) => Boolean(item?.[key])).length;
-    const disabledCount = safeRows.length - enabledCount;
-    if (enabledCount === safeRows.length) {
-        return createMenuButton(disableLabel, `${actionPrefix}-off`);
-    }
-    if (disabledCount === safeRows.length) {
-        return createMenuButton(enableLabel, `${actionPrefix}-on`);
-    }
-    return [
-        createMenuButton(enableLabel, `${actionPrefix}-on`),
-        createMenuButton(disableLabel, `${actionPrefix}-off`),
-    ].join("");
-}
-
-async function openContextMenu(x, y, device) {
-    state.contextMenuDeviceKey = deviceKey(device);
-    state.contextMenuTypeCode = "";
-    state.deviceBatchContextRows = [];
-    state.deviceTypeBatchContextRows = [];
-    contextMenu.innerHTML = await buildContextMenuMarkup(device);
-    contextMenu.hidden = false;
-    const maxX = window.innerWidth - contextMenu.offsetWidth - 12;
-    const maxY = window.innerHeight - contextMenu.offsetHeight - 12;
-    contextMenu.style.left = `${Math.max(8, Math.min(x, maxX))}px`;
-    contextMenu.style.top = `${Math.max(8, Math.min(y, maxY))}px`;
-}
-
-function buildDeviceBatchContextMenuMarkup(rows) {
-    const count = Array.isArray(rows) ? rows.length : 0;
-    const countLabel = `${count} equipement${count > 1 ? "s" : ""} selectionne${count > 1 ? "s" : ""}`;
-    if (networkEquipmentModuleContext) {
-        return `
-            <div class="context-menu-group">
-                <div class="context-menu-title">${escapeHtml(countLabel)}</div>
-                ${createMenuButton("Modifier le statut de déploiement…", "device:batch-deployment", "", count <= 0)}
-            </div>
-            <div class="context-menu-group">
-                ${createMenuButton("Supprimer la selection", "device:batch-delete", "", count <= 0)}
-            </div>
-        `;
-    }
-    return `
-        <div class="context-menu-group">
-            <div class="context-menu-title">${escapeHtml(countLabel)}</div>
-            ${buildBooleanStateMenuButtons(rows, {
-                key: "notify",
-                actionPrefix: "device:batch-notify",
-                enableLabel: "Activer les alertes changement",
-                disableLabel: "Desactiver les alertes changement",
-            })}
-        </div>
-    `;
-}
-
-function openDeviceBatchContextMenu(x, y, rows = selectedDeviceRows()) {
-    const selectedRows = Array.isArray(rows) ? rows : [];
-    if (!selectedRows.length) {
-        return false;
-    }
-    state.contextMenuDeviceKey = "";
-    state.contextMenuTypeCode = "";
-    state.deviceBatchContextRows = selectedRows;
-    contextMenu.innerHTML = buildDeviceBatchContextMenuMarkup(selectedRows);
-    contextMenu.hidden = false;
-    const maxX = window.innerWidth - contextMenu.offsetWidth - 12;
-    const maxY = window.innerHeight - contextMenu.offsetHeight - 12;
-    contextMenu.style.left = `${Math.max(8, Math.min(x, maxX))}px`;
-    contextMenu.style.top = `${Math.max(8, Math.min(y, maxY))}px`;
-    return true;
-}
-
-function openInventoryBatchContextMenu(x, y, rows = selectedInventoryRows()) {
-    return openDeviceBatchContextMenu(x, y, rows);
-}
-
-function isTreeBodyContextTarget(event) {
-    const target = event?.target;
-    if (!(target instanceof Element)) {
-        return false;
-    }
-    if (target.closest("thead")) {
-        return false;
-    }
-    return Boolean(target.closest("tbody") || target.closest(".shared-treeview-wrap"));
-}
-
-function openSelectedDeviceContextMenuFromTreeBody(event) {
-    if (!isTreeBodyContextTarget(event)) {
-        return false;
-    }
-    const selected = getSelectedDeviceFromInventoryStore() || getSelectedDevice();
-    if (!selected) {
-        return false;
-    }
-    closeTopMenu();
-    openContextMenu(event.clientX, event.clientY, selected).catch((error) => {
-        inventoryFeedback.textContent = normalizeErrorMessage(error.message);
-    });
-    return true;
-}
-
-function buildDeviceTreeBackgroundContextMenuMarkup(preferredTypeCode = "") {
-    const preferredType = String(preferredTypeCode || "").trim()
-        || String(state.deviceTypes?.[0]?.code || "").trim();
-    const canCreate = Boolean(preferredType);
-    const addAction = canCreate ? `device:add-type:${preferredType}` : "device:add";
-    return `
-        <div class="context-menu-group">
-            ${createMenuButton("Ajouter", addAction, canCreate ? typeLabel(preferredType) : "", !canCreate)}
-        </div>
-    `;
-}
-
-function buildInventoryBackgroundContextMenuMarkup() {
-    return buildDeviceTreeBackgroundContextMenuMarkup(String(inventoryTypeFilter.value || "").trim());
-}
-
-function buildMonitoringTreeBackgroundContextMenuMarkup() {
-    return `
-        <div class="context-menu-group">
-            ${createMenuButton("Gerer les equipements reseau", "device:open-inventory-module")}
-        </div>
-    `;
-}
-
-function positionContextMenu(x, y) {
-    contextMenu.hidden = false;
-    const maxX = window.innerWidth - contextMenu.offsetWidth - 12;
-    const maxY = window.innerHeight - contextMenu.offsetHeight - 12;
-    contextMenu.style.left = `${Math.max(8, Math.min(x, maxX))}px`;
-    contextMenu.style.top = `${Math.max(8, Math.min(y, maxY))}px`;
-}
-
-function openInventoryBackgroundContextMenu(x, y) {
-    state.contextMenuDeviceKey = "";
-    state.contextMenuTypeCode = "";
-    state.deviceBatchContextRows = [];
-    state.deviceTypeBatchContextRows = [];
-    contextMenu.innerHTML = buildInventoryBackgroundContextMenuMarkup();
-    positionContextMenu(x, y);
-}
-
-function openSupervisionBackgroundContextMenu(x, y) {
-    if (openDeviceBatchContextMenu(x, y, selectedSupervisionRows())) {
-        return;
-    }
-    state.contextMenuDeviceKey = "";
-    state.contextMenuTypeCode = "";
-    state.deviceBatchContextRows = [];
-    state.deviceTypeBatchContextRows = [];
-    contextMenu.innerHTML = buildMonitoringTreeBackgroundContextMenuMarkup();
-    positionContextMenu(x, y);
-}
-
-function buildDeviceTypeContextMenuMarkup(typeCode) {
-    const normalizedType = String(typeCode || "").trim();
-    const meta = typeMeta(normalizedType);
-    const row = (state.deviceTypesModalRows || []).find((item) => String(item?.code || "").trim() === normalizedType);
-    const typeRow = row || meta || {};
-    const canDelete = row ? Boolean(row.can_delete) : !Boolean(meta?.is_system);
-    return `
-        <div class="context-menu-group">
-            ${createMenuButton("Voir", "type:view", typeLabel(normalizedType))}
-        </div>
-        <div class="context-menu-group">
-            ${buildBooleanStateMenuButtons([typeRow], {
-                key: "monitoring_enabled",
-                actionPrefix: "type:monitoring",
-                enableLabel: "Activer le monitoring",
-                disableLabel: "Desactiver le monitoring",
-            })}
-            ${buildBooleanStateMenuButtons([typeRow], {
-                key: "config_backups_enabled",
-                actionPrefix: "type:config",
-                enableLabel: "Activer la gestion de la configuration",
-                disableLabel: "Desactiver la gestion de la configuration",
-            })}
-            ${buildBooleanStateMenuButtons([typeRow], {
-                key: "credentials_enabled",
-                actionPrefix: "type:credentials",
-                enableLabel: "Activer la gestion des identifiants",
-                disableLabel: "Desactiver la gestion des identifiants",
-            })}
-        </div>
-        <div class="context-menu-group">
-            ${createMenuButton("Modifier", "type:edit")}
-            ${createMenuButton("Supprimer", "type:delete", "", !canDelete)}
-        </div>
-    `;
-}
-
-function buildDeviceTypeBatchContextMenuMarkup(rows) {
-    const safeRows = Array.isArray(rows) ? rows : [];
-    const deletableCount = safeRows.filter((item) => Boolean(item?.can_delete)).length;
-    const count = safeRows.length;
-    const countLabel = `${count} type${count > 1 ? "s" : ""} selectionne${count > 1 ? "s" : ""}`;
-    return `
-        <div class="context-menu-group">
-            <div class="context-menu-title">${escapeHtml(countLabel)}</div>
-            ${buildBooleanStateMenuButtons(safeRows, {
-                key: "monitoring_enabled",
-                actionPrefix: "type:batch-monitoring",
-                enableLabel: "Activer le monitoring",
-                disableLabel: "Desactiver le monitoring",
-            })}
-            ${buildBooleanStateMenuButtons(safeRows, {
-                key: "config_backups_enabled",
-                actionPrefix: "type:batch-config",
-                enableLabel: "Activer la gestion de la configuration",
-                disableLabel: "Desactiver la gestion de la configuration",
-            })}
-            ${buildBooleanStateMenuButtons(safeRows, {
-                key: "credentials_enabled",
-                actionPrefix: "type:batch-credentials",
-                enableLabel: "Activer la gestion des identifiants",
-                disableLabel: "Desactiver la gestion des identifiants",
-            })}
-        </div>
-        <div class="context-menu-group">
-            ${createMenuButton("Supprimer la selection", "type:batch-delete", "", deletableCount <= 0)}
-        </div>
-    `;
-}
-
-function openDeviceTypeBatchContextMenu(x, y, rows = selectedDeviceTypeRows()) {
-    const selectedRows = Array.isArray(rows) ? rows : [];
-    if (!selectedRows.length) {
-        return false;
-    }
-    state.contextMenuDeviceKey = "";
-    state.contextMenuTypeCode = "";
-    state.deviceTypeBatchContextRows = selectedRows;
-    contextMenu.innerHTML = buildDeviceTypeBatchContextMenuMarkup(selectedRows);
-    contextMenu.hidden = false;
-    const maxX = window.innerWidth - contextMenu.offsetWidth - 12;
-    const maxY = window.innerHeight - contextMenu.offsetHeight - 12;
-    contextMenu.style.left = `${Math.max(8, Math.min(x, maxX))}px`;
-    contextMenu.style.top = `${Math.max(8, Math.min(y, maxY))}px`;
-    return true;
-}
-
-function openDeviceTypesBackgroundContextMenu(x, y) {
-    if (openDeviceTypeBatchContextMenu(x, y, selectedDeviceTypeRows())) {
-        return;
-    }
-    state.contextMenuDeviceKey = "";
-    state.contextMenuTypeCode = "";
-    state.deviceBatchContextRows = [];
-    state.deviceTypeBatchContextRows = [];
-    contextMenu.innerHTML = `
-        <div class="context-menu-group">
-            ${createMenuButton("Ajouter un type", "types:add")}
-        </div>
-    `;
-    positionContextMenu(x, y);
-}
-
-function openDeviceTypeContextMenu(x, y, typeCode) {
-    const normalizedType = String(typeCode || "").trim();
-    if (!normalizedType) {
-        return;
-    }
-    state.contextMenuDeviceKey = "";
-    state.contextMenuTypeCode = normalizedType;
-    state.deviceBatchContextRows = [];
-    state.deviceTypeBatchContextRows = [];
-    contextMenu.innerHTML = buildDeviceTypeContextMenuMarkup(normalizedType);
-    contextMenu.hidden = false;
-    const maxX = window.innerWidth - contextMenu.offsetWidth - 12;
-    const maxY = window.innerHeight - contextMenu.offsetHeight - 12;
-    contextMenu.style.left = `${Math.max(8, Math.min(x, maxX))}px`;
-    contextMenu.style.top = `${Math.max(8, Math.min(y, maxY))}px`;
 }
 
 async function viewDeviceTypeInventory(typeCode) {
@@ -9461,6 +8359,7 @@ async function restoreSession() {
         window.NMPSharedAuth?.scheduleSessionExpiry?.(state, handleAuthFailure, {
             verifySession: () => window.NMPSharedApi?.requestJson?.("/auth/me", { cache: "no-store" }, {
                 token: state.token,
+                getToken:()=>state.token,
                 onAuthFailure: handleAuthFailure,
             }) || requestJson("/auth/me", { cache: "no-store" }),
             onIdle: () => logoutCurrentSession(),
@@ -9483,7 +8382,9 @@ async function loadModuleAccess(options = {}) {
         return state.moduleAccess;
     }
     try {
-        const rows = await requestJson("/auth/me/modules");
+        const [rows,navigation] = await Promise.all([requestJson("/auth/me/modules"),requestJson("/navigation/entities").catch(()=>({entities:[]}))]);
+        state.navigationEntities = Array.isArray(navigation.entities) ? navigation.entities : [];
+        state.navigationAssignedModules = Array.isArray(navigation.assigned_module_codes) ? navigation.assigned_module_codes : undefined;
         state.moduleAccess = Array.isArray(rows) ? rows : [];
         state.moduleAccessLoaded = true;
         if (!state.sessionRoleCode) {
@@ -9504,6 +8405,7 @@ async function loadModuleAccess(options = {}) {
     } finally {
         updateInventoryExportButton();
         updateMonitoringDashboardLink();
+        updateApplicationPageShell();
     }
 }
 
@@ -9627,44 +8529,14 @@ function initProfileMenu() {
         },
         getUiConfig: () => state.uiConfig,
         onThemeChanged: () => applyUiConfig(state.uiConfig),
-        canDashboardEdit: () => false,
+        canDashboardEdit: () => !portalModuleEmbeddedInPortal,
+        onDashboardEdit: () => window.location.assign('/portal#interface=edit'),
         onLogout: () => logoutCurrentSession(),
         escapeHtml,
         createMenuButton,
     }) || null;
 }
 
-deviceFilter.addEventListener("input", () => {
-    if (state.snapshot) {
-        renderDevices(state.snapshot);
-    }
-});
-
-if (supervisionTypeFilter) {
-    supervisionTypeFilter.addEventListener("change", async () => {
-        applyMonitoringTreeFilters({
-            typeCode: supervisionTypeFilter.value || "global",
-            status: state.supervisionStatusFilter,
-        });
-        await ensureMonitoringFilterSchema();
-        if (state.snapshot) {
-            applyCurrentView();
-        }
-    });
-}
-
-if (supervisionStatusFilter) {
-    supervisionStatusFilter.addEventListener("change", async () => {
-        applyMonitoringTreeFilters({
-            typeCode: currentMonitoringTreeFilters().typeCode,
-            status: supervisionStatusFilter.value,
-        });
-        await ensureMonitoringFilterSchema();
-        if (state.snapshot) {
-            applyCurrentView();
-        }
-    });
-}
 
 if (supervisionEditTypeButton) {
     supervisionEditTypeButton.addEventListener("click", async () => {
@@ -9680,47 +8552,6 @@ if (supervisionEditTypeButton) {
     });
 }
 
-inventoryTypeFilter.addEventListener("change", async () => {
-    const selectedType = String(inventoryTypeFilter.value || "").trim();
-    updateInventoryEditTypeButton();
-    renderNavigation(state.snapshot?.types || []);
-    if (selectedType) {
-        try {
-            await ensureDeviceTypeSchema(selectedType);
-        } catch (error) {
-            inventoryFeedback.textContent = normalizeErrorMessage(error.message);
-        }
-    }
-    ensureSelectedDevice();
-    closeInventoryEditMode();
-    renderInventoryDetail();
-    const selected = getSelectedDevice();
-    if (selected) {
-        await ensureInventorySideData(selected);
-    }
-});
-
-if (inventoryDeploymentStatusFilter) {
-    inventoryDeploymentStatusFilter.addEventListener("change", async () => {
-        ensureSelectedDevice();
-        closeInventoryEditMode();
-        renderInventoryDetail();
-        const selected = getSelectedDevice();
-        if (selected) {
-            await ensureInventorySideData(selected);
-        }
-    });
-}
-
-inventorySearch.addEventListener("input", async () => {
-    ensureSelectedDevice();
-    closeInventoryEditMode();
-    renderInventoryDetail();
-    const selected = getSelectedDevice();
-    if (selected) {
-        await ensureInventorySideData(selected);
-    }
-});
 
 [menuModules, menuSupervision, menuEquipments, menuTools, menuHelp].forEach((button) => {
     button.addEventListener("click", () => {
@@ -10069,6 +8900,10 @@ contextMenu.addEventListener("click", async (event) => {
     const device = contextMenuDevice();
     const typeCode = String(state.contextMenuTypeCode || "").trim();
     closeContextMenu();
+    await runDeviceContextAction(action, device, typeCode);
+});
+
+async function runDeviceContextAction(action, device, typeCode = "") {
     if (action === "type:view" && typeCode) {
         await viewDeviceTypeInventory(typeCode);
         return;
@@ -10256,7 +9091,7 @@ contextMenu.addEventListener("click", async (event) => {
         const remoteActionKey = decodeURIComponent(action.slice("remote:".length) || "");
         await runRemoteAction(device, remoteActionKey);
     }
-});
+}
 
 topMenuPanel.addEventListener("click", async (event) => {
     const button = event.target.closest("[data-action]");
@@ -10352,7 +9187,7 @@ document.addEventListener("click", (event) => {
     if (!contextMenu.hidden && !contextMenu.contains(event.target)) {
         closeContextMenu();
     }
-    if (!topMenuPanel.hidden && !topMenuPanel.contains(event.target) && !event.target.closest(".menu-btn")) {
+    if (!topMenuPanel.hidden && !topMenuController.contains(event.target)) {
         closeTopMenu();
     }
     if (profileMenuPanel && !profileMenuPanel.hidden && !profileMenuPanel.contains(event.target) && !event.target.closest("#profile-menu-button")) {
@@ -10400,28 +9235,7 @@ appModalBackdrop.addEventListener("click", () => {
     closeActiveModal();
 });
 
-appModalBody.addEventListener("click", async (event) => {
-    const typesHeader = event.target?.closest?.("th[data-types-col]");
-    if (typesHeader) {
-        const col = String(typesHeader.getAttribute("data-types-col") || "").trim();
-        if (col) {
-            if (state.deviceTypesModalSort.column === col) {
-                state.deviceTypesModalSort.direction = state.deviceTypesModalSort.direction === "asc" ? "desc" : "asc";
-            } else {
-                state.deviceTypesModalSort.column = col;
-                state.deviceTypesModalSort.direction = "asc";
-            }
-            applyDeviceTypesModalFilterSort();
-        }
-        return;
-    }
-    const closeButton = event.target.closest('[data-action="modal:close"]');
-    if (closeButton) {
-        if (!returnToMonitoringFromEmbeddedNetworkAction()) {
-            closeModal();
-        }
-        return;
-    }
+async function handleApplicationModalClick(event) {
     const sharedImport = window.NMPSharedImport;
     if (sharedImport && typeof sharedImport.handleIntegratedMappingPaginationClick === "function") {
         const handledMappingPage = sharedImport.handleIntegratedMappingPaginationClick(event.target);
@@ -10951,7 +9765,9 @@ appModalBody.addEventListener("click", async (event) => {
                 setConfigFilesModalFeedback(normalizeErrorMessage(error.message));
             });
     }
-});
+}
+
+appModalBody.addEventListener("click", handleApplicationModalClick);
 
 appModalBody.addEventListener("input", (event) => {
     const target = event.target;
@@ -10961,9 +9777,6 @@ appModalBody.addEventListener("input", (event) => {
     if (state.typeSchemaEditor && target.matches('input[name="type_schema_label"]')) {
         state.typeSchemaEditor.typeLabel = String(target.value || "").trim();
         return;
-    }
-    if (target.id === "modal-device-types-search") {
-        applyDeviceTypesModalFilterSort();
     }
 });
 
@@ -11349,139 +10162,6 @@ appModalBody.addEventListener("dragend", () => {
     state.typeSchemaDrag = null;
 });
 
-if (inventoryBody) {
-    inventoryBody.addEventListener("click", async (event) => {
-        const target = event.target;
-        if (!(target instanceof Element)) {
-            return;
-        }
-        if (target.closest("[data-tree-select-row]")) {
-            closeContextMenu();
-            return;
-        }
-        const row = target.closest("tr[data-device-key]");
-        if (!row) {
-            return;
-        }
-        const rowKey = String(row.getAttribute("data-device-key") || "").trim();
-        if (!rowKey) {
-            return;
-        }
-        const item = inventoryRows().find((entry) => deviceKey(entry) === rowKey);
-        if (!item) {
-            return;
-        }
-        const actionButton = target.closest("[data-row-action]");
-        state.selectedDeviceKey = rowKey;
-        closeInventoryEditMode();
-        closeContextMenu();
-        closeTopMenu();
-        renderInventorySelectedDetail(item);
-        if (actionButton) {
-            event.preventDefault();
-            event.stopPropagation();
-            const action = String(actionButton.getAttribute("data-row-action") || "").trim();
-            if (action === "reveal_password") {
-                await openDevicePasswordRevealModal(item);
-                return;
-            }
-            if (action === "remote_default") {
-                await runConfiguredDefaultRemoteAction(item);
-                return;
-            }
-            if (action === "edit") {
-                await openDeviceModal(item, { mode: "edit" });
-                return;
-            }
-            if (action === "delete") {
-                await deleteDevice(item);
-                return;
-            }
-        }
-        await ensureInventorySideData(item);
-    });
-
-    inventoryBody.addEventListener("dblclick", async (event) => {
-        const target = event.target;
-        if (!(target instanceof Element)) {
-            return;
-        }
-        if (target.closest("[data-tree-select-row]")) {
-            return;
-        }
-        if (target.closest("[data-row-action]")) {
-            return;
-        }
-        const row = target.closest("tr[data-device-key]");
-        if (!row) {
-            return;
-        }
-        const rowKey = String(row.getAttribute("data-device-key") || "").trim();
-        if (!rowKey) {
-            return;
-        }
-        const item = inventoryRows().find((entry) => deviceKey(entry) === rowKey);
-        if (!item) {
-            return;
-        }
-        state.selectedDeviceKey = rowKey;
-        closeTopMenu();
-        renderInventorySelectedDetail(item);
-        await openDeviceModal(item, { mode: "edit" });
-    });
-
-    inventoryBody.addEventListener("contextmenu", (event) => {
-        const target = event.target;
-        if (!(target instanceof Element)) {
-            return;
-        }
-        const row = target.closest("tr[data-device-key]");
-        if (!row) {
-            return;
-        }
-        const rowKey = String(row.getAttribute("data-device-key") || "").trim();
-        if (!rowKey) {
-            return;
-        }
-        const item = inventoryRows().find((entry) => deviceKey(entry) === rowKey);
-        if (!item) {
-            return;
-        }
-        event.preventDefault();
-        event.stopPropagation();
-        const selectedRows = selectedInventoryRowsIncluding(item);
-        if (selectedRows.length) {
-            closeTopMenu();
-            renderInventoryDetail();
-            openInventoryBatchContextMenu(event.clientX, event.clientY, selectedRows);
-            return;
-        }
-        state.selectedDeviceKey = rowKey;
-        closeInventoryEditMode();
-        closeTopMenu();
-        renderInventorySelectedDetail(item);
-        openContextMenu(event.clientX, event.clientY, item).catch((error) => {
-            inventoryFeedback.textContent = normalizeErrorMessage(error.message);
-        });
-    });
-
-    inventoryBody.addEventListener("mousedown", (event) => {
-        const target = event.target;
-        if (!(target instanceof Element)) {
-            return;
-        }
-        if (!target.closest("tr[data-device-key]")) {
-            return;
-        }
-        if (target.closest("[data-tree-select-row]")) {
-            return;
-        }
-        if (event.button !== 0) {
-            return;
-        }
-        closeContextMenu();
-    });
-}
 
 if (inventoryEditForm) {
     inventoryEditForm.addEventListener("click", async (event) => {
@@ -11493,28 +10173,6 @@ if (inventoryEditForm) {
         await revealDevicePasswordIntoForm(actionButton, inventoryEditForm, inventoryFormFeedback);
     });
 }
-
-bindHeaderSort(devicesHead, {
-    sortState: state.supervisionSort,
-    columnAttr: "col",
-    onChanged: () => {
-        if (state.snapshot) {
-            renderDevices(state.snapshot);
-        }
-    },
-});
-
-bindHeaderSort(inventoryHead, {
-    sortState: state.inventorySort,
-    columnAttr: "col",
-    onChanged: async () => {
-        renderInventoryDetail();
-        const selected = getSelectedDevice();
-        if (selected) {
-            await ensureInventorySideData(selected);
-        }
-    },
-});
 
 appModalBody.addEventListener("submit", async (event) => {
     const form = event.target;

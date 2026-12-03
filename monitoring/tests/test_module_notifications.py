@@ -7,9 +7,17 @@ import pytest
 
 from monitoring.api.app import _automation_task_recipient_spec, _automation_email_recipients, _execute_notification_task, _notification_task_template_type
 from monitoring.services.automation_engine import normalize_rule
-from monitoring.services.module_notifications import ModuleNotificationBlocked, module_followup_recipients
+from monitoring.services.module_notifications import ModuleNotificationBlocked, module_followup_recipients, scheduled_notification_identity
 from monitoring.services.module_permissions import FOLLOWUP_NOTIFICATION_PERMISSION, custom_service_module_code
 from monitoring.storage.mariadb_manager import MariaDBFileManager
+
+
+def test_scheduled_identity_normalizes_defaults_and_separates_deadlines_and_rules():
+    rule = {"id": "r", "trigger": {"type": "date", "field_key": "end"}, "actions": [{"type": "notify"}]}
+    values = {"end": "2027-01-01"}
+    assert scheduled_notification_identity(rule, values) == scheduled_notification_identity(normalize_rule(rule), values)
+    assert scheduled_notification_identity(rule, values) != scheduled_notification_identity(rule, {"end": "2028-01-01"})
+    assert scheduled_notification_identity(rule, values) != scheduled_notification_identity({**rule, "id": "other"}, values)
 
 
 def followup_store():

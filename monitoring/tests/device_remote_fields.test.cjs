@@ -6,6 +6,7 @@ const vm = require("node:vm");
 
 const window = {};
 const document = { createElement: () => ({ append() {} }) };
+const baseUi = require('./shared_ui_test_helpers.cjs').loadSharedUi(window, document);
 for (const filename of ["shared_remote_actions.js", "shared_device_editor.js", "shared_device_editor_controller.js"]) {
     const source = fs.readFileSync(path.join(__dirname, "..", "web", filename), "utf8");
     vm.runInNewContext(source, { window, FormData, document }, { filename });
@@ -116,6 +117,7 @@ test("la révélation utilise le coffre de l'accès sélectionné", async () => 
     };
     let tree, revealed, received;
     window.NMPSharedUi = {
+        ...baseUi,
         treeView: { SharedTreeView: class {
             constructor(options) { tree = options; }
             render() {}
@@ -238,4 +240,89 @@ test("les valeurs des plugins masques restent dans la mise a jour", () => {
     assert.equal(payload.id_Teamviewer, "123456");
     assert.equal(payload.web_url, "https://example.test");
     assert.equal(payload.custom_data.retained, "oui");
+});
+
+test("la creation conserve les comptes par acces et reprend un echec du coffre sans recreer le device", async () => {
+    const listeners = {};
+    const childListeners = {};
+    const feedback = { textContent: "" };
+    const section = { replaceChildren() {}, append() {} };
+    const form = {
+        addEventListener: (name, handler) => { listeners[name] = handler; },
+        querySelector: (selector) => selector === "[data-device-access-credentials]" ? section : feedback,
+        querySelectorAll: () => [],
+    };
+    const childForm = {
+        elements: { login: { value: "admin" }, password: { value: "draft-secret" } },
+        addEventListener: (name, handler) => { childListeners[name] = handler; },
+        querySelector: () => ({ disabled: false }),
+    };
+    let tree, creations = 0, writes = 0, saved = 0, closed = 0;
+    let subtype = "linux";
+    window.NMPSharedUi = {
+        ...baseUi,
+        treeView: { SharedTreeView: class {
+            constructor(options) { tree = options; }
+            render() {}
+        } },
+        createFieldMarkup: () => "",
+        formControls: { ...baseUi.formControls, createModalActionsMarkup: () => "" },
+        shell: { createChildModal: () => ({ body: { querySelector: () => childForm }, close() {} }) },
+    };
+    const controller = window.NMPDeviceEditorController.create({
+        repository: {
+            load: async () => null,
+            loadSchema: async () => schema,
+            saveAccessCredentials: async (type, id, access, values) => {
+                assert.equal(type, "server");
+                assert.equal(id, "created");
+                assert.equal(access, "ssh");
+                assert.equal(values.login, "admin");
+                assert.equal(values.password, "draft-secret");
+                if (++writes === 1) throw new Error("Coffre indisponible");
+            },
+        },
+        workflow: {
+            updateDevice: async () => null,
+            createDevice: async (payload) => {
+                creations++;
+                assert.equal("password" in payload, false);
+                return { id: "created", device_type: "server" };
+            },
+        },
+        editor: { markup: () => "", payload: () => ({ name: "serveur", device_subtype: subtype }) },
+    });
+    await controller.openCreate({
+        device: { device_type: "server", device_subtype: "linux" },
+        present: () => ({ body: { querySelector: () => form } }),
+    });
+    assert.equal(tree.rowActions.find((action) => action.id === "edit").visible([tree.getRows()[0]]), false);
+    await controller.openCreate({
+        device: { device_type: "server", device_subtype: "linux" },
+        canManageCredentials: true,
+        present: () => ({ body: { querySelector: () => form }, close: () => { closed++; } }),
+        onSaved: () => { saved++; },
+    });
+    const ssh = tree.getRows().find((row) => row.access === "ssh");
+    await tree.onTreeAction({ actionId: "edit", rows: [ssh] });
+    await childListeners.submit({ preventDefault() {} });
+    assert.equal(writes, 0);
+    assert.equal(tree.getRows()[0].login, "admin");
+    assert.equal(tree.getRows()[0].has_password, true);
+    assert.equal(tree.rowActions.find((action) => action.id === "reveal").visible([tree.getRows()[0]]), false);
+    subtype = "windows";
+    await listeners.change({ target: { getAttribute: () => "device_subtype" } });
+    assert.equal(tree.getRows().find((row) => row.access === "ssh").active, false);
+    subtype = "linux";
+    await listeners.change({ target: { getAttribute: () => "device_subtype" } });
+    assert.equal(tree.getRows().find((row) => row.access === "ssh").login, "admin");
+    await listeners.submit({ preventDefault() {} });
+    assert.equal(creations, 1);
+    assert.equal(saved, 0);
+    assert.match(feedback.textContent, /Équipement créé/);
+    await listeners.submit({ preventDefault() {} });
+    assert.equal(creations, 1);
+    assert.equal(writes, 2);
+    assert.equal(saved, 1);
+    assert.equal(closed, 1);
 });

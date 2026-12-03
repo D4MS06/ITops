@@ -30,6 +30,8 @@ def sync_followup_reminder(store, request: dict) -> None:
         "trigger_value": request_id,
     }
     due_at = str(request.get("reminder_due_at") or "").strip()
+    if request.get("action_code") == "record_mail_reminder":
+        due_at = ""  # Its deadline belongs to the approval workflow, not a provider reminder.
     status = str(request.get("status") or "").strip().lower()
     if status == "sent" and due_at:
         updater = getattr(store, "upsert_notification_task", None)

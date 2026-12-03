@@ -2,6 +2,8 @@
 
 ## Portail et administration
 
+La version `1.1.0-pre-release` reprend l'interface partagee, le dashboard et la navigation par entite, les couleurs personnalisables et la visibilite heritee des roles. Les fiches utilisent les panneaux adaptatifs ; les TreeView partagent leurs actions, colonnes et comportements clavier. L'audit, les tests et les limites de recette sont dans [INTERFACE_MIGRATION.md](INTERFACE_MIGRATION.md).
+
 Le portail fournit l'authentification, les droits de module, les preferences UI, les modules administratifs, les listes partagees et les services dynamiques. Les services no-code possedent schemas, records, relations, import/export, recherche et gestion des doublons. Voir [modules/no_code.md](modules/no_code.md).
 
 ## Monitoring et equipements reseau
@@ -12,7 +14,7 @@ Les configurations de device sont conservees localement et peuvent etre sauvegar
 
 ## Documents et stockage
 
-Les fichiers de configuration possedent un stockage specialise. Les pieces jointes generiques de services no-code sont une extension projetee, non une fonctionnalite confirmee. Voir [modules/attachments.md](modules/attachments.md).
+Les fichiers de configuration possedent un stockage specialise. Les modules no-code disposent aussi de categories documentaires, de liens entre fiches et fichiers, de leur consultation et de leur retrait controles, avec provenance et automatisations partagees. Voir [modules/attachments.md](modules/attachments.md).
 
 ## Collecte et integrations
 

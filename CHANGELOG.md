@@ -1,5 +1,17 @@
 # Changelog
 
+## 1.1.0-pre-release - 2026-12-03
+
+- refonte de l'interface autour des composants partages : navigation bureau/mobile, themes, icones, formulaires et fiches laterales adaptatives
+- regroupement des modules par entite, couleurs personnalisables et visibilite heritee des roles, sans modifier les droits sur les donnees
+- dashboard compact par entite, compteurs et raccourcis filtres ; ouverture directe des tuiles au clic et au clavier
+- TreeView partages : densite compacte, colonnes ajustees au contenu et a l'espace disponible, actions et sous-menus contextuels accessibles
+- Monitoring : actualisations sans remonter le TreeView, contexte conserve, protection contre les reponses obsoletes et les retours apres fermeture
+- securisation des libelles de menus et des erreurs provenant d'une ancienne session ; nettoyage des anciens rendus UI inutilises
+- courriers configures par module, relances et calendrier metier partages, suivi des devis et integration des documents no-code
+- recette reproductible de la migration : `node scripts/verify_interface_migration.cjs`
+- rapports de validation conserves dans le depot ; captures de recette et reference temporaire Inter conservees localement
+
 ## 1.0-pre-release - 2026-05-04
 
 - promotion de la branche de pre-release vers `pre-release/1.0`

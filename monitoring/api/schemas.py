@@ -11,6 +11,11 @@ class LoginRequest(BaseModel):
     new_password: Optional[str] = None
 
 
+class NavigationEntitiesRequest(BaseModel):
+    revision: int = Field(ge=0)
+    entities: list[dict] = Field(default_factory=list, max_length=100)
+
+
 class BootstrapPasswordRequest(BaseModel):
     password: str = Field(min_length=1)
 
@@ -97,6 +102,7 @@ class SessionContextResponse(BaseModel):
 
 
 class AdminModuleResponse(BaseModel):
+    is_technical: bool = False
     code: str
     label: str
     route_path: str
@@ -115,6 +121,7 @@ class AdminRoleResponse(BaseModel):
     sort_order: int = 0
     module_codes: list[str] = Field(default_factory=list)
     module_permissions: dict[str, list[str]] = Field(default_factory=dict)
+    navigation_entity_codes: list[str] | None = None
     version_token: str = ""
 
 
@@ -123,6 +130,7 @@ class AdminRoleUpsertRequest(BaseModel):
     label: str = Field(min_length=1)
     module_codes: list[str] = Field(default_factory=list)
     module_permissions: dict[str, list[str]] = Field(default_factory=dict)
+    navigation_entity_codes: list[str] | None = Field(default=None, max_length=100)
     is_system: bool = False
     sort_order: int = 0
     version_token: str = ""
@@ -647,6 +655,13 @@ class RecordMailPrepare(BaseModel):
     template_code: str = Field(min_length=1, max_length=191)
     recipient: str = Field(default="", max_length=512)
     revision: int = Field(ge=0)
+
+
+class RecordReminderDecision(BaseModel):
+    revision: int = Field(ge=0)
+    decision: str = Field(pattern="^(defer|ignore)$")
+    due_at: str = Field(default="", max_length=80)
+    note: str = Field(default="", max_length=2000)
 
 
 class RecordMailEdit(BaseModel):

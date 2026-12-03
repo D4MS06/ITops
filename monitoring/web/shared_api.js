@@ -75,6 +75,8 @@
     }
 
     async function requestJson(path, options = {}, context = {}) {
+        const sessionCurrent=()=>typeof context.getToken!=='function' || context.getToken()===context.token;
+        const { errorPresentation = "dialog", ...requestOptions } = options;
         const normalizeMessage = typeof context.normalizeErrorMessage === "function"
             ? context.normalizeErrorMessage
             : normalizeErrorMessage;
@@ -87,7 +89,7 @@
         let response;
         try {
             response = await fetch(path, {
-                ...options,
+                ...requestOptions,
                 headers: mergedHeaders,
             });
         } catch (error) {
@@ -95,7 +97,7 @@
             const rawMessage = normalizeText(error && error.message ? error.message : error);
             const detail = rawMessage ? ` ${normalizeMessage(rawMessage)}` : "";
             const failure = new Error(`Connexion impossible vers ${requestTargetLabel(path).split("?")[0]} (${method}).${detail}`);
-            if (method !== "GET" && method !== "HEAD") window.NMPSharedUi?.dialogs?.reportActionError?.(failure);
+            if (sessionCurrent() && errorPresentation !== "inline" && method !== "GET" && method !== "HEAD") window.NMPSharedUi?.dialogs?.reportActionError?.(failure);
             throw failure;
         }
         if (!response.ok) {
@@ -106,10 +108,15 @@
                 423: "La ressource est verrouillée. Réessayez après sa libération.",
             };
             let detail = defaultReasons[response.status] || `${response.status} ${response.statusText}`;
+            const fieldErrors = Object.create(null);
             try {
                 const body = await response.json();
                 const reason = body.detail || body.message;
                 if (Array.isArray(reason)) {
+                    for (const item of reason) {
+                        const name = Array.isArray(item.loc) ? item.loc.filter(key => key !== "body").join(".") : "";
+                        if (name && typeof item.msg === "string") fieldErrors[name] = item.msg;
+                    }
                     detail = reason.map(item => [item.loc?.filter(key => key !== "body").join("."), item.msg].filter(Boolean).join(" : ")).filter(Boolean).join("\n") || detail;
                 } else if (typeof reason === "string" && reason.trim()) {
                     detail = reason;
@@ -118,13 +125,14 @@
             }
             const message = normalizeMessage(detail);
             const authFailure = isAuthFailure(response.status, detail, context.token, path);
-            if (authFailure && typeof context.onAuthFailure === "function") {
+            if (authFailure && sessionCurrent() && typeof context.onAuthFailure === "function") {
                 await context.onAuthFailure({ status: response.status, detail, message, path });
             }
             const error = new Error(message);
             error.status = response.status;
             error.isAuthFailure = authFailure;
-            if (method !== "GET" && method !== "HEAD" || response.status === 423) {
+            error.fieldErrors = fieldErrors;
+            if (sessionCurrent() && errorPresentation !== "inline" && (method !== "GET" && method !== "HEAD" || response.status === 423)) {
                 window.NMPSharedUi?.dialogs?.reportActionError?.(error);
             }
             throw error;

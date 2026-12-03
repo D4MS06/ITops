@@ -6,10 +6,6 @@ Cette feuille ne reprend que les travaux non confirmes par le code ou explicitem
 
 **Etat : partiel.** Les services, schemas, relations, records, import/export et doublons existent. Restent des ameliorations proposees : index de recherche dedie, audit metier complet, extraction des credentials hors des valeurs JSON et decoupage additionnel du frontend. Voir [modules/no_code.md](modules/no_code.md).
 
-## Pieces jointes no-code
-
-**Etat : projete.** Le stockage de configurations de devices existe mais ne constitue pas encore un contrat de documents generiques par service. La conception a valider couvre categories, liens record/fichier, permissions et import/export. Voir [modules/attachments.md](modules/attachments.md).
-
 ## Collecteur universel
 
 **Etat : projete.** Le prochain jalon envisage un moteur extensible avec SNMPv3 et profils generique/Synology. SSH, WinRM et REST ne sont pas inclus dans ce jalon. Voir [modules/collector_snmp.md](modules/collector_snmp.md).

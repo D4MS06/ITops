@@ -20,8 +20,9 @@ TRIGGER_TYPES = frozenset({
     "date", "record_created", "record_updated", "field_changed",
     "relation_created", "relation_deleted", "import_completed",
     "synchronization_completed", "inactivity", "threshold", "document_linked", "mail_prepared", "mail_sent",
+    "mail_followup",
 })
-ACTION_TYPES = frozenset({"set_field", "set_field_from_event", "notify", "email", "create_task", "add_relation", "remove_relation", "write_linked_record", "show_information"})
+ACTION_TYPES = frozenset({"set_field", "set_field_from_event", "notify", "email", "create_task", "add_relation", "remove_relation", "write_linked_record", "show_information", "request_mail_reminder"})
 
 
 def _text(value: object) -> str:
@@ -56,6 +57,16 @@ def normalize_rule(row: dict, fields_by_key: dict[str, dict] | None = None) -> d
     if offset_days < -730 or offset_days > 730:
         raise ValueError("Le decalage d'automatisation doit etre compris entre -730 et 730 jours.")
     trigger = {"type": trigger_type, "field_key": field_key, "offset_days": offset_days}
+    if trigger_type == "mail_followup":
+        if not 1 <= offset_days <= 365:
+            raise ValueError("Le délai de relance doit être compris entre 1 et 365 jours ouvrés.")
+        trigger["calendar"] = _text(raw_trigger.get("calendar")) or "fr_national"
+        if trigger["calendar"] not in {"fr_national", "weekdays"}:
+            raise ValueError("Choisissez un calendrier de jours ouvrés valide.")
+        trigger["timezone"] = "Europe/Paris"
+        if raw_trigger.get("not_before"):
+            from monitoring.services.business_calendar import utc_datetime
+            trigger["not_before"] = utc_datetime(raw_trigger["not_before"]).isoformat()
     for key in ("value", "operator", "relation_id", "days"):
         if key in raw_trigger and _text(raw_trigger.get(key)):
             trigger[key] = raw_trigger[key]
@@ -69,6 +80,14 @@ def normalize_rule(row: dict, fields_by_key: dict[str, dict] | None = None) -> d
         kind = _text(item.get("type")).lower()
         if kind not in ACTION_TYPES:
             raise ValueError("Type d'action d'automatisation inconnu.")
+        if kind == "request_mail_reminder":
+            if trigger_type != "mail_followup" or not _text(source.get("id")):
+                raise ValueError("Une relance nécessite une règle identifiée et le déclencheur de suivi d’un courrier envoyé.")
+            key = _text(item.get("document_field_key"))
+            if not key or (fields_by_key and key not in fields_by_key):
+                raise ValueError("Choisissez la rubrique documentaire qui arrête les relances.")
+            item["document_field_key"] = key
+            item["template_code"] = _text(item.get("template_code"))
         if kind in {"notify", "email", "create_task"} and item.get("recipient_kind") == "module_followup":
             item["recipient_value"] = ""
         if kind == "show_information":
@@ -77,8 +96,8 @@ def normalize_rule(row: dict, fields_by_key: dict[str, dict] | None = None) -> d
             if not _text(item.get("value")):
                 raise ValueError("Renseignez le message à afficher.")
         if kind == "write_linked_record":
-            if trigger_type not in {"document_linked", "mail_sent", "mail_prepared"}:
-                raise ValueError("L’écriture liée nécessite un événement documentaire ou de courrier.")
+            if trigger_type not in {"document_linked", "mail_sent", "mail_prepared", "record_created", "record_updated", "field_changed"}:
+                raise ValueError("L’écriture liée nécessite une saisie de fiche, un document ou un courrier.")
             if not str(item.get("relation_id", "")).isdigit() or not isinstance(item.get("mapping"), dict) or not item["mapping"]:
                 raise ValueError("Choisissez une relation et au moins un champ à préremplir.")
             if not isinstance(item.get("create_if_missing", False), bool):
@@ -107,6 +126,8 @@ def normalize_rule(row: dict, fields_by_key: dict[str, dict] | None = None) -> d
         normalized_actions.append({key: value for key, value in item.items() if value is not None})
     if not normalized_actions:
         raise ValueError("Une automatisation doit contenir au moins une action.")
+    if trigger_type == "mail_followup" and (len(normalized_actions) != 1 or normalized_actions[0]["type"] != "request_mail_reminder"):
+        raise ValueError("Le suivi d’un courrier nécessite une seule action de proposition de relance.")
     conditions = []
     for condition in list(source.get("conditions") or []):
         item = dict(condition or {})
@@ -186,6 +207,8 @@ def condition_matches(condition: dict, values: dict, old_values: dict) -> bool:
 def trigger_matches(trigger: dict, event: dict, values: dict, old_values: dict, today: date | None = None) -> bool:
     kind = _text(trigger.get("type")).lower()
     event_type = TRIGGER_ALIASES.get(_text(event.get("type")).lower(), _text(event.get("type")).lower())
+    if kind == "record_updated" and event_type == "field_changed":
+        event_type = "record_updated"
     if kind in {"record_created", "record_updated", "field_changed", "relation_created", "relation_deleted", "import_completed", "synchronization_completed", "document_linked", "mail_prepared", "mail_sent"}:
         if event_type != kind: return False
         field_key = _text(trigger.get("field_key"))

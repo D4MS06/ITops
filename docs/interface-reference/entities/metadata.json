@@ -1,0 +1,33 @@
+{
+  "stage": "entities",
+  "baselineRevision": "fb355a2a43d80db9594dae4f04b1c9fe6b2b41dd",
+  "startedAt": "2026-12-03T07:42:47.285Z",
+  "status": "passed",
+  "fixtureServer": "loopback, GET only, no production session",
+  "captures": [
+    "itops-entities-light-390.png",
+    "itops-entities-light-390-mairie.png",
+    "itops-entities-light-390-ecole.png",
+    "itops-entities-light-390-configured.png",
+    "itops-entities-light-390-monitoring-filtered.png",
+    "itops-entities-light-1440.png",
+    "itops-entities-light-1440-mairie.png",
+    "itops-entities-light-1440-ecole.png",
+    "itops-entities-light-1440-configured.png",
+    "itops-entities-light-1440-monitoring-filtered.png",
+    "itops-entities-dark-390.png",
+    "itops-entities-dark-390-mairie.png",
+    "itops-entities-dark-390-ecole.png",
+    "itops-entities-dark-390-configured.png",
+    "itops-entities-dark-390-monitoring-filtered.png",
+    "itops-entities-dark-1440.png",
+    "itops-entities-dark-1440-mairie.png",
+    "itops-entities-dark-1440-ecole.png",
+    "itops-entities-dark-1440-configured.png",
+    "itops-entities-dark-1440-monitoring-filtered.png"
+  ],
+  "zoom": "720 CSS pixels at scale 2 for a 1440 pixel image; layout equivalent to 200 percent",
+  "scenarios": [
+    "entities"
+  ]
+}

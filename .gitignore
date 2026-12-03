@@ -26,6 +26,10 @@ build_support/
 tools/
 /exports/
 
+# Temporary UI source reference and reproducible browser screenshots
+/Inter/
+/docs/interface-reference/**/*.png
+
 # Runtime scan cache
 monitoring/storage/mac_vendor_cache.json
 

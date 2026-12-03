@@ -4,7 +4,17 @@
 
 Ce domaine gere l'inventaire reseau, les types de devices configurables, la supervision, les outils reseau et les fichiers de configuration. `monitoring/web/app.js` porte le contexte specialise ; `shared_monitoring_module.js` fournit la vue Monitoring native du portail.
 
+La colonne Actions de Monitoring consomme `SharedTreeView.renderRowActions` : les actions Modifier et Journaux sont iconiques, avec titres et noms accessibles. L'espacement, la taille et le repli du groupe sont portes par le moteur et `app.css`, sans rendu local. Les fiches ouvertes depuis la supervision heritent du panneau droit dont la largeur s'adapte aux formulaires et TreeView visibles ; l'inventaire reste monte sous la fiche.
+
 ## Contrats partages
+
+Monitoring natif et autonome restent des vues individuelles : aucune case de selection multiple, ni commande de lot dans leur menu contextuel. Les actions reseau (Ping, DNS, traceroute, etc.) declarent le groupe Outils reseau, ouvert lateralement au survol par le menu partage, egalement accessible au clic et au clavier. Configuration, Copier et Prise en main regroupent les autres actions ; les types sans capacite de configuration ne proposent pas ce groupe. Les callbacks et droits existants sont conserves. L'inventaire Equipements reseau conserve ses cases et ses actions de lot. Les TreeView sont compacts par defaut et heritent de l'ajustement des colonnes au contenu visible et a leur conteneur ; un choix explicite de densite confortable reste possible et se conserve lors du rafraichissement du Monitoring natif.
+
+Le Monitoring natif conserve ses controles et son TreeView quand un instantane ne change pas la structure de la vue. Les changements de notification, acces et configuration font partie de l'empreinte des lignes ; seuls les changements de contexte/type/schema reconstruisent l'espace. Les chargements simultanes de snapshot sont reunis, une mise a jour WebSocket prime sur une lecture HTTP anterieure et une commande invalide les lectures commencees avant sa mutation. Les erreurs du polling sont consommees et affichees avec le feedback partage en conservant les dernieres donnees. `destroy` interdit toute nouvelle publication, clot le chargement, le socket et le timer ; les schemas et actions termines ensuite ne remontent pas l'ancienne vue. Les menus ouverts ciblent toujours les lignes revalidees par le moteur commun.
+
+La tuile Equipements reseau consomme le service partage `dashboard_overview` : total de tout l'inventaire et uniquement les raccourcis Switch (`switch`) et Serveur (`server`), y compris zero. Les autres types restent inclus dans le total et consultables dans l'inventaire. La tuile ne depend pas des seuls types supervises par Monitoring. Les filtres d'affectation `device_type` sont appliques avant le comptage ; un type supprime rend la vue indisponible. Le clic reutilise la navigation commune et le runtime d'inventaire avec le parametre `device_type`, puis `viewDeviceTypeInventory`. Un lien de type seul n'ouvre pas une ancienne fiche conservee en session. Les permissions existantes restent appliquees.
+
+La recette isolee `node scripts/capture_interface_reference.cjs native-tiles native-tiles` verifie les totaux natifs, compteurs de types, zero, raccourci vers le runtime, et absence de total global de secours lors d'un echec. Les [captures](../interface-reference/native-tiles/report.json) couvrent mobile/bureau et clair/sombre sans donnees serveur reelles.
 
 Les devices et leurs types sont exposes par les routes de `monitoring/api/app.py`. Les menus de configuration sont fabriques par `shared_menu.js`. L'import de configuration est commun via `shared_device_config_files.js`. Le stockage distant et la planification utilisent `shared_config_storage.js`; Monitoring ouvre des modales enfants sans charger le module Equipements reseau.
 
@@ -24,6 +34,10 @@ Dans la fiche, l'icone œil du champ mot de passe ouvre la revelation protegee p
 
 ## Fonctions confirmees
 
+L'inventaire Equipements reseau utilise `NetworkEquipmentTreeView`, heritier de `SharedTreeView`. Recherche, tri clavier/souris, filtres Type/Deploiement, actions de ligne et de selection passent par le moteur commun. Les callbacks reutilisent les operations existantes de fiche, coffre, acces distant et configuration. Sur mobile, la colonne Nom et les actions restent accessibles ; Toutes les colonnes revele les autres dans le defilement interne. Les colonnes et leur ordre logique d'export conservent leurs preferences.
+
+La supervision autonome, Monitoring natif du portail, les types et les fichiers de configuration consomment egalement les interactions de TreeView. Monitoring natif conserve son controleur et ses preferences pendant les actualisations de donnees ; un changement structurel detruit le controleur remplace. La recherche ne repose plus sur un index de ligne pour executer une action. Les callbacks conservent les contextes Monitoring/Equipements reseau, les droits du coffre et les operations de sauvegarde existantes. Voir `INTERFACE_MIGRATION.md` pour la recette sur fixtures et les limites de recette authentifiee.
+
 - inventaire, types, import/export, filtres et actions de device ;
 - l'export de l'inventaire peut porter sur le fichier standard ou sur la vue du Treeview, avec ses colonnes visibles dans leur ordre ; le filtre d'affichage « Tout » permet d'inclure toutes les lignes ; le nom du fichier est modifiable et le dossier est choisi via le navigateur lorsqu'il le permet ;
 - supervision, snapshot, journaux et demarrage/arret selon les permissions ;
@@ -35,6 +49,8 @@ Dans la fiche, l'icone œil du champ mot de passe ouvre la revelation protegee p
 ## Limites
 
 La colonne « Identifiant par défaut » affiche le compte de l’accès configuré pour chaque équipement avec le droit de consultation des identifiants. Pour TeamViewer, elle affiche l’ID. Les comptes Web, SSH et Bureau à distance se modifient dans « Identifiants par accès ». Un ancien compte peut être repris sur un accès vide depuis cette section.
+
+La création utilise le même TreeView et la même modale enfant d’identifiants que la modification. Les comptes saisis restent en mémoire jusqu’à la création de l’équipement, puis sont enregistrés par les routes du coffre avec leurs contrôles de droits. Les brouillons suivent le type et le système choisis. Si une écriture dans le coffre échoue, le formulaire conserve les comptes restants et permet de reprendre sur l’équipement créé. Les champs de l’équipement sont alors figés pour conserver la cohérence avec la fiche enregistrée.
 
 Le stockage reste specialise aux configurations de devices. La synchronisation automatique est executee par le runner de l'API ; elle n'est pas encore planifiee par un moteur d'automation commun. Une destination SMB sous Linux requiert un chemin deja monte et les dependances systeme adequates.
 

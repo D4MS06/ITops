@@ -3,6 +3,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const test = require("node:test");
 const vm = require("node:vm");
+const { loadSharedUi } = require("./shared_ui_test_helpers.cjs");
 
 class Select {}
 class Details {}
@@ -27,6 +28,7 @@ class Form {
     }
 }
 const window = { FormData: class { constructor(form) { this.form = form; } get(key) { return key === "role_template" ? this.form.template.value : ""; } } };
+loadSharedUi(window);
 vm.runInNewContext(fs.readFileSync(path.join(__dirname, "../web/shared_admin_ui.js"), "utf8"), {
     window, HTMLFormElement: Form, HTMLSelectElement: Select, HTMLDetailsElement: Details,
     CSS: { escape: value => value },
@@ -74,13 +76,9 @@ test("ouvrir un ancien rôle administrateur ne présélectionne pas un modèle q
 });
 
 test("la fabrique partagée transmet les attributs de données sans permettre une injection", () => {
-    const source = fs.readFileSync(path.join(__dirname, "../web/shared_ui.js"), "utf8");
-    const start = source.indexOf("    function createFieldMarkup(");
-    const end = source.indexOf("\n    const ACTION_BUTTON_PRESETS", start);
-    const context = { defaultEscape: value => String(value ?? "").replaceAll('"', "&quot;").replaceAll("<", "&lt;") };
-    vm.runInNewContext(source.slice(start, end), context);
+    const shared = loadSharedUi();
     for (const options of [{ inputType: "select", options: [] }, { multiline: true }, {}]) {
-        const markup = context.createFieldMarkup({
+        const markup = shared.createFieldMarkup({
             key: "target", label: "Destinataire", value: "", ...options,
             data: { action_recipient_kind: '"<', 'bad" onclick': "injected" },
         });

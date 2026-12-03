@@ -7,10 +7,39 @@ const test = require("node:test");
 const source = fs.readFileSync(path.join(__dirname, "../web/portal.js"), "utf8");
 
 function load(name, context) {
-    const match = source.match(new RegExp("function " + name + "\\([\\s\\S]*?\\r?\\n}\\r?\\n"));
+    const match = source.match(new RegExp("(?:async )?function " + name + "\\([\\s\\S]*?\\r?\\n}\\r?\\n"));
     assert.ok(match, name);
     vm.runInNewContext(match[0], context);
 }
+
+test("le retrait explique ses effets et respecte les droits avant de rafraîchir les documents", async () => {
+    for (const [decision, canDelete] of [["cancel", true], ["unlink", false], ["delete", true]]) {
+        const calls = [];
+        let dialog;
+        const context = {
+            state: { noCodeServiceRecordContext: { service: { code: "requests" } }, noCodeRecordEditor: { recordId: "q" } },
+            URLSearchParams,
+            hasNoCodeServicePermission: (_code, permission) => permission === "delete" && canDelete,
+            showItopsChoice: async options => { dialog = options; return decision; },
+            requestJson: async (url, options) => calls.push([url, options.method]),
+            loadNoCodeRecordDocumentFiles: async () => calls.push("files"),
+            hydrateNoCodeRecordDocumentLinkSummaries: async () => calls.push("summaries"),
+            renderNoCodeServiceRecordsTable: () => calls.push("tree"),
+        };
+        load("deleteNoCodeRecordDocument", context);
+        await context.deleteNoCodeRecordDocument(0, "Acme/quote.pdf", "quote.pdf", "pdf");
+        assert.equal(dialog.choices.some(choice => choice.value === "delete"), canDelete);
+        assert.ok(dialog.details.some(text => text.includes("modules qui le consultent par relation")));
+        assert.ok(dialog.details.some(text => text.includes("relances annulées ne sont pas réactivées")));
+        if (decision === "cancel") assert.equal(calls.length, 0);
+        else {
+            assert.deepEqual(calls[0], [
+                `/admin/custom-services/requests/records/q/document-links/pdf?delete_physical_file=${decision === "delete"}`, "DELETE",
+            ]);
+            assert.deepEqual(calls.slice(1), ["files", "summaries", "tree"]);
+        }
+    }
+});
 
 test("le dossier affiché utilise des noms lisibles et conserve les valeurs manquantes", () => {
     const context = {
@@ -80,7 +109,7 @@ test("le TreeView ouvre le fichier source et réserve sa gestion à sa fiche", a
         document_source: { module_code: "requests", record_id: "q", module_label: "Demandes", readonly: true },
     };
     context.renderNoCodeDocumentTree({ headId: "h", bodyId: "b", items: [item], documentIndex: 2, canDelete: true });
-    const remove = options.rowActions.find(action => action.id === "delete");
+    const remove = options.rowActions([item]).find(action => action.id === "delete");
     assert.equal(remove.visible([item]), false);
     assert.equal(remove.visible([{ file_id: "local" }]), true);
     await options.onTreeAction({ actionId: "download", rows: [item] });

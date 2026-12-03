@@ -70,12 +70,15 @@ class MariaDBSettingsStore:
             secrets.set_or_delete_password(ACTIVE_DIRECTORY_PASSWORD_ACCOUNT, ad_password)
 
     def _load_payload(self) -> dict[str, object] | None:
+        return self.load_document(self.SETTINGS_KEY)
+
+    def load_document(self, key: str) -> dict[str, object] | None:
         self._manager._ensure_database()
         with self._manager._connect() as conn:
             with conn.cursor() as cursor:
                 cursor.execute(
                     "SELECT payload_json FROM app_settings WHERE setting_key = %s",
-                    (self.SETTINGS_KEY,),
+                    (key,),
                 )
                 row = cursor.fetchone()
         if not row:
@@ -85,6 +88,22 @@ class MariaDBSettingsStore:
         except Exception:
             payload = {}
         return payload if isinstance(payload, dict) else {}
+
+    def save_versioned_document(self, key: str, payload: dict, *, expected_revision: int) -> dict:
+        """Atomically replace a shared JSON document without losing concurrent edits."""
+        self._manager._ensure_database()
+        with self._manager._connect() as conn:
+            with conn.cursor() as cursor:
+                cursor.execute("INSERT IGNORE INTO app_settings(setting_key,payload_json) VALUES (%s,%s)", (key, '{}'))
+                cursor.execute("SELECT payload_json FROM app_settings WHERE setting_key=%s FOR UPDATE", (key,))
+                current = json.loads(cursor.fetchone()[0] or '{}')
+                if int(current.get('revision', 0)) != expected_revision:
+                    conn.rollback()
+                    raise ValueError("La navigation a changé. Rechargez sa configuration avant de réessayer.")
+                result = {**payload, 'revision': expected_revision + 1}
+                cursor.execute("UPDATE app_settings SET payload_json=%s WHERE setting_key=%s", (json.dumps(result, ensure_ascii=False),key))
+            conn.commit()
+        return result
 
     def _save_payload(self, payload: dict[str, object]) -> None:
         self._manager._ensure_database()

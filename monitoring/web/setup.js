@@ -22,33 +22,13 @@
     let setupStatusCache = {};
 
     function setError(message) {
-        const text = String(message || "").trim();
-        if (!text) {
-            errorNode.hidden = true;
-            errorNode.textContent = "";
-            return;
-        }
-        errorNode.hidden = false;
-        errorNode.textContent = text;
+        window.NMPSharedUi.formControls.setFeedbackState(errorNode, {kind:"error",message});
     }
-
     function setInfo(message) {
-        infoNode.textContent = String(message || "").trim();
+        window.NMPSharedUi.formControls.setFeedbackState(infoNode, {kind:"info",message});
     }
-
-    async function requestJson(path, options) {
-        const response = await fetch(path, options || {});
-        let payload = null;
-        try {
-            payload = await response.json();
-        } catch (_err) {
-            payload = null;
-        }
-        if (!response.ok) {
-            const detail = payload && payload.detail ? payload.detail : `Erreur HTTP ${response.status}`;
-            throw new Error(String(detail || "Erreur API"));
-        }
-        return payload || {};
+    function requestJson(path, options = {}) {
+        return window.NMPSharedApi.requestJson(path, {...options,errorPresentation:"inline"});
     }
 
     async function loadStatus() {
@@ -131,25 +111,22 @@
     async function onSubmit(event) {
         event.preventDefault();
         setError("");
+        return window.NMPSharedUi.formControls.runSubmission(form, async () => {
         const adminPassword = String(form.admin_password.value || "");
         const adminPasswordConfirm = String(form.admin_password_confirm.value || "");
         if (adminPassword !== adminPasswordConfirm) {
-            setError("La confirmation du mot de passe admin ne correspond pas.");
-            return;
+            throw new Error("La confirmation du mot de passe admin ne correspond pas.");
         }
         const rootPassword = String(form.mariadb_root_password.value || "");
         const rootPasswordConfirm = String(form.mariadb_root_password_confirm.value || "");
         if (!rootPassword) {
-            setError("Le mot de passe root MariaDB est obligatoire.");
-            return;
+            throw new Error("Le mot de passe root MariaDB est obligatoire.");
         }
         if (rootPassword !== rootPasswordConfirm) {
-            setError("La confirmation du mot de passe root MariaDB ne correspond pas.");
-            return;
+            throw new Error("La confirmation du mot de passe root MariaDB ne correspond pas.");
         }
         if (rootPassword.length < 8) {
-            setError("Le mot de passe root MariaDB doit contenir au moins 8 caracteres.");
-            return;
+            throw new Error("Le mot de passe root MariaDB doit contenir au moins 8 caracteres.");
         }
         submitButton.disabled = true;
         submitButton.textContent = "Finalisation en cours...";
@@ -179,11 +156,12 @@
                 window.location.href = redirectUrl;
             }, 1400);
         } catch (error) {
-            setError(error.message || "Impossible de finaliser l'installation.");
+            throw error;
         } finally {
             submitButton.disabled = false;
             submitButton.textContent = "Finaliser l'installation";
         }
+        }, {feedback:errorNode,loadingMessage:"Finalisation en cours...",successMessage:""});
     }
 
     function applyPasswordsVisibility() {

@@ -391,7 +391,8 @@ class MariaDBBootstrapper:
                         code VARCHAR(64) PRIMARY KEY,
                         label VARCHAR(191) NOT NULL,
                         is_system TINYINT(1) NOT NULL DEFAULT 0,
-                        sort_order INT NOT NULL DEFAULT 0
+                        sort_order INT NOT NULL DEFAULT 0,
+                        navigation_entities_json LONGTEXT NULL
                     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
                     """
                 )
@@ -710,6 +711,7 @@ class MariaDBBootstrapper:
             manager._ensure_device_types_columns(conn)
             manager._ensure_auth_users_columns(conn)
             manager._ensure_auth_role_modules_columns(conn)
+            MariaDBBootstrapper.ensure_auth_role_navigation_columns(conn, manager.db_name)
             MariaDBBootstrapper.ensure_notification_template_columns(conn, manager.db_name)
             MariaDBBootstrapper.ensure_provider_request_columns(conn, manager.db_name)
             MariaDBBootstrapper.ensure_dashboard_preferences_columns(conn, manager.db_name)
@@ -930,6 +932,12 @@ class MariaDBBootstrapper:
         if not MariaDBBootstrapper._column_exists(conn, db_name=db_name, table_name="auth_role_modules", column_name="permissions_json"):
             with conn.cursor() as cursor:
                 cursor.execute("ALTER TABLE auth_role_modules ADD COLUMN permissions_json LONGTEXT NOT NULL DEFAULT '{}'")
+
+    @staticmethod
+    def ensure_auth_role_navigation_columns(conn, db_name: str) -> None:
+        if not MariaDBBootstrapper._column_exists(conn, db_name=db_name, table_name="auth_roles", column_name="navigation_entities_json"):
+            with conn.cursor() as cursor:
+                cursor.execute("ALTER TABLE auth_roles ADD COLUMN navigation_entities_json LONGTEXT NULL")
 
     @staticmethod
     def ensure_dashboard_preferences_columns(conn, db_name: str) -> None:

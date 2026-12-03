@@ -13,7 +13,7 @@ Créer un service personnalisé **Demandes de devis** indépendant, au moyen de 
 3. conserver les informations réellement envoyées et tracer les étapes ;
 4. surveiller les délais, préparer les relances et notifier le responsable, sans jamais envoyer un email métier externe sans validation ;
 5. détecter la réception d'un devis par l'association d'un document à une rubrique dédiée et arrêter les relances ;
-6. **si le circuit d'achat est activé**, créer ou retrouver la **Commande informatique** à réception du devis, avec le statut initial **Devis reçu** pour une nouvelle commande ; la création de l’**Engagement** en préparation est prévue ultérieurement ;
+6. **si le circuit d'achat est activé**, créer ou retrouver la **Commande informatique** à réception du devis, avec le statut initial **Devis reçu** ; une commande ponctuelle reste autonome. Un contrat, abonnement ou maintenance est représenté par un **Engagement** facultatif auquel plusieurs commandes peuvent être rattachées ;
 7. lier les fiches produites et éviter toute création en double.
 
 Le moteur ne doit connaître aucun concept métier « devis », « fournisseur » ou « engagement » en dur : ces notions proviennent de la configuration des services No-Code et de règles déclaratives.
@@ -30,12 +30,13 @@ Une demande peut être :
 
 Les liens Fournisseur et Marché ne sont **jamais des prérequis absolus** à la création ou à l'envoi d'une demande. Il faut en revanche un destinataire effectif, valide et confirmé avant tout envoi.
 
-Un choix **Suite de la demande** distingue :
+Le choix **Destination de la demande** distingue :
 
-- `suivi_uniquement` : envoi, relances, réception et traçabilité sans création de Commande/Engagement ;
-- `circuit_achat` : création des deux fiches en préparation dès l'association du devis reçu.
+- **Suivi uniquement** : envoi, relances, réception et traçabilité, sans création de commande ou d'engagement ;
+- **Achat de matériel** : création ou mise à jour de la commande liée à réception du devis, sans engagement automatique ;
+- **Renouvellement d’un engagement** : demande rattachée au contrat existant, devis consultable depuis celui-ci, sans commande annuelle ni confirmation automatique du renouvellement.
 
-Le choix est explicite, éditable dans les limites des opérations déjà effectuées. Ne pas supprimer automatiquement une commande créée lorsqu'on change ensuite de mode.
+Le choix est explicite. L'ancienne valeur « Circuit d'achat » est renommée « Achat de matériel » avec historique ; les instantanés de courriers restent inchangés. Changer de destination ne supprime aucune commande antérieure. Les demandes de renouvellement ou de suivi ne modifient pas une commande déjà liée, même lors de l'envoi du mail.
 
 ## 3. Modules existants : constat de l'audit MariaDB
 
@@ -62,7 +63,7 @@ Ce tableau est une **proposition à confronter aux types et mécanismes réellem
 | `priorite` | Liste partagée ou alignée | Idem ; défaut possible `Normale` |
 | `mode_achat` | Liste | Conforme aux valeurs du service Commandes ; ne pas imposer le marché |
 | `statut` | Liste | `Brouillon`, `À valider`, `En attente du devis`, `Devis reçu`, `Annulée`, états complémentaires si nécessaires |
-| `suite_demande` | Liste | `Suivi uniquement`, `Circuit d'achat` |
+| `suite_demande` | Liste | `Suivi uniquement`, `Achat de matériel`, `Renouvellement d’un engagement` |
 | `destinataire_libre` | Email/texte validé | Utilisé si aucune adresse liée ou en mode libre ; adresse finale vérifiable dans le composeur |
 | `nom_destinataire_libre` | Texte | Facultatif |
 | `reference_devis` | Texte | Facultatif, renseigné à réception si connu |
@@ -98,16 +99,16 @@ Créer une rubrique documentaire dédiée **Devis reçu**. Les relations **Deman
 
 - La réception est matérialisée par un lien vers un fichier dans la rubrique documentaire dédiée ; **l'arrivée d'un email chez ITops n'est pas actuellement détectée automatiquement**.
 - L'événement documentaire inscrit la date si nécessaire, passe à `Devis reçu`, arrête les relances et conserve l'historique.
-- En `suivi_uniquement`, aucune Commande ou Engagement n'est créé.
-- En `circuit_achat`, **à réception du devis** (sans attendre son acceptation), créer ou retrouver :
-  - une `commandes_informatiques` avec `statut=Devis reçu` à la création ;
-  - une `engagements` au statut de préparation (valeur `En préparation` à ajouter si validée, sinon `Brouillon` comme repli temporaire documenté).
-- Préparer les champs obligatoires : objet, catégorie/priorité/mode d'achat pour Commande ; référence unique et date de début pour Engagement. **La règle métier de génération de référence et de date de début doit être décidée avant activation**. Ne pas inventer des dates d'engagement officiel.
-- Créer les relations Demande ↔ Commande, Demande ↔ Engagement et Commande ↔ Engagement, selon cardinalités réelles et sans duplication.
+- En suivi uniquement ou renouvellement d'un engagement, aucune commande ni aucun engagement n'est créé. La catégorie et le mode d'achat sont exigés uniquement pour l'achat de matériel. Une catégorie « Logiciel ou service » ne déclenche aucune commande et donne une information à l'utilisateur.
+- En `circuit_achat`, **à réception du devis** (sans attendre son acceptation), créer ou retrouver une `commandes_informatiques` avec `statut=Devis reçu` à la création. Ni la réception du devis ni l'émission du bon ne créent automatiquement d'engagement.
+- Préparer les champs obligatoires : objet, catégorie/priorité/mode d'achat pour Commande. Pour les contrats et abonnements, l'Engagement possède sa propre référence et sa date de début, renseignées à sa création ; elles ne sont pas déduites des bons de commande.
+- Conserver la relation Demande ↔ Commande. La relation facultative Commande → Engagement permet plusieurs commandes par contrat ou abonnement. Les relations et fiches préexistantes sont conservées.
 - Les données financièrement ambiguës restent à compléter manuellement : pas de transfert automatique d'un TTC vers un HT ni d'un devis ponctuel vers un montant annuel.
 - Le même devis doit pouvoir être référencé par les fiches liées **sans dupliquer physiquement le binaire**, après correction de la contrainte d'unicité documentaire observée.
 - Les actions de création doivent être **idempotentes** et robustes aux échecs partiels (commande créée, engagement échoué) : pouvoir reprendre sans créer de doublon.
 - La préparation n'est ni une approbation de devis, ni l'émission d'un bon de commande, ni un engagement budgétaire/comptable officiel.
+
+Pour un renouvellement, plusieurs demandes successives peuvent être liées au même engagement via une relation plusieurs-vers-un ; les devis sont affichés par projection, sans duplication. Le rappel J−30 invite les utilisateurs abonnés au suivi du module à préparer la demande. L'échéance atteinte passe le contrat à Échu ; un contrat terminé ou annulé est exclu. Recevoir un devis ne modifie ni l'échéance ni le statut de l'engagement. Après confirmation du renouvellement, l'utilisateur actualise lui-même la date et le statut de ce même engagement ; les changements de date sont historisés. Chaque nouvelle échéance possède ses propres notifications, sans réutiliser une notification déjà envoyée ni envoyer un ancien rappel après déplacement de la date.
 
 ## 8. Principes transversaux
 
@@ -127,15 +128,14 @@ Créer une rubrique documentaire dédiée **Devis reçu**. Les relations **Deman
 6. La première relance est proposée à J+7 ouvrés, sans doublons ; l'utilisateur reçoit une notification interne et peut valider, reporter ou ignorer.
 7. L'association d'un Devis reçu annule les relances non envoyées, y compris celles en attente d'approbation.
 8. En suivi uniquement, aucune Commande ni Engagement n'est créé.
-9. En circuit d'achat, la réception crée ou retrouve une commande liée au statut Devis reçu, en préservant un statut plus avancé. Une étape ultérieure crée l’engagement en préparation. Rejouer l’événement ne crée aucun doublon.
+9. En circuit d'achat, la réception crée ou retrouve une commande liée au statut Devis reçu, en préservant un statut plus avancé. Un achat ponctuel ne crée aucun engagement ; plusieurs commandes peuvent partager un engagement représentant leur contrat ou abonnement. Rejouer l'événement ne crée aucun doublon.
 10. Un échec partiel se corrige sans dupliquer la fiche déjà produite.
 11. Les fiches existantes et les notifications classiques continuent de fonctionner.
 12. Les accès non autorisés aux données liées, documents, approbations et emails sont refusés côté serveur.
 
-## 10. Décisions restant à valider
+## 10. Décisions retenues et points restants
 
-- Sens exact de `En préparation` pour Engagements : nouvelle valeur ou maintien `Brouillon` ; règles de validations associées.
-- Génération de `engagements.reference` et source légitime de `date_debut`.
+- Engagement : contrat, abonnement ou maintenance avec référence et dates propres. Rattachement facultatif de plusieurs commandes ; aucune création automatique à l'émission du bon. Le bon reste porté par la commande ; l'engagement consulte les bons de ses commandes sans duplication. Aucun suivi du paiement après émission n'est prévu.
 - Valeurs obligatoires Catégorie/Priorité/Mode d'achat de la Commande lorsque la demande est sommaire.
 - Définition des jours ouvrés : jours fériés, calendrier et traitement des échéances tombant pendant fermeture.
 - Responsable des relances et stratégie après la première relance (délai, maximum, escalade).

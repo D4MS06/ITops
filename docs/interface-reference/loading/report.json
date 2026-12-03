@@ -1,0 +1,82 @@
+[
+  {
+    "name": "itops-loading-light-390",
+    "width": 390,
+    "scroll": 390,
+    "theme": "light",
+    "fields": 4,
+    "rows": 0,
+    "font": "Inter, system-ui, \"Segoe UI\", sans-serif",
+    "cssRules": 1231,
+    "loadingChecks": {
+      "coherentFirstPaint": true,
+      "concurrentLoadsDeduplicated": true,
+      "stableCardsAndFocus": true,
+      "liveCountersWithoutRequests": true,
+      "preferencesReadOnce": true,
+      "refreshFailurePreservesData": true,
+      "lateSessionResponseIgnored": true
+    },
+    "runtimeErrors": []
+  },
+  {
+    "name": "itops-loading-light-1440",
+    "width": 1440,
+    "scroll": 1440,
+    "theme": "light",
+    "fields": 4,
+    "rows": 0,
+    "font": "Inter, system-ui, \"Segoe UI\", sans-serif",
+    "cssRules": 1231,
+    "loadingChecks": {
+      "coherentFirstPaint": true,
+      "concurrentLoadsDeduplicated": true,
+      "stableCardsAndFocus": true,
+      "liveCountersWithoutRequests": true,
+      "preferencesReadOnce": true,
+      "refreshFailurePreservesData": true,
+      "lateSessionResponseIgnored": true
+    },
+    "runtimeErrors": []
+  },
+  {
+    "name": "itops-loading-dark-390",
+    "width": 390,
+    "scroll": 390,
+    "theme": "dark",
+    "fields": 4,
+    "rows": 0,
+    "font": "Inter, system-ui, \"Segoe UI\", sans-serif",
+    "cssRules": 1231,
+    "loadingChecks": {
+      "coherentFirstPaint": true,
+      "concurrentLoadsDeduplicated": true,
+      "stableCardsAndFocus": true,
+      "liveCountersWithoutRequests": true,
+      "preferencesReadOnce": true,
+      "refreshFailurePreservesData": true,
+      "lateSessionResponseIgnored": true
+    },
+    "runtimeErrors": []
+  },
+  {
+    "name": "itops-loading-dark-1440",
+    "width": 1440,
+    "scroll": 1440,
+    "theme": "dark",
+    "fields": 4,
+    "rows": 0,
+    "font": "Inter, system-ui, \"Segoe UI\", sans-serif",
+    "cssRules": 1231,
+    "loadingChecks": {
+      "coherentFirstPaint": true,
+      "concurrentLoadsDeduplicated": true,
+      "stableCardsAndFocus": true,
+      "liveCountersWithoutRequests": true,
+      "preferencesReadOnce": true,
+      "refreshFailurePreservesData": true,
+      "lateSessionResponseIgnored": true
+    },
+    "runtimeErrors": []
+  }
+]

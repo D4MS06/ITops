@@ -1,0 +1,25 @@
+{
+  "stage": "phase4",
+  "baselineRevision": "fb355a2a43d80db9594dae4f04b1c9fe6b2b41dd",
+  "fixtureServer": "loopback, GET only, no production session",
+  "zoom": "720 CSS pixels at scale 2 for a 1440 pixel image; layout equivalent to 200 percent",
+  "scenarios": [
+    "login",
+    "portal",
+    "inventory",
+    "controls",
+    "child",
+    "network",
+    "editor",
+    "monitoring",
+    "empty",
+    "setup",
+    "portal-sidebar-left",
+    "portal-sidebar-right",
+    "portal-buttons",
+    "embedded",
+    "device-form",
+    "admin-form",
+    "form-states"
+  ]
+}

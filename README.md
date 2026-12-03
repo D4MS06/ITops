@@ -22,6 +22,8 @@ node --check monitoring\web\portal.js
 
 Adapter le controle JavaScript aux fichiers modifies. Les tests et les contrats a privilegier sont decrits dans `AGENTS.md` et `docs/CONVENTIONS.md`.
 
+La recette complete de l'interface se lance avec `node scripts/verify_interface_migration.cjs` ; `--quick` conserve les tests JavaScript et le scenario navigateur de consolidation. Chrome doit etre disponible au chemin utilise par le script de capture. Les rapports sont conserves dans `docs/interface-reference/`, les PNG sont regeneres localement. Le dossier temporaire `Inter/` est facultatif : lorsqu'il est present, la capture ajoute la comparaison graphique CTM ; l'application et la recette ITops fonctionnent sans ce dossier.
+
 ## Travail courant et mise a jour du serveur Linux
 
 `main` est la branche de reference pour le code pret a etre installe sur le serveur. La definir aussi comme branche par defaut du depot GitHub. Une petite correction peut y etre faite directement. Pour un chantier plus long, creer une branche `feature/<sujet>` depuis `main`, puis l'integrer a `main` apres verification locale. Garder les chantiers en cours sur leur branche ; ne pas les inclure dans une mise a jour du serveur par accident.

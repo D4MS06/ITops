@@ -1,0 +1,21 @@
+{
+  "stage": "consolidation",
+  "baselineRevision": "fb355a2a43d80db9594dae4f04b1c9fe6b2b41dd",
+  "startedAt": "2026-12-03T07:43:12.986Z",
+  "status": "passed",
+  "fixtureServer": "loopback, GET only, no production session",
+  "captures": [
+    "itops-consolidation-light-390.png",
+    "itops-consolidation-light-390-erreur-conserve-contexte.png",
+    "itops-consolidation-light-1440.png",
+    "itops-consolidation-light-1440-erreur-conserve-contexte.png",
+    "itops-consolidation-dark-390.png",
+    "itops-consolidation-dark-390-erreur-conserve-contexte.png",
+    "itops-consolidation-dark-1440.png",
+    "itops-consolidation-dark-1440-erreur-conserve-contexte.png"
+  ],
+  "zoom": "720 CSS pixels at scale 2 for a 1440 pixel image; layout equivalent to 200 percent",
+  "scenarios": [
+    "consolidation"
+  ]
+}

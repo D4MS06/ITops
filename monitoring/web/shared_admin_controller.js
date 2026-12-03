@@ -21,7 +21,7 @@
     function setFeedback(documentRef, id, message) {
         const node = feedbackNode(documentRef, id);
         if (node) {
-            node.textContent = String(message || "");
+            window.NMPSharedUi.formControls.setFeedbackState(node, { kind: "error", message });
         }
     }
 
@@ -93,7 +93,7 @@
         const normalizeErrorMessage = typeof options.normalizeErrorMessage === "function"
             ? options.normalizeErrorMessage
             : (value) => String(value || "");
-        const confirmFn = typeof options.confirmFn === "function" ? options.confirmFn : (message) => window.confirm(message);
+        const confirmFn = typeof options.confirmFn === "function" ? options.confirmFn : (message) => window.NMPSharedUi.dialogs.showConfirm({ title: "Confirmation", message, danger: true });
         const roleFormMarkup = typeof options.roleFormMarkup === "function" ? options.roleFormMarkup : () => "";
         const userFormMarkup = typeof options.userFormMarkup === "function" ? options.userFormMarkup : () => "";
         const openModal = typeof options.openModal === "function" ? options.openModal : () => {};
@@ -105,6 +105,25 @@
         const resolveModalOptions = typeof options.resolveModalOptions === "function"
             ? options.resolveModalOptions
             : () => ({});
+
+        function openUserDialog(user) {
+            const child = window.NMPSharedUi.shell.createChildModal({
+                title: user ? "Utilisateur - Edition" : "Utilisateur - Creation",
+                bodyMarkup: userFormMarkup(user), width: "min(620px, calc(100vw - 40px))",
+            });
+            const form = child.body.querySelector("form");
+            const documentRef = { getElementById: id => Array.from(child.body.querySelectorAll("[id]")).find(node => node.id === id) || null };
+            form.addEventListener("submit", async event => {
+                event.preventDefault(); event.stopPropagation();
+                await handleModalSubmit(form, { ...options, documentRef, openUsersModal: async () => {
+                    child.close("saved");
+                    try { await openUsersModal(); } catch (error) { window.NMPSharedUi.dialogs.reportActionError(error); }
+                } });
+            });
+            child.body.addEventListener("click", event => {
+                if (event.target.closest?.('[data-action="admin-back-users"]')) { event.preventDefault(); child.close("cancel"); }
+            });
+        }
 
         if (action === "admin-role-create") {
             openModal("Role - Creation", roleFormMarkup(null), {
@@ -131,14 +150,14 @@
             if (!code) {
                 return true;
             }
-            if (!confirmFn(`Supprimer le role '${code}' ?`)) {
+            if (!await confirmFn(`Supprimer le role '${code}' ?`)) {
                 return true;
             }
             try {
                 const path = versionToken
                     ? `/admin/roles/${encodeURIComponent(code)}?version_token=${encodeURIComponent(versionToken)}`
                     : `/admin/roles/${encodeURIComponent(code)}`;
-                await requestJson(path, { method: "DELETE" });
+                await requestJson(path, { method: "DELETE", errorPresentation: "inline" });
                 invalidateAdminData(["roles", "users"]);
                 await openRolesModal();
             } catch (error) {
@@ -147,19 +166,13 @@
             return true;
         }
         if (action === "admin-user-create") {
-            openModal("Utilisateur - Creation", userFormMarkup(null), {
-                width: "min(860px, calc(100vw - 40px))",
-                ...resolveModalOptions(action),
-            });
+            openUserDialog(null);
             return true;
         }
         if (action === "admin-user-edit") {
             const subject = normalizeLower(actionButton.dataset.userSubject);
             const user = findUserBySubject(adminData, subject);
-            openModal("Utilisateur - Edition", userFormMarkup(user), {
-                width: "min(860px, calc(100vw - 40px))",
-                ...resolveModalOptions(action),
-            });
+            openUserDialog(user);
             return true;
         }
         if (action === "admin-user-delete") {
@@ -171,14 +184,14 @@
             if (!subject) {
                 return true;
             }
-            if (!confirmFn(`Supprimer l'utilisateur '${subject}' ?`)) {
+            if (!await confirmFn(`Supprimer l'utilisateur '${subject}' ?`)) {
                 return true;
             }
             try {
                 const path = versionToken
                     ? `/admin/users/${encodeURIComponent(subject)}?version_token=${encodeURIComponent(versionToken)}`
                     : `/admin/users/${encodeURIComponent(subject)}`;
-                await requestJson(path, { method: "DELETE" });
+                await requestJson(path, { method: "DELETE", errorPresentation: "inline" });
                 invalidateAdminData(["users"]);
                 await openUsersModal();
             } catch (error) {
@@ -216,13 +229,13 @@
         const parseUserForm = typeof options.parseUserForm === "function" ? options.parseUserForm : fallbackParseUserForm;
 
         if (form.id === "modal-role-form") {
-            setFeedback(documentRef, "modal-role-feedback", "");
-            try {
+            await window.NMPSharedUi.formControls.runSubmission(form, async () => {
                 const parsed = parseRoleForm(form);
                 const editCode = normalizeLower(parsed?.editCode);
                 const payload = parsed?.payload || fallbackParseRoleForm(form).payload;
                 await requestJson(editCode ? `/admin/roles/${encodeURIComponent(editCode)}` : "/admin/roles", {
                     method: editCode ? "PUT" : "POST",
+                    errorPresentation: "inline",
                     body: JSON.stringify({
                         ...payload,
                         code: editCode || payload.code,
@@ -230,25 +243,22 @@
                 });
                 invalidateAdminData(["roles", "users"]);
                 await openRolesModal();
-            } catch (error) {
-                setFeedback(documentRef, "modal-role-feedback", normalizeErrorMessage(error.message));
-            }
+            }, { feedback: feedbackNode(documentRef, "modal-role-feedback"), normalizeErrorMessage });
             return true;
         }
 
         if (form.id === "modal-user-form") {
-            setFeedback(documentRef, "modal-user-feedback", "");
-            try {
+            await window.NMPSharedUi.formControls.runSubmission(form, async () => {
                 const parsed = parseUserForm(form);
                 const validationError = normalizeText(parsed?.error);
                 if (validationError) {
-                    setFeedback(documentRef, "modal-user-feedback", validationError);
-                    return true;
+                    throw new Error(validationError);
                 }
                 const editSubject = normalizeLower(parsed?.editSubject);
                 const payload = parsed?.payload || fallbackParseUserForm(form).payload;
                 await requestJson(editSubject ? `/admin/users/${encodeURIComponent(editSubject)}` : "/admin/users", {
                     method: editSubject ? "PUT" : "POST",
+                    errorPresentation: "inline",
                     body: JSON.stringify({
                         ...payload,
                         subject: editSubject || payload.subject,
@@ -256,9 +266,7 @@
                 });
                 invalidateAdminData(["users"]);
                 await openUsersModal();
-            } catch (error) {
-                setFeedback(documentRef, "modal-user-feedback", normalizeErrorMessage(error.message));
-            }
+            }, { feedback: feedbackNode(documentRef, "modal-user-feedback"), normalizeErrorMessage });
             return true;
         }
 

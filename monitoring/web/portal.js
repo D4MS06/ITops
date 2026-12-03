@@ -162,6 +162,7 @@ const modalController = window.NMPSharedUi?.shell?.createModalController?.({
     onBeforeClose: () => {
         clearWatermarkEditorDraft();
     },
+    onRequestClose: () => closeModalWithContextBack(),
 }) || null;
 const topMenuController = window.NMPSharedUi?.shell?.createTopMenuController?.({
     state,
@@ -188,6 +189,14 @@ let followupsTreeView = null;
 let notificationTemplatesTreeView = null;
 let sharedFeedbackNotesTreeView = null;
 let portalDashboardEditor = null;
+let portalOverviewLayout = {sections:[],views:[]};
+let portalOverviewSummary = null;
+let portalOverviewSummaryStatus = 'loading';
+let portalOverviewSummaryVersion = 0;
+let portalModuleLoad=null, portalModuleLoadVersion=0, portalMonitoringSummaryVersion=0;
+let portalOverviewEntityCode = '';
+let portalPageShell = null;
+let modalWorkspaceCaller = null;
 let profileMenuController = null;
 let authFailureHandling = false;
 const embeddedPortalFrameLoaders = new Map();
@@ -276,29 +285,71 @@ function activeModuleMenuContext() {
 }
 
 function applyPortalTopMenuLayout() {
-    const layoutName = activeModuleMenuContext() ? "module" : "portal";
-    const shared = window.NMPSharedMenu;
-    if (shared && typeof shared.applyTopMenuLayout === "function") {
-        shared.applyTopMenuLayout(portalMenuBar, layoutName);
-        return;
-    }
-    const fallback = layoutName === "module"
-        ? [{ key: "services", label: "Services" }, { key: "data", label: "Données" }, { key: "help", label: "Aide" }]
-        : [{ key: "supervision", label: "Gestion" }, { key: "configuration", label: "Configuration" }, { key: "help", label: "Aide" }];
-    portalMenuButtons.forEach((button, index) => {
-        const entry = fallback[index];
-        button.hidden = !entry;
-        button.dataset.menuKey = entry?.key || "";
-        if (entry) {
-            button.textContent = entry.label;
-        }
-    });
+    window.NMPSharedMenu.applyTopMenuLayout(portalMenuBar, "portal");
 }
 
 function setActiveModuleMenuContext(context = null) {
     state.activeModuleMenuContext = context && typeof context === "object" ? { ...context } : null;
     closeTopMenu();
     applyPortalTopMenuLayout();
+    updatePortalPageShell({ history: "push" });
+    applyPortalModuleTileVisibility();
+}
+
+function ensurePortalPageShell() {
+    if (portalPageShell) return portalPageShell;
+    portalPageShell = window.NMPSharedUi?.shell?.createPageShell?.({
+        root: portalPanel, menuBar: portalMenuBar, profileButton: profileMenuButton,
+        headerNode: portalPanel.querySelector(".topbar"), overlayNodes: [topMenuPanel, profileMenuPanel],
+        title: "Portail des services IT", homeId: "home", homeHref: `${window.location.pathname}${window.location.search}`,
+        onLayoutChange: () => { closeTopMenu(); closeProfileMenu(); },
+        navigation: {
+            getSubject:()=>`${state.sessionSubject}:${state.token || ''}`,
+            requestJson:(path,options)=>requestJson(path,options),
+            onOrderChanged:()=>portalDashboardEditor?.decorateCards(),
+            history: true,
+            onBeforeNavigate: async () => {
+                if (window.NMPSharedUi.shell.isBusy(appModalPanel)) return false;
+                closeTopMenu(); closeProfileMenu(); closeCardsContextMenu();
+                if (state.noCodeServiceEditor && !await confirmAbortNoCodeServiceEditor()) return false;
+                return true;
+            },
+            onError: (error) => showItopsAlert({ title: "Navigation", message: normalizeErrorMessage(error.message) }),
+        },
+    }) || null;
+    return portalPageShell;
+}
+
+function updatePortalPageShell(options = {}) {
+    const shell = portalPageShell;
+    if (!shell) return;
+    const base = `${window.location.pathname}${window.location.search}`;
+    const rows = state.portalModules.filter(row => state.moduleAccess.some(allowed => allowed.code === row.code && allowed.granted));
+    const entries = [{ id: "home", label: "Vue d’ensemble", icon: "home", href: base, reselect: true, onSelect:()=>showPortalOverview() }, ...window.NMPSharedMenu.moduleNavigationEntries(rows, {
+        entities: state.navigationEntities || [],
+        assignedModuleCodes: state.navigationAssignedModules,
+        identityForRow: portalModuleIdentity,
+        entityOverviewHref:entity=>`${base}#entity=${encodeURIComponent(entity.code)}`,
+        onSelectEntity:entity=>showPortalOverview(entity.code),
+        hrefForRow: (row,view) => `${base}#module=${encodeURIComponent(row.code)}${view ? `&entity=${encodeURIComponent(view.entityCode)}` : ""}`,
+        onSelect: (row,view) => openPortalModuleCard(row,view),
+    })];
+    const context = activeModuleMenuContext();
+    const active = context ? rows.find(row => isCurrentModuleMenuEntry(row, context)) : null;
+    const activeView = state.activeNavigationView?.moduleCode === active?.code ? state.activeNavigationView : null;
+    const overviewId=entries.some(entry=>entry.id===`entity-home:${portalOverviewEntityCode}`)?`entity-home:${portalOverviewEntityCode}`:'home';
+    const activeId = active ? activeView?.id || active.code : overviewId;
+    shell.update({ entries, activeId, title: context?.label ? `${context.label}${activeView ? ` · ${activeView.label}` : ""}` : "Portail des services IT" });
+    shell.navigation.setActive(activeId, { history: options.history || "none" });
+}
+
+async function showPortalOverview(entityCode = '') {
+    monitoringModalReturnContext=null;
+    if(closeModal({workspace:true})===false)return false;
+    portalOverviewEntityCode=entityCode;
+    state.activeNavigationView=null;setActiveModuleMenuContext(null);
+    if(state.overviewNeedsRefresh){await loadPortalModules({forceRefresh:true});state.overviewNeedsRefresh=false;}
+    return ensurePortalDashboardEditor().setSection(entityCode || 'all');
 }
 
 async function refreshActiveModuleData() {
@@ -315,10 +366,10 @@ async function refreshActiveModuleData() {
         return;
     }
     if (context.kind === "directory") {
-        await openDirectoryModuleFromPortal(context.directoryKind);
+        await openDirectoryModuleFromPortal(context.directoryKind,{navigationView:state.activeNavigationView});
         return;
     }
-    await openServiceModuleFromPortal(context.serviceCode || context.code);
+    await openServiceModuleFromPortal(context.serviceCode || context.code,{navigationView:state.activeNavigationView});
 }
 
 applyPortalTopMenuLayout();
@@ -349,28 +400,8 @@ const MODULE_META = {
         subtitle: "Module systeme des comptes email prestataire",
     },
 };
-const SERVICE_ICON_LIBRARY = [
-    { code: "", label: "Aucune" },
-    { code: "copier", label: "Copieur", svg: '<rect x="22" y="34" width="52" height="34" rx="6"></rect><rect x="30" y="16" width="36" height="18" rx="3"></rect><path d="M31 68h34v12H31z"></path><path d="M33 43h30"></path><circle cx="67" cy="46" r="2"></circle>' },
-    { code: "monitor", label: "Ecran", svg: '<rect x="18" y="18" width="60" height="42" rx="6"></rect><path d="M38 78h20"></path><path d="M48 60v18"></path>' },
-    { code: "electronic-news", label: "Journal électronique", svg: '<rect x="20" y="16" width="56" height="36" rx="5"></rect><path d="M30 27h36M30 35h23M30 43h36M48 52v31M36 83h24"></path>' },
-    { code: "server", label: "Serveur", svg: '<rect x="24" y="14" width="48" height="24" rx="5"></rect><rect x="24" y="48" width="48" height="24" rx="5"></rect><path d="M34 26h14"></path><path d="M34 60h14"></path><circle cx="61" cy="26" r="2"></circle><circle cx="61" cy="60" r="2"></circle>' },
-    { code: "network", label: "Reseau", svg: '<circle cx="48" cy="22" r="10"></circle><circle cx="22" cy="70" r="10"></circle><circle cx="74" cy="70" r="10"></circle><path d="M43 31L27 61"></path><path d="M53 31l16 30"></path><path d="M32 70h32"></path>' },
-    { code: "key", label: "Cle", svg: '<circle cx="34" cy="48" r="14"></circle><path d="M48 48h30"></path><path d="M64 48v10"></path><path d="M74 48v8"></path>' },
-    { code: "phone", label: "Telephone", svg: '<path d="M34 17h28a6 6 0 016 6v50a6 6 0 01-6 6H34a6 6 0 01-6-6V23a6 6 0 016-6z"></path><path d="M42 25h12"></path><path d="M44 70h8"></path>' },
-    { code: "building", label: "Batiment", svg: '<rect x="22" y="18" width="36" height="60" rx="3"></rect><path d="M58 36h16v42"></path><path d="M32 30h4"></path><path d="M44 30h4"></path><path d="M32 44h4"></path><path d="M44 44h4"></path><path d="M32 58h4"></path><path d="M44 58h4"></path>' },
-    { code: "school-building", label: "Batiment scolaire", svg: '<path d="M16 78V48h20V34l12-16 12 16v14h20v30"></path><path d="M12 78h72"></path><circle cx="48" cy="42" r="8"></circle><path d="M48 37v5h5"></path><path d="M42 78V62h12v16"></path><rect x="24" y="57" width="7" height="8"></rect><rect x="24" y="69" width="7" height="9"></rect><rect x="65" y="57" width="7" height="8"></rect><rect x="65" y="69" width="7" height="9"></rect>' },
-    { code: "folder", label: "Dossier", svg: '<path d="M14 30h28l8 10h32v36a6 6 0 01-6 6H20a6 6 0 01-6-6z"></path><path d="M14 40h68"></path>' },
-    { code: "database", label: "Base", svg: '<ellipse cx="48" cy="24" rx="28" ry="10"></ellipse><path d="M20 24v36c0 6 13 12 28 12s28-6 28-12V24"></path><path d="M20 42c0 6 13 12 28 12s28-6 28-12"></path>' },
-    { code: "app", label: "Application", svg: '<rect x="18" y="18" width="60" height="60" rx="10"></rect><path d="M34 36h28"></path><path d="M34 50h18"></path><path d="M34 64h28"></path>' },
-    { code: "user", label: "Utilisateur", svg: '<circle cx="48" cy="33" r="15"></circle><path d="M23 75c4-16 14-25 25-25s21 9 25 25"></path>' },
-    { code: "graduate", label: "Ecole", svg: '<path d="M12 40l36-20 36 20-36 20z"></path><path d="M25 47v15c0 9 46 9 46 0V47"></path><path d="M84 40v24"></path><circle cx="84" cy="69" r="3"></circle>' },
-    { code: "stock", label: "Stock", svg: '<path d="M48 14l30 16v36L48 82 18 66V30z"></path><path d="M18 30l30 16 30-16"></path><path d="M48 46v36"></path>' },
-    { code: "cart", label: "Achats / commandes", svg: '<path d="M16 20h10l8 42h36l8-28H30"></path><circle cx="40" cy="76" r="5"></circle><circle cx="68" cy="76" r="5"></circle>' },
-    { code: "contract", label: "Marché / accord-cadre", svg: '<path d="M28 14h30l12 12v56H28z"></path><path d="M58 14v12h12"></path><path d="M38 42h20"></path><path d="M38 56h20"></path><path d="M38 70h12"></path>' },
-    { code: "supplier", label: "Fournisseur", svg: '<path d="M14 78V48l18-12v12l18-12v12l18-12v42"></path><path d="M14 78h54"></path><path d="M20 48V16h12v24"></path><path d="M54 48V10h12v26"></path><path d="M26 16h-4"></path><path d="M60 10h-4"></path><path d="M44 78V66h10v12"></path>' },
-    { code: "vehicle", label: "Vehicule", svg: '<path d="M20 58l8-22h40l8 22"></path><rect x="18" y="50" width="60" height="18" rx="6"></rect><circle cx="32" cy="70" r="6"></circle><circle cx="64" cy="70" r="6"></circle><path d="M34 36l-4 14"></path><path d="M62 36l4 14"></path>' },
-];
+
+
 const NO_CODE_FIELD_KINDS = ["text", "decimal", "ip", "url", "date", "list", "dynamic"];
 const NO_CODE_FIELD_KIND_LABELS = {
     text: "Texte",
@@ -456,107 +487,9 @@ function escapeHtml(value) {
         .replaceAll("'", "&#39;");
 }
 
-function createLocalAdminStore() {
-    const data = {
-        modules: [],
-        roles: [],
-        users: [],
-        services: [],
-        sharedLists: [],
-    };
-    const loaded = {
-        modules: false,
-        roles: false,
-        users: false,
-        services: false,
-        sharedLists: false,
-    };
-    return {
-        data,
-        loaded,
-        invalidate(parts = []) {
-            const normalized = Array.isArray(parts) && parts.length ? parts : ["modules", "roles", "users", "services", "sharedLists"];
-            normalized.forEach((part) => {
-                if (part === "modules") {
-                    data.modules = [];
-                    loaded.modules = false;
-                }
-                if (part === "roles") {
-                    data.roles = [];
-                    loaded.roles = false;
-                }
-                if (part === "users") {
-                    data.users = [];
-                    loaded.users = false;
-                }
-                if (part === "services") {
-                    data.services = [];
-                    loaded.services = false;
-                }
-                if (part === "sharedLists") {
-                    data.sharedLists = [];
-                    loaded.sharedLists = false;
-                }
-            });
-        },
-        async load(options = {}) {
-            const includeModules = options.includeModules !== false;
-            const includeRoles = options.includeRoles !== false;
-            const includeUsers = options.includeUsers !== false;
-            const includeServices = Boolean(options.includeServices);
-            const includeSharedLists = Boolean(options.includeSharedLists);
-            const forceRefresh = Boolean(options.forceRefresh);
-            const tasks = [];
-            if (includeModules && (forceRefresh || !loaded.modules)) {
-                tasks.push(
-                    requestJson("/admin/modules").then((rows) => {
-                        data.modules = Array.isArray(rows) ? rows : [];
-                        loaded.modules = true;
-                    }),
-                );
-            }
-            if (includeRoles && (forceRefresh || !loaded.roles)) {
-                tasks.push(
-                    requestJson("/admin/roles").then((rows) => {
-                        data.roles = Array.isArray(rows) ? rows : [];
-                        loaded.roles = true;
-                    }),
-                );
-            }
-            if (includeUsers && (forceRefresh || !loaded.users)) {
-                tasks.push(
-                    requestJson("/admin/users").then((rows) => {
-                        data.users = Array.isArray(rows) ? rows : [];
-                        loaded.users = true;
-                    }),
-                );
-            }
-            if (includeServices && (forceRefresh || !loaded.services)) {
-                tasks.push(
-                    requestJson("/admin/custom-services").then((rows) => {
-                        data.services = Array.isArray(rows) ? rows : [];
-                        loaded.services = true;
-                    }),
-                );
-            }
-            if (includeSharedLists && (forceRefresh || !loaded.sharedLists)) {
-                tasks.push(
-                    requestJson("/admin/shared-lists").then((rows) => {
-                        data.sharedLists = Array.isArray(rows) ? rows : [];
-                        loaded.sharedLists = true;
-                    }),
-                );
-            }
-            if (tasks.length) {
-                await Promise.all(tasks);
-            }
-        },
-    };
-}
 
 function setError(message = "") {
-    authError.hidden = !message;
-    authError.textContent = message;
+    window.NMPSharedUi.formControls.setFeedbackState(authError, {kind:"error",message});
 }
 
 function roleIcon(roleCode) {
@@ -664,50 +597,21 @@ function setGlobalOperationProgress(value, label, visible = true) {
 
 async function requestJson(path, options = {}) {
     const result = await requestJsonData(path, options);
+    if (["POST", "PUT", "PATCH", "DELETE"].includes(String(options.method || "GET").toUpperCase())
+        && /^\/(?:admin\/custom-services|devices|directory)(?:\/|$)/.test(String(path))) state.overviewNeedsRefresh = true;
     if (options.method && options.method !== "GET" && Array.isArray(result?.automation_information) && result.automation_information.length) {
         await showItopsAlert({ title: "Information", message: result.automation_information.join("\n\n") });
     }
     return result;
 }
 
-async function requestJsonData(path, options) {
+async function requestJsonData(path, options = {}) {
     const { showGlobalLoading = true, ...requestOptions } = options;
     const endLoading = showGlobalLoading ? beginGlobalDataLoading() : null;
     try {
-        const sharedRequest = window.NMPSharedApi?.requestJson;
-        if (typeof sharedRequest === "function") {
-            return await sharedRequest(path, requestOptions, {
-                token: state.token,
-                normalizeErrorMessage,
-                onAuthFailure: handleAuthFailure,
-            });
-        }
-        const response = await fetch(path, {
-            ...requestOptions,
-            headers: {
-                "Content-Type": "application/json",
-                ...headers(),
-                ...(requestOptions.headers || {}),
-            },
+        return await window.NMPSharedApi.requestJson(path, requestOptions, {
+            token: state.token, getToken:()=>state.token, normalizeErrorMessage, onAuthFailure: handleAuthFailure,
         });
-        if (!response.ok) {
-            let detail = `${response.status} ${response.statusText}`;
-            try {
-                const body = await response.json();
-                detail = body.detail || body.message || detail;
-            } catch (_error) {
-            }
-            const message = normalizeErrorMessage(detail);
-            const lowered = String(detail || "").toLowerCase();
-            if ((response.status === 401 && state.token) || lowered.includes("invalid or expired session")) {
-                await handleAuthFailure();
-            }
-            throw new Error(message);
-        }
-        if (response.status === 204) {
-            return null;
-        }
-        return response.json();
     } finally {
         endLoading?.();
     }
@@ -724,7 +628,7 @@ async function handleAuthFailure() {
     invalidateAdminData();
     renderSessionProfile();
     closeTopMenu();
-    closeModal();
+    closeModal({workspace:true,reason:"session-ended"});
     closeCardsContextMenu();
     window.location.replace("/");
 }
@@ -745,13 +649,7 @@ async function confirmAbortNoCodeServiceEditor() {
     });
 }
 
-const adminStore = (() => {
-    const createSharedStore = window.NMPSharedAdminStore?.createAdminStore;
-    if (typeof createSharedStore === "function") {
-        return createSharedStore({ requestJson });
-    }
-    return createLocalAdminStore();
-})();
+const adminStore = window.NMPSharedAdminStore.createAdminStore({requestJson});
 state.adminData = adminStore.data;
 state.adminDataLoaded = adminStore.loaded;
 
@@ -770,6 +668,14 @@ function persistToken(token) {
 }
 
 function clearSessionState() {
+    portalModuleLoadVersion++;portalModuleLoad=null;portalMonitoringSummaryVersion++;
+    portalOverviewEntityCode='';
+    portalOverviewSummaryVersion++;
+    portalOverviewSummary=null;portalOverviewSummaryStatus='loading';portalOverviewLayout={sections:[],views:[]};
+    state.navigationEntities=[];state.navigationAssignedModules=[];
+    portalDashboardEditor?.reset();
+    modalWorkspaceCaller = null;
+    state.overviewNeedsRefresh = false;
     stopPortalMonitoringSummaryRefresh();
     window.NMPSharedAuth?.clearSessionExpiryTimer?.(state);
     const sharedClear = window.NMPSharedAuth?.clearSessionContext;
@@ -800,6 +706,8 @@ function invalidateAdminData(parts = []) {
 }
 
 function showPortal() {
+    ensurePortalPageShell()?.setVisible(true);
+    updatePortalPageShell();
     authScreen.hidden = true;
     portalPanel.hidden = false;
     authScreen.style.display = "none";
@@ -810,8 +718,12 @@ function showPortal() {
 }
 
 function showAuth() {
+    state.navigationEntities = [];
+    state.navigationAssignedModules = [];
+    state.activeNavigationView = null;
+    portalPageShell?.setVisible(false);
     closeTopMenu();
-    closeModal();
+    closeModal({workspace:true,reason:"session-ended"});
     closeCardsContextMenu();
     portalPanel.hidden = true;
     authScreen.hidden = false;
@@ -924,6 +836,7 @@ async function authenticate(username, password, newPassword) {
     }
     const login = await requestJson("/auth/login", {
         method: "POST",
+        errorPresentation: "inline",
         body: JSON.stringify(payload),
         headers: {},
     });
@@ -933,6 +846,7 @@ async function authenticate(username, password, newPassword) {
 async function bootstrapAndLogin(newPassword) {
     await requestJson("/auth/bootstrap", {
         method: "POST",
+        errorPresentation: "inline",
         body: JSON.stringify({ password: String(newPassword || "") }),
         headers: {},
     });
@@ -1002,7 +916,9 @@ function initProfileMenu() {
         },
         getUiConfig: () => state.uiConfig,
         onThemeChanged: () => applyUiConfig(state.uiConfig),
-        onDashboardEdit: () => ensurePortalDashboardEditor().toggleEditing?.(),
+        onDashboardEdit: async () => {
+            await beginPortalInterfaceEditing();
+        },
         onLogout: () => logout(),
         escapeHtml,
     }) || null;
@@ -1023,31 +939,16 @@ function setPortalServiceEditorFocusMode(enabled) {
     applyPortalModuleTileVisibility();
 }
 
-function portalModuleTilesShouldCollapse() {
-    return Boolean(
-        portalPanel instanceof HTMLElement
-        && portalPanel.classList.contains("portal-module-open")
-        && !(portalPanel instanceof HTMLElement && portalPanel.classList.contains("portal-service-editor-focus"))
-        && !(portalDashboardEditor && typeof portalDashboardEditor.isEditing === "function" && portalDashboardEditor.isEditing())
-    );
-}
-
 function applyPortalModuleTileVisibility() {
-    if (!(cardsGrid instanceof HTMLElement)) {
-        return;
-    }
-    const collapse = portalModuleTilesShouldCollapse();
-    const context = activeModuleMenuContext();
-    Array.from(cardsGrid.querySelectorAll("[data-dashboard-card-id]")).forEach((card) => {
-        if (!(card instanceof HTMLElement)) {
-            return;
+    const active = Boolean(activeModuleMenuContext() || (appModal && !appModal.hidden && appModal.classList.contains("app-modal-inline")));
+    portalDashboardEditor?.setWorkspaceActive(active);
+    modalController?.setWorkspaceActions(activeModuleMenuContext() ? [{id:"data",label:"Données du module",compactLabel:"Données",items:activeModuleDataMenuEntries()}] : [], async (key, button) => {
+        closeProfileMenu();
+        if(key==='menu:active-module:refresh'){
+            topMenuController.close();
+            await refreshActiveModuleData();return;
         }
-        const id = String(card.dataset.dashboardCardId || card.dataset.moduleCode || "").trim().toLowerCase();
-        const pinned = String(card.dataset.dashboardCardPinned || "true") === "true";
-        const moduleRow = findPortalModuleByCode(String(card.dataset.moduleCode || id));
-        const isCurrentModule = Boolean(context && moduleRow && isCurrentModuleMenuEntry(moduleRow, context));
-        card.classList.toggle("dashboard-card-context-hidden", collapse && !pinned && !isCurrentModule);
-        card.classList.toggle("dashboard-card-current-module", isCurrentModule);
+        topMenuController.open(button, key, {buttons:[...portalMenuButtons, ...appModalPanel.querySelectorAll("[data-workspace-action]")]});
     });
 }
 
@@ -1129,133 +1030,56 @@ function isPortalOverlayDialogTarget(target) {
     return target instanceof Element && Boolean(target.closest(".credential-prompt-overlay, .itops-confirm-overlay, [data-shared-child-modal]"));
 }
 
-function modalFocusableElements() {
-    if (!(appModalPanel instanceof HTMLElement)) {
-        return [];
-    }
-    const selectors = [
-        "a[href]",
-        "button:not([disabled])",
-        "input:not([disabled]):not([type='hidden'])",
-        "select:not([disabled])",
-        "textarea:not([disabled])",
-        "[tabindex]:not([tabindex='-1'])",
-    ];
-    return Array.from(appModalPanel.querySelectorAll(selectors.join(",")))
-        .filter((element) => {
-            if (!(element instanceof HTMLElement)) {
-                return false;
-            }
-            if (element.hidden || element.getAttribute("aria-hidden") === "true") {
-                return false;
-            }
-            return Boolean(element.offsetWidth || element.offsetHeight || element.getClientRects().length);
-        });
-}
-
-function focusFirstModalElement() {
-    if (!isAppModalOpen() || !(appModalPanel instanceof HTMLElement)) {
-        return;
-    }
-    const candidates = modalFocusableElements();
-    const target = candidates.find((element) => !element.matches("[data-action='modal:close']"))
-        || candidates[0]
-        || appModalPanel;
-    if (!appModalPanel.hasAttribute("tabindex")) {
-        appModalPanel.setAttribute("tabindex", "-1");
-    }
-    target.focus({ preventScroll: true });
-}
-
-function rememberModalPreviousFocus() {
-    const active = document.activeElement;
-    if (active instanceof HTMLElement && !appModal?.contains(active)) {
-        state.modalPreviousFocus = active;
-    }
-}
-
-function restoreModalPreviousFocus() {
-    const previous = state.modalPreviousFocus;
-    state.modalPreviousFocus = null;
-    if (previous instanceof HTMLElement && document.contains(previous)) {
-        previous.focus({ preventScroll: true });
-    }
-}
-
-function keepModalFocusInside(event) {
-    if (!isAppModalOpen() || event.key !== "Tab" || isPortalOverlayDialogTarget(event.target)) {
-        return;
-    }
-    const candidates = modalFocusableElements();
-    if (!candidates.length) {
-        event.preventDefault();
-        if (appModalPanel instanceof HTMLElement) {
-            appModalPanel.focus({ preventScroll: true });
-        }
-        return;
-    }
-    const first = candidates[0];
-    const last = candidates[candidates.length - 1];
-    const active = document.activeElement;
-    if (event.shiftKey && active === first) {
-        event.preventDefault();
-        last.focus({ preventScroll: true });
-        return;
-    }
-    if (!event.shiftKey && active === last) {
-        event.preventDefault();
-        first.focus({ preventScroll: true });
-    }
-}
+function focusFirstModalElement() { modalController?.focusFirst(); }
 
 function openModal(title, bodyMarkup, options = {}) {
-    if (nativeMonitoringModule && !String(bodyMarkup || "").includes("portal-native-monitoring-module")) {
+    const presentation = window.NMPSharedUi.shell.resolvePresentation(bodyMarkup, options);
+    const retainWorkspace = presentation === "sheet" && appModal.classList.contains("app-modal-inline");
+    if (!retainWorkspace) releasePortalEmbeddedFrames();
+    if (!retainWorkspace && nativeMonitoringModule && !String(bodyMarkup || "").includes("portal-native-monitoring-module")) {
         nativeMonitoringModule.destroy?.();
         nativeMonitoringModule = null;
     }
-    clearPortalMonitoringStatusStrip();
-    rememberModalPreviousFocus();
+    if (!retainWorkspace) clearPortalMonitoringStatusStrip();
     const inlineHostKey = String(options.inlineHost || "").trim().toLowerCase();
-    if (inlineHostKey) {
+    if (presentation === "workspace" && inlineHostKey) {
         enterInlineModalMode(inlineHostKey);
-    } else {
+    } else if (!retainWorkspace) {
         exitInlineModalMode();
     }
     if (modalController) {
         modalController.open(title, bodyMarkup, options);
+        if (presentation === "workspace") {
+            modalWorkspaceCaller = {
+                records: appModalBody.querySelector("#service-records-body") ? state.noCodeServiceRecordContext : null,
+                directory: appModalBody.querySelector("#directory-body") ? state.directoryContext : null,
+            };
+        }
         applyPortalModuleTileVisibility();
-        window.setTimeout(() => focusFirstModalElement(), 0);
         return;
     }
-    appModalTitle.textContent = title;
-    appModalBody.innerHTML = bodyMarkup;
-    appModalPanel.style.width = options.width || "min(860px, calc(100vw - 40px))";
-    appModal.hidden = false;
-    applyPortalModuleTileVisibility();
-    window.setTimeout(() => focusFirstModalElement(), 0);
+    throw new Error("Shared modal controller unavailable.");
 }
 
-function closeModal() {
-    if (nativeMonitoringModule?.closeActiveView?.()) {
-        return;
+function closeModal(options = {}) {
+    const reason = typeof options === "string" ? options : options.reason || "manual";
+    if (!["saved", "session-ended"].includes(reason) && window.NMPSharedUi.shell.isBusy(appModalPanel)) return false;
+    const restoreWorkspace = modalController?.hasWorkspace && !options.workspace;
+    if (restoreWorkspace) {
+        if (nativeMonitoringModule) monitoringModalReturnContext = null;
+        if (modalWorkspaceCaller?.records) {
+            state.noCodeServiceRecordContext = modalWorkspaceCaller.records;
+            state.noCodeRecordEditor = null; state.noCodeRecordViewer = null;
+        }
+        if (modalWorkspaceCaller?.directory) state.directoryContext = modalWorkspaceCaller.directory;
+        return modalController.close(reason);
     }
-    nativeMonitoringModule?.destroy?.();
-    nativeMonitoringModule = null;
-    if (modalController) {
-        modalController.close("manual");
-        exitInlineModalMode();
-        applyPortalModuleTileVisibility();
-        restoreModalPreviousFocus();
-        restoreMonitoringModalReturnContext();
-        return;
-    }
-    appModal.hidden = true;
-    appModalBody.innerHTML = "";
-    exitInlineModalMode();
-    clearWatermarkEditorDraft();
-    applyPortalModuleTileVisibility();
-    restoreModalPreviousFocus();
-    restoreMonitoringModalReturnContext();
+    if (!options.workspace && nativeMonitoringModule?.closeActiveView?.()) return;
+    releasePortalEmbeddedFrames();
+    nativeMonitoringModule?.destroy?.(); nativeMonitoringModule = null;
+    if (modalController?.close(reason, { workspace: Boolean(options.workspace) }) === false) return false;
+    exitInlineModalMode(); applyPortalModuleTileVisibility(); restoreMonitoringModalReturnContext();
+    return true;
 }
 
 function cloneModalBackValue(value) {
@@ -1287,6 +1111,14 @@ function isActiveDirectoryRecordEditorState() {
 }
 
 function currentModalBackSnapshot() {
+    const form = appModalBody.querySelector("#modal-service-record-form,#modal-directory-record-form");
+    if (form && state.noCodeRecordEditor) {
+        for (const control of form.querySelectorAll('[name^="record_field_"]')) {
+            const key = String(control.name).slice("record_field_".length);
+            state.noCodeRecordEditor.values = {...(state.noCodeRecordEditor.values || {}), [key]:String(control.value || "")};
+        }
+        syncNoCodeRecordChildrenFromDom();
+    }
     if (state.noCodeRecordViewer && state.noCodeServiceRecordContext?.service) {
         return {
             type: "service-record-view",
@@ -1333,6 +1165,7 @@ function pushModalBackSnapshot(snapshot = currentModalBackSnapshot()) {
         return;
     }
     state.modalBackStack = Array.isArray(state.modalBackStack) ? state.modalBackStack : [];
+    snapshot.viewState = window.NMPSharedUi.shell.captureViewState(appModalBody, {draft:true});
     state.modalBackStack.push(snapshot);
 }
 
@@ -1393,7 +1226,9 @@ async function restoreNextModalBackSnapshot(mutator = null) {
     if (typeof mutator === "function") {
         mutator(snapshot);
     }
-    return restoreModalBackSnapshot(snapshot);
+    const restored = await restoreModalBackSnapshot(snapshot);
+    if (restored) queueMicrotask(() => window.NMPSharedUi.shell.restoreViewState(appModalBody, snapshot.viewState, {draft:typeof mutator !== "function"}));
+    return restored;
 }
 
 const FEEDBACK_NOTE_CATEGORIES = [
@@ -1709,111 +1544,22 @@ function isCredentialRevealSessionUnlocked() {
 }
 
 function showRevealedCredentialPassword(password) {
-    const sharedDialog = window.NMPSharedUi?.credentialDialogs?.showPassword;
-    if (typeof sharedDialog === "function") {
-        return sharedDialog(password);
-    }
-    return new Promise((resolve) => {
-        const overlay = document.createElement("div");
-        overlay.className = "credential-prompt-overlay";
-        overlay.innerHTML = `
-            <section class="credential-prompt-dialog" role="dialog" aria-modal="true" aria-label="Mot de passe revele">
-                <h3>Mot de passe revele</h3>
-                <label class="field">
-                    <span>Mot de passe</span>
-                    <input type="text" readonly value="${escapeHtml(String(password || ""))}" autocomplete="off">
-                </label>
-                <p class="muted credential-prompt-help">Refermez cette fenetre apres consultation.</p>
-                <div class="modal-actions">
-                    ${createIconActionButtonMarkup({
-                        icon: "list",
-                        title: "Copier le mot de passe",
-                        ariaLabel: "Copier le mot de passe",
-                        data: { credential_revealed: "copy" },
-                    })}
-                    <button type="button" class="primary-btn" data-credential-revealed="close">Fermer</button>
-                </div>
-                <p class="muted credential-prompt-help" data-credential-revealed-feedback></p>
-            </section>
-        `;
-        const close = () => {
-            overlay.remove();
-            resolve();
-        };
-        overlay.addEventListener("click", (event) => {
-            const target = event.target;
-            if (target === overlay || (target instanceof Element && target.closest('[data-credential-revealed="close"]'))) {
-                close();
-                return;
-            }
-            if (target instanceof Element && target.closest('[data-credential-revealed="copy"]')) {
-                const value = String(password || "");
-                const feedback = overlay.querySelector("[data-credential-revealed-feedback]");
-                const copied = () => {
-                    if (feedback instanceof HTMLElement) {
-                        feedback.textContent = "Mot de passe copie dans le presse-papiers.";
-                    }
-                };
-                if (navigator.clipboard?.writeText) {
-                    navigator.clipboard.writeText(value).then(copied).catch(() => {
-                        if (feedback instanceof HTMLElement) {
-                            feedback.textContent = "Copie impossible : selectionnez le mot de passe puis copiez-le manuellement.";
-                        }
-                    });
-                } else if (feedback instanceof HTMLElement) {
-                    feedback.textContent = "Copie non disponible : selectionnez le mot de passe puis copiez-le manuellement.";
-                }
-            }
-        });
-        document.body.appendChild(overlay);
-        const input = overlay.querySelector("input");
-        if (input instanceof HTMLInputElement) {
-            input.focus();
-            input.select();
-        }
-    });
+    return window.NMPSharedUi.credentialDialogs.showPassword(password);
 }
 
 function requestNotificationReminderDate(options = {}) {
-    const title = String(options.title || "Date de rappel").trim();
-    const message = String(options.message || "Selectionner la date de rappel.").trim();
-    return new Promise((resolve) => {
-        const overlay = document.createElement("div");
-        overlay.className = "notification-date-overlay";
-        overlay.innerHTML = `
-            <form class="notification-date-dialog">
-                <h3>${escapeHtml(title)}</h3>
-                <p class="muted">${escapeHtml(message)}</p>
-                <label class="field">
-                    <span>Date de rappel</span>
-                    <input name="due_date" type="date" required>
-                </label>
-                <div class="modal-actions">
-                    <button class="toolbar-btn" type="button" data-action="notification-date:cancel">Annuler</button>
-                    <button class="primary-btn" type="submit">Valider</button>
-                </div>
-            </form>
-        `;
-        const cleanup = (value) => {
-            overlay.remove();
-            resolve(value || "");
-        };
-        overlay.addEventListener("click", (event) => {
-            if (event.target === overlay || event.target.closest('[data-action="notification-date:cancel"]')) {
-                cleanup("");
-            }
+    return new Promise(resolve => {
+        const controls = window.NMPSharedUi.formControls;
+        let formController;
+        const child = window.NMPSharedUi.shell.createChildModal({
+            title: String(options.title || "Date de rappel").trim(),
+            bodyMarkup: `<form class="modal-form"><p class="muted">${escapeHtml(String(options.message || "Selectionner la date de rappel."))}</p>${controls.createFieldMarkup({key:"due_date",label:"Date de rappel",inputType:"date",required:true})}${controls.createModalActionsMarkup({buttons:[{preset:"cancel"},{preset:"save",label:"Valider"}]})}</form>`,
+            onClose: () => { formController?.destroy(); resolve(""); },
         });
-        overlay.querySelector("form")?.addEventListener("submit", (event) => {
-            event.preventDefault();
-            const input = overlay.querySelector('input[name="due_date"]');
-            cleanup(input instanceof HTMLInputElement ? String(input.value || "").trim() : "");
-        });
-        document.body.appendChild(overlay);
-        const input = overlay.querySelector('input[name="due_date"]');
-        if (input instanceof HTMLInputElement) {
-            input.focus();
-            input.showPicker?.();
-        }
+        formController = controls.createController({ form: child.body.querySelector("form"), onSubmit: form => {
+            resolve(String(new FormData(form).get("due_date") || "").trim());
+            child.close("saved");
+        } });
     });
 }
 
@@ -1825,38 +1571,23 @@ function confirmBatchAction(options = {}) {
     return showItopsConfirm(options);
 }
 
-function closeTopMenu() {
-    if (topMenuController) {
-        topMenuController.close();
-        return;
-    }
-    const sharedCloseTopMenu = window.NMPSharedUi?.closeTopMenu;
-    if (typeof sharedCloseTopMenu === "function") {
-        sharedCloseTopMenu(state, topMenuPanel, [menuSupervision, menuConfiguration, menuHelp]);
-    }
-}
+function closeTopMenu() { topMenuController.close(); }
 
-function closeProfileMenu() {
-    profileMenuController?.close?.();
-}
+function closeProfileMenu() { profileMenuController?.close(); }
 
 function closeCardsContextMenu() {
     if (!(cardsContextMenu instanceof HTMLElement)) {
         return;
     }
+    window.NMPSharedUi.shell.closeContextMenu(cardsContextMenu);
     cardsContextMenu.hidden = true;
     cardsContextMenu.innerHTML = "";
     delete cardsContextMenu.dataset.monitoringDevice;
+    delete cardsContextMenu.dataset.dashboardCardId;
     state.portalContextModuleCode = "";
     state.noCodeRelationContextNodeCode = "";
 }
 
-function announceCardsContextMenuOpen() {
-    if (!(cardsContextMenu instanceof HTMLElement)) {
-        return;
-    }
-    document.dispatchEvent(new CustomEvent("nmp:context-menu-open", { detail: { source: cardsContextMenu } }));
-}
 
 document.addEventListener("nmp:context-menu-open", (event) => {
     if (event.detail?.source !== cardsContextMenu && cardsContextMenu instanceof HTMLElement && !cardsContextMenu.hidden) {
@@ -1928,25 +1659,23 @@ function buildNoCodeRecordsImportActionMarkup(service) {
 function activeModuleDataMenuEntries(context = activeModuleMenuContext()) {
     if (context?.kind === "directory") {
         const serviceCode = directoryServiceCode(context.directoryKind);
-        const entries = [{ label: "Actualiser les donnees", action: "menu:active-module:refresh" }];
+        const entries = [{ label: "Actualiser les donnees", compactLabel:"Actualiser", action: "menu:active-module:refresh" }];
         if (hasNoCodeServicePermission(serviceCode, "export")) {
             entries.push({ label: `Exporter ${context.label || serviceCode}`, action: "menu:active-module:data:export" });
         }
         return entries;
     }
     if (!context || context.kind !== "service") {
-        return [{ label: "Actualiser les donnees", action: "menu:active-module:refresh" }];
+        return [{ label: "Actualiser les donnees", compactLabel:"Actualiser", action: "menu:active-module:refresh" }];
     }
     const service = findNoCodeService(context.serviceCode || context.code) || context;
     const labels = noCodeServiceActionLabels(service);
-    const entries = [{ label: labels.refresh, action: "menu:active-module:refresh" }];
+    const entries = [{ label: labels.refresh, compactLabel:"Actualiser", action: "menu:active-module:refresh" }];
     if (!isSystemNoCodeService(service) && canConfigureNoCodeServiceDefinition(service?.code || "")) {
         entries.push({ label: labels.edit, action: "menu:active-module:data:definition" });
     }
-    entries.push(
-        { label: labels.add, action: "menu:active-module:data:add" },
-        { label: labels.import, action: "menu:active-module:data:import" },
-    );
+    if (hasNoCodeServicePermission(service?.code || "", "create")) entries.push({ label: labels.add, action: "menu:active-module:data:add" });
+    if (hasNoCodeServicePermission(service?.code || "", "import")) entries.push({ label: labels.import, action: "menu:active-module:data:import" });
     if (hasNoCodeServicePermission(service?.code || "", "export")) {
         entries.push({ label: labels.export, action: "menu:active-module:data:export" });
     }
@@ -2117,6 +1846,9 @@ async function openNativeMonitoringDeviceCreateFromScan(row) {
         deviceTypes: types,
         requestOptions: { showGlobalLoading: false },
         formId: "shared-monitoring-device-create-form",
+        canManageCredentials: (state.portalModules || []).some((module) =>
+            ["network_equipment", "monitoring"].includes(module.code) && module.granted
+            && (module.permissions || []).includes("credentials_manage")),
         feedbackId: "shared-monitoring-device-create-feedback",
         present: ({ title, bodyMarkup, width }) => {
             editorModal?.close("type-change");
@@ -2245,43 +1977,23 @@ async function openNativeMonitoringDeviceDoubleClick(device) {
     }
 }
 
-function openNativeMonitoringDeviceContext({ event, device, configBackupsEnabled = false }) {
-    if (!(cardsContextMenu instanceof HTMLElement) || !device) return;
-    closeCardsContextMenu();
-    const current = monitoringDeviceRepository?.get(device?.device_type, device?.id) || device;
-    const notifyLabel = current.notify ? "Désactiver les alertes changement" : "Activer les alertes changement";
-    const configEnabled = Boolean(configBackupsEnabled);
-    const contextButton = (label, action, disabled = false) => `<button class="context-menu-item" type="button" data-monitoring-device-action="${action}" ${disabled ? "disabled" : ""}><span>${escapeHtml(label)}</span></button>`;
-    const toolButtons = Object.entries(MONITORING_NETWORK_TOOLS).map(([key, tool]) => contextButton(tool.label, `tool:${key}`)).join("");
+function nativeMonitoringDeviceActions(device, {schema,configBackupsEnabled=false} = {}) {
+    if (!device) return [];
+    const current = monitoringDeviceRepository?.get(device.device_type,device.id) || device;
     const remote = window.NMPRemoteActions;
-    const knownActions = remote?.actionsForDevice(monitoringDeviceRepository?.getSchema(current.device_type), current) || [];
-    const remoteButtons = knownActions.length
-        ? knownActions.map((action) => {
-            const status = remote?.webStatus(current, action) || { ok: false, hint: "Indisponible" };
-            const label = String(action?.label || remote?.actionLabel(action?.action_key) || action?.action_key || "Contrôle à distance");
-            return contextButton(status.hint ? `${label} — ${status.hint}` : label, `remote:${String(action?.action_key || "")}`, !status.ok);
-        }).join("")
-        : contextButton("Aucune méthode configurée", "remote:none", true);
-    const remoteMenu = window.NMPSharedMenu?.createSubmenu
-        ? window.NMPSharedMenu.createSubmenu("Contrôle à distance", remoteButtons, false)
-        : `<div class="context-menu-submenu"><button class="context-menu-summary" type="button"><span>Contrôle à distance</span><span class="context-menu-hint">›</span></button><div class="context-menu-submenu-panel">${remoteButtons}</div></div>`;
-    const toolMenu = window.NMPSharedMenu?.createSubmenu
-        ? window.NMPSharedMenu.createSubmenu("Outils réseau", toolButtons, false)
-        : `<div class="context-menu-submenu"><button class="context-menu-summary" type="button"><span>Outils réseau</span><span class="context-menu-hint">›</span></button><div class="context-menu-submenu-panel">${toolButtons}</div></div>`;
-    const configMenu = window.NMPSharedMenu.buildDeviceConfigSubmenu({
-        createButton: (label, action, _hint, disabled) => contextButton(label, action, disabled),
-        configEnabled,
-        hasConfigFiles: Boolean(current.has_saved_config),
-        actions: { download: "config-download", import: "config-import", manage: "config-manage" },
-    });
-    cardsContextMenu.innerHTML = `<div class="context-menu-group"><div class="context-menu-label">${escapeHtml(String(current.name || current.ip || "Équipement"))}</div>${contextButton("Modifier dans Équipements réseau", "edit")}${contextButton(notifyLabel, "notify")}${contextButton("Afficher les journaux", "logs")}${configMenu}${contextButton("Copier le nom", "copy-name")}${contextButton("Copier l’IP", "copy-ip")}</div><div class="context-menu-group">${remoteMenu}${toolMenu}</div>`;
-    cardsContextMenu.dataset.monitoringDevice = JSON.stringify(current);
-    cardsContextMenu.hidden = false;
-    announceCardsContextMenuOpen();
-    const maxX = window.innerWidth - cardsContextMenu.offsetWidth - 12;
-    const maxY = window.innerHeight - cardsContextMenu.offsetHeight - 12;
-    cardsContextMenu.style.left = `${Math.max(8, Math.min(event.clientX, maxX))}px`;
-    cardsContextMenu.style.top = `${Math.max(8, Math.min(event.clientY, maxY))}px`;
+    const remoteActions = remote?.actionsForDevice(schema || monitoringDeviceRepository?.getSchema(current.device_type),current) || [];
+    const configEnabled = Boolean(configBackupsEnabled), hasConfig=Boolean(current.has_saved_config);
+    return [
+        {id:"edit",icon:"edit",label:"Modifier dans Equipements reseau"},
+        {id:"notify",label:current.notify?"Désactiver les alertes":"Activer les alertes"},
+        {id:"logs",icon:"list",label:"Afficher les journaux"},
+        {id:"config-download",label:"Télécharger",group:'Configuration',visible:configEnabled,disabled:!hasConfig},
+        {id:"config-import",label:"Importer un fichier",group:'Configuration',visible:configEnabled},
+        {id:"config-manage",label:"Gérer les fichiers",group:'Configuration',visible:configEnabled,disabled:!hasConfig},
+        {id:"copy-name",label:"Le nom",group:'Copier'},{id:"copy-ip",label:"L’adresse IP",group:'Copier'},
+        ...remoteActions.map(action=>({id:'remote:'+action.action_key,label:action.label||remote.actionLabel(action.action_key),group:'Prise en main',disabled:!remote.webStatus(current,action).ok})),
+        ...Object.entries(MONITORING_NETWORK_TOOLS).map(([key,tool])=>({id:'tool:'+key,label:tool.label,group:'Outils réseau'})),
+    ];
 }
 
 async function openNativeMonitoringNetworkTool(toolKey, device) {
@@ -2483,9 +2195,8 @@ async function handleNativeMonitoringDeviceContextAction(action, device) {
     }
 }
 
-function topMenuDefinitions() {
+function topMenuDefinitions({moduleContext = null} = {}) {
     const sharedDefs = window.NMPSharedMenu?.commonDefinitions?.() || {};
-    const moduleContext = activeModuleMenuContext();
     if (moduleContext) {
         const availableModules = activeModuleServiceMenuEntries(moduleContext);
         return {
@@ -2541,6 +2252,7 @@ function topMenuDefinitions() {
     ];
     const configurationEntries = [
         ...serverWebEntries,
+        {label:"Entités et navigation…",action:"menu:navigation:entities",disabled:!hasGlobalAdminRole()},
         { label: "Coffre de secrets...", action: "menu:security:vault", disabled: !canManageRoles },
         {
             label: "Notifications et e-mails",
@@ -2623,7 +2335,7 @@ function topMenuDefinitions() {
 }
 
 function topMenuMarkup(menuKey) {
-    const defs = topMenuDefinitions();
+    const defs = topMenuDefinitions({moduleContext:["services","data"].includes(menuKey) ? activeModuleMenuContext() : null});
     const entries = defs[menuKey] || defs.help || [];
     const shared = window.NMPSharedMenu;
     if (shared && typeof shared.renderTopMenuGroup === "function") {
@@ -2634,263 +2346,27 @@ function topMenuMarkup(menuKey) {
 
 function openTopMenu(button, menuKey) {
     closeProfileMenu();
-    if (topMenuController) {
-        topMenuController.open(button, menuKey, {
-            buildMarkup: topMenuMarkup,
-            onBeforeOpen: () => {
-                closeProfileMenu();
-                closeCardsContextMenu();
-                if (!state.activeModuleMenuContext) {
-                    closeModal();
-                }
-            },
-        });
-        return;
-    }
-    const sharedOpenTopMenu = window.NMPSharedUi?.openTopMenu;
-    if (typeof sharedOpenTopMenu === "function") {
-        sharedOpenTopMenu({
-            state,
-            panel: topMenuPanel,
-            buttons: [menuSupervision, menuConfiguration, menuHelp],
-            button,
-            menuKey,
-            buildMarkup: topMenuMarkup,
-            onBeforeOpen: () => {
-                closeProfileMenu();
-                closeCardsContextMenu();
-                if (!state.activeModuleMenuContext) {
-                    closeModal();
-                }
-            },
-        });
-        return;
-    }
-    if (state.openTopMenu === menuKey && !topMenuPanel.hidden) {
-        closeTopMenu();
-        return;
-    }
-    closeCardsContextMenu();
-    if (!state.activeModuleMenuContext) {
-        closeModal();
-    }
-    state.openTopMenu = menuKey;
-    topMenuPanel.innerHTML = topMenuMarkup(menuKey);
-    topMenuPanel.hidden = false;
-    [menuSupervision, menuConfiguration, menuHelp].forEach((entry) => {
-        entry.classList.toggle("active", entry === button);
-    });
-    const rect = button.getBoundingClientRect();
-    topMenuPanel.style.left = `${Math.max(8, rect.left)}px`;
-    topMenuPanel.style.top = `${rect.bottom + 4}px`;
+    return topMenuController.open(button, menuKey);
 }
 
-function createFieldMarkup(key, label, value, wide = false) {
-    const sharedFieldMarkup = window.NMPSharedUi?.createFieldMarkup;
-    if (typeof sharedFieldMarkup === "function") {
-        return sharedFieldMarkup({
-            key,
-            label,
-            value,
-            wide,
-            escapeHtml,
-        });
-    }
-    return `
-    <label class="field ${wide ? "wide" : ""}">
-        <span>${escapeHtml(label)}</span>
-        <input name="${escapeHtml(key)}" value="${escapeHtml(value)}">
-    </label>
-    `;
+function createFieldMarkup(key, label, value, wide = false, options = {}) {
+    return window.NMPSharedUi.createFieldMarkup({ ...options, key, label, value, wide, escapeHtml });
 }
 
 function createActionButtonMarkup(options = {}) {
-    const sharedBuilder = window.NMPSharedUi?.formControls?.createActionButtonMarkup;
-    if (typeof sharedBuilder === "function") {
-        return sharedBuilder({
-            ...options,
-            escapeHtml,
-            escapeAttribute: escapeHtml,
-        });
-    }
-    const classes = String(options.className || "toolbar-btn").trim() || "toolbar-btn";
-    const type = String(options.type || "button").trim() || "button";
-    const action = String(options.action || "").trim();
-    const label = String(options.label || "").trim();
-    const title = String(options.title || "").trim();
-    const id = String(options.id || "").trim();
-    const name = String(options.name || "").trim();
-    const value = String(options.value || "").trim();
-    const iconHtml = String(options.iconHtml || "").trim();
-    const showIcon = options.showIcon !== false && Boolean(iconHtml);
-    const attrs = [
-        `class="${escapeHtml(classes)}"`,
-        `type="${escapeHtml(type)}"`,
-    ];
-    if (action) {
-        attrs.push(`data-action="${escapeHtml(action)}"`);
-    }
-    if (title) {
-        attrs.push(`title="${escapeHtml(title)}"`);
-    }
-    if (id) {
-        attrs.push(`id="${escapeHtml(id)}"`);
-    }
-    if (name) {
-        attrs.push(`name="${escapeHtml(name)}"`);
-    }
-    if (value) {
-        attrs.push(`value="${escapeHtml(value)}"`);
-    }
-    const dataAttrs = options.data && typeof options.data === "object" ? options.data : {};
-    Object.entries(dataAttrs).forEach(([rawName, rawValue]) => {
-        const dataName = String(rawName || "").trim();
-        if (!dataName || rawValue === undefined || rawValue === null || rawValue === false) {
-            return;
-        }
-        const normalized = dataName
-            .replaceAll("_", "-")
-            .replaceAll(" ", "-")
-            .replace(/[A-Z]/g, (match) => `-${match.toLowerCase()}`);
-        if (rawValue === true) {
-            attrs.push(`data-${normalized}`);
-            return;
-        }
-        attrs.push(`data-${normalized}="${escapeHtml(String(rawValue))}"`);
-    });
-    const extraAttrs = options.attrs && typeof options.attrs === "object" ? options.attrs : {};
-    Object.entries(extraAttrs).forEach(([rawName, rawValue]) => {
-        const nameAttr = String(rawName || "").trim();
-        if (!nameAttr || rawValue === undefined || rawValue === null || rawValue === false) {
-            return;
-        }
-        if (rawValue === true) {
-            attrs.push(nameAttr);
-            return;
-        }
-        attrs.push(`${nameAttr}="${escapeHtml(String(rawValue))}"`);
-    });
-    if (options.disabled) {
-        attrs.push("disabled");
-    }
-    const iconMarkup = showIcon ? `<span class="ui-action-btn-icon" aria-hidden="true">${iconHtml}</span>` : "";
-    const labelMarkup = label ? `<span class="ui-action-btn-label">${escapeHtml(label)}</span>` : "";
-    return `<button ${attrs.join(" ")}>${iconMarkup}${labelMarkup}</button>`;
+    return window.NMPSharedUi.formControls.createActionButtonMarkup({ ...options, escapeHtml, escapeAttribute: escapeHtml });
 }
 
 function createIconActionButtonMarkup(options = {}) {
-    const sharedBuilder = window.NMPSharedUi?.formControls?.createIconActionButtonMarkup;
-    if (typeof sharedBuilder === "function") {
-        return sharedBuilder({
-            ...options,
-            escapeHtml,
-            escapeAttribute: escapeHtml,
-        });
-    }
-    const className = String(options.className || "inventory-action-btn").trim() || "inventory-action-btn";
-    return createActionButtonMarkup({
-        ...options,
-        className: options.danger ? `${className} danger` : className,
-        type: String(options.type || "button").trim() || "button",
-        showIcon: options.showIcon !== false,
-    });
+    return window.NMPSharedUi.formControls.createIconActionButtonMarkup({ ...options, escapeHtml, escapeAttribute: escapeHtml });
 }
 
 function createModalActionsMarkup(options = {}) {
-    const sharedBuilder = window.NMPSharedUi?.formControls?.createModalActionsMarkup;
-    if (typeof sharedBuilder === "function") {
-        return sharedBuilder({
-            ...options,
-            escapeHtml,
-            escapeAttribute: escapeHtml,
-        });
-    }
-    const buttons = Array.isArray(options.buttons) && options.buttons.length
-        ? options.buttons
-        : [{ className: "toolbar-btn", type: "button", action: "modal:close", label: "Annuler" }, { className: "primary-btn", type: "submit", label: "Enregistrer" }];
-    const className = ["modal-actions", String(options.className || "").trim()].filter(Boolean).join(" ");
-    return `<div class="${escapeHtml(className)}">${buttons.map((button) => createActionButtonMarkup(button)).join("")}</div>`;
+    return window.NMPSharedUi.formControls.createModalActionsMarkup({ ...options, escapeHtml, escapeAttribute: escapeHtml });
 }
 
 function buildTreeSectionMarkup(options = {}) {
-    const sharedBuilder = window.NMPSharedUi?.treeView?.buildSectionMarkup;
-    if (typeof sharedBuilder === "function") {
-        return sharedBuilder({
-            ...options,
-            escapeHtml,
-            escapeAttribute: escapeHtml,
-        });
-    }
-    const sectionTitle = String(options.title || "").trim();
-    const titleActionsMarkup = String(options.titleActionsMarkup || "");
-    const searchId = String(options.searchId || "").trim();
-    const searchLabel = String(options.searchLabel || "Recherche").trim() || "Recherche";
-    const searchPlaceholder = String(options.searchPlaceholder || "").trim();
-    const searchValue = String(options.searchValue || "");
-    const searchInTitleRow = Boolean(options.searchInTitleRow);
-    const extraToolsIsFunction = typeof options.extraToolsMarkup === "function";
-    const filtersMarkup = String(options.filtersMarkup || options.filterMarkup || "");
-    const beforeTableMarkup = String(options.beforeTableMarkup || "");
-    const afterTableMarkup = String(options.afterTableMarkup || "");
-    const footerActionsMarkup = String(options.footerActionsMarkup || "");
-    const feedbackId = String(options.feedbackId || "").trim();
-    const description = String(options.description || "").trim();
-    const headId = String(options.headId || "").trim();
-    const bodyId = String(options.bodyId || "").trim();
-    const headMarkup = String(options.headMarkup || "");
-    const bodyMarkup = String(options.bodyMarkup || "");
-    const tableClassName = String(options.tableClassName || "device-table inventory-table").trim() || "device-table inventory-table";
-    const searchMarkup = searchId
-        ? `
-            <label class="field inline-field shared-treeview-search">
-                <span>${escapeHtml(searchLabel)}</span>
-                <input id="${escapeHtml(searchId)}" type="search" placeholder="${escapeHtml(searchPlaceholder)}" value="${escapeHtml(searchValue)}">
-            </label>
-        `
-        : "";
-    const extraToolsMarkup = extraToolsIsFunction
-        ? String(options.extraToolsMarkup(searchMarkup, { escapeHtml, escapeAttribute: escapeHtml }) || "")
-        : String(options.extraToolsMarkup || "");
-    const defaultToolsSearchMarkup = !extraToolsIsFunction && !searchInTitleRow ? searchMarkup : "";
-    const toolsMarkup = ((!searchInTitleRow && searchMarkup) || extraToolsMarkup)
-        ? `
-            <div class="inventory-controls shared-treeview-tools">
-                ${defaultToolsSearchMarkup}
-                ${extraToolsMarkup}
-            </div>
-        `
-        : "";
-    return `
-        <section class="modal-section shared-treeview-section">
-            <div class="section-head shared-treeview-title-row">
-                <h3>${escapeHtml(sectionTitle)}</h3>
-                ${(titleActionsMarkup || (searchInTitleRow && searchMarkup))
-        ? `<div class="inventory-row-actions shared-treeview-title-actions">${titleActionsMarkup}${searchInTitleRow ? searchMarkup : ""}</div>`
-        : ""}
-            </div>
-            ${description ? `<p class="muted shared-treeview-description">${escapeHtml(description)}</p>` : ""}
-            ${toolsMarkup}
-            ${filtersMarkup}
-            ${beforeTableMarkup}
-            <div class="table-wrap shared-treeview-table-wrap">
-                <table class="${escapeHtml(tableClassName)} shared-treeview-table">
-                    <thead ${headId ? `id="${escapeHtml(headId)}"` : ""}>${headMarkup}</thead>
-                    <tbody ${bodyId ? `id="${escapeHtml(bodyId)}"` : ""}>${bodyMarkup}</tbody>
-                </table>
-            </div>
-            ${afterTableMarkup}
-            ${feedbackId ? `<p id="${escapeHtml(feedbackId)}" class="muted inventory-feedback shared-treeview-feedback"></p>` : ""}
-            ${footerActionsMarkup}
-        </section>
-    `;
-}
-
-function tableUpdateSearchVisibility(input, rowCount, threshold = 5) {
-    const shared = window.NMPSharedUi?.tableTools?.updateSearchVisibility;
-    if (typeof shared !== "function") {
-        return;
-    }
-    shared(input, rowCount, threshold);
+    return window.NMPSharedUi.treeView.buildSectionMarkup({...options,escapeHtml,escapeAttribute:escapeHtml});
 }
 
 function tableFilterAndSortRows(rows, options = {}) {
@@ -2903,14 +2379,6 @@ function tableFilterAndSortRows(rows, options = {}) {
 
 function listFromMaybeArray(value) {
     return Array.isArray(value) ? value : [];
-}
-
-function tableBindHeaderSort(headElement, options = {}) {
-    const shared = window.NMPSharedUi?.tableTools?.bindHeaderSort;
-    if (typeof shared !== "function") {
-        return;
-    }
-    shared(headElement, options);
 }
 
 function formatNoCodeHistoryDate(value) {
@@ -3075,16 +2543,10 @@ class ServiceRecordsTreeView extends (window.NMPSharedUi?.treeView?.SharedTreeVi
             searchThreshold: 0,
             emptyMessage: "Aucune fiche",
             selectable: true,
+            responsive: true,
             selectedRowKeys: Array.isArray(context?.selectedRecordKeys) ? context.selectedRecordKeys : [],
             batchActionsElement: document.getElementById("service-records-batch-actions"),
-            rowActions: ([row]) => {
-                const code = context?.service?.code;
-                if (code === "demandes_de_devis" && (row?.values?.date_envoi || !["Brouillon", "À valider"].includes(row?.values?.statut))) {
-                    return row?.values?.statut !== "Annulée" && hasNoCodeServicePermission(code, "update")
-                        ? [{ id: "cancel-quote", icon: "close", title: "Annuler la demande" }] : [];
-                }
-                return [{ id: "delete", icon: "delete", title: "Supprimer", danger: true }];
-            },
+            rowActions: ([row]) => noCodeRecordRowActions(context, row),
             batchActions: (rows) => noCodeRecordBatchActions(context, rows),
             contextActions: (rows) => [
                 ...noCodeRecordBatchActions(context, rows),
@@ -3100,6 +2562,7 @@ class ServiceRecordsTreeView extends (window.NMPSharedUi?.treeView?.SharedTreeVi
                 })) : []),
             ],
             onTreeAction: ({ actionId, rows }) => handleNoCodeRecordTreeAction(context, actionId, rows),
+            onRowDoubleClick: row => openNoCodeRecordEditor(row),
             pageSizeControl: true,
             pageSizeOptions: [10, 25, 50, 100, 200, 500, 0],
             pageSizeControlElements: [
@@ -3136,13 +2599,14 @@ class ServiceRecordsTreeView extends (window.NMPSharedUi?.treeView?.SharedTreeVi
             getSearchQuery: () => context?.recordsPage?.source === "query" ? "" : context.searchQuery,
             getColumns: () => {
                 const dynamicCols = recordColumnsForContext(context)
-                    .map((column) => ({
+                    .map((column, index) => ({
                         ...column,
+                        priority: index === 0 ? "primary" : "secondary",
                         key: String(column?.key || ""),
                         label: String(column?.label || ""),
                         sortable: true,
                     }));
-                return [...dynamicCols, { key: "", label: "Actions", sortable: false }];
+                return [...dynamicCols, { key: "actions", label: "Actions", actions: true, sortable: false, hideable: false }];
             },
             searchText: (row) => {
                 const columns = recordColumnsForContext(context);
@@ -3200,32 +2664,7 @@ class ServiceRecordsTreeView extends (window.NMPSharedUi?.treeView?.SharedTreeVi
                         return `<td ${cellAttrs}>${cellValue}</td>`;
                     })
                     .join("");
-                return `
-                    ${valueCells}
-                    <td class="inventory-row-actions">
-                        ${Boolean(context?.service?.credentials_enabled) && hasNoCodeServicePermission(context?.service?.code || "", "credentials_view") && noCodeRecordHasStoredCredentialPassword(row) ? createIconActionButtonMarkup({
-                            iconHtml: "&#128065;",
-                            iconClass: "reveal-password",
-                            action: "service:record:credential-reveal",
-                            title: noCodeRecordHasStoredCredentialPassword(row) ? "Afficher le mot de passe stocke" : "Aucun mot de passe stocke",
-                            ariaLabel: noCodeRecordHasStoredCredentialPassword(row) ? "Afficher le mot de passe stocke" : "Aucun mot de passe stocke",
-                            data: {
-                                service_code: String(context?.service?.code || ""),
-                                record_id: String(row?.id || ""),
-                            },
-                        }) : ""}
-                        ${createIconActionButtonMarkup({
-                            icon: "settings",
-                            action: "service:record:edit",
-                            title: "Modifier",
-                            data: {
-                                record_id: String(row?.id || ""),
-                                record_version_token: String(row?.version_token || ""),
-                            },
-                        })}
-                        ${this.renderRowActions(row, index)}
-                    </td>
-                `;
+                return `${valueCells}<td class="shared-treeview-actions-cell">${this.renderRowActions(row, index)}</td>`;
             },
             onSearchChanged: (query) => {
                 if (!context) {
@@ -3308,6 +2747,16 @@ class NoCodeRelationLinksTreeView extends (window.NMPSharedUi?.treeView?.SharedT
                     ? "is-inactive-history"
                     : ""
             ),
+            rowActions: ([link]) => {
+                const record = link?.linked_record || {}, code = context?.linkedService?.code || "";
+                const id = String(record.id || "");
+                return [
+                    ...(context?.linkedService?.credentials_enabled && hasNoCodeServicePermission(code,"credentials_view") && noCodeRecordHasStoredCredentialPassword(record) ? [{action:"service:record:credential-reveal",iconHtml:"&#128065;",title:"Afficher le mot de passe stocke",data:{service_code:code,record_id:id}}] : []),
+                    {action:"service:relation-link:open",icon:"list",title:"Ouvrir la fiche",data:{linked_record_id:id}},
+                    {action:"service:relation-link:delete",icon:"delete",title:"Delier",danger:true,data:{linked_record_id:id}},
+                ];
+            },
+            onTreeAction: invokePortalTreeAction,
             renderRowCells: (link) => {
                 const row = link?.linked_record || {};
                 const columns = noCodeRecordColumns(service).slice(0, 8);
@@ -3332,38 +2781,7 @@ class NoCodeRelationLinksTreeView extends (window.NMPSharedUi?.treeView?.SharedT
     }
 
     renderActionCell(link) {
-        const service = this._context?.linkedService || null;
-        const record = link?.linked_record || {};
-        const serviceCode = String(service?.code || "").trim().toLowerCase();
-        const recordId = String(record?.id || "").trim();
-        const hasPassword = noCodeRecordHasStoredCredentialPassword(record);
-        const linkedRecordId = String(record.id || "");
-        return `
-            <td class="inventory-row-actions">
-                ${Boolean(service?.credentials_enabled) && hasNoCodeServicePermission(service?.code || "", "credentials_view") && hasPassword ? createIconActionButtonMarkup({
-                    iconHtml: "&#128065;",
-                    iconClass: "reveal-password",
-                    action: "service:record:credential-reveal",
-                    title: hasPassword ? "Afficher le mot de passe stocke" : "Aucun mot de passe stocke",
-                    ariaLabel: hasPassword ? "Afficher le mot de passe stocke" : "Aucun mot de passe stocke",
-                    data: { service_code: serviceCode, record_id: recordId },
-                    disabled: !serviceCode || !recordId,
-                }) : ""}
-                ${createIconActionButtonMarkup({
-                    icon: "list",
-                    action: "service:relation-link:open",
-                    title: "Ouvrir la fiche",
-                    data: { linked_record_id: linkedRecordId },
-                })}
-                ${createIconActionButtonMarkup({
-                    icon: "delete",
-                    danger: true,
-                    action: "service:relation-link:delete",
-                    title: "Delier",
-                    data: { linked_record_id: linkedRecordId },
-                })}
-            </td>
-        `;
+        return `<td class="shared-treeview-actions-cell">${this.renderRowActions(link, 0)}</td>`;
     }
 }
 
@@ -3380,6 +2798,7 @@ function ensureServiceRecordsTreeView(context) {
         && activeTree.bodyElement === currentBody) {
         return activeTree;
     }
+    activeTree?.destroy();
     context._recordsTreeView = new ServiceRecordsTreeView(context);
     return context._recordsTreeView;
 }
@@ -3440,6 +2859,11 @@ function compareAdminUserRows(column, direction, left, right) {
     return byText(left?.subject, right?.subject);
 }
 
+function invokePortalTreeAction({ trigger }) {
+    if (!trigger) throw new Error("Action d'inventaire sans controle appelant.");
+    return handlePortalModalClick({ target: trigger, preventDefault() {}, stopPropagation() {} });
+}
+
 class AdminRolesTreeView extends (window.NMPSharedUi?.treeView?.SharedTreeView || class {}) {
     constructor() {
         super({
@@ -3449,20 +2873,16 @@ class AdminRolesTreeView extends (window.NMPSharedUi?.treeView?.SharedTreeView |
             sortState: state.adminRolesSort,
             columnAttr: "admin-roles-col",
             renderHead: false,
-            manageSortBinding: false,
-            manageSearchBinding: false,
-            searchThreshold: 5,
+            manageSortBinding: true,
+            manageSearchBinding: true,
+            searchThreshold: 0,
             emptyMessage: "Aucun role",
             getRows: () => adminRoleRows(),
             searchText: (row) => `${String(row?.code || "")} ${String(row?.label || "")} ${adminRoleModulesText(row)}`,
             compareRows: (column, direction, left, right) => compareAdminRoleRows(column, direction, left, right),
             getRowKey: (row) => String(row?.code || ""),
-            renderRowCells: (row) => `
-                <td>${escapeHtml(String(row?.code || ""))}</td>
-                <td>${escapeHtml(String(row?.label || ""))}</td>
-                <td>${escapeHtml(adminRoleModulesText(row))}</td>
-                <td class="inventory-row-actions">
-                    ${createIconActionButtonMarkup({
+            rowActions: ([row]) => {
+                return [{
                         icon: "settings",
                         action: "admin-role-edit",
                         title: "Modifier",
@@ -3470,8 +2890,8 @@ class AdminRolesTreeView extends (window.NMPSharedUi?.treeView?.SharedTreeView |
                             role_code: String(row?.code || ""),
                             role_version_token: String(row?.version_token || ""),
                         },
-                    })}
-                    ${createIconActionButtonMarkup({
+                    },
+                    {
                         icon: "delete",
                         danger: true,
                         action: "admin-role-delete",
@@ -3480,8 +2900,14 @@ class AdminRolesTreeView extends (window.NMPSharedUi?.treeView?.SharedTreeView |
                             role_code: String(row?.code || ""),
                             role_version_token: String(row?.version_token || ""),
                         },
-                    })}
-                </td>
+                }].filter(Boolean);
+            },
+            onTreeAction: invokePortalTreeAction,
+            renderRowCells: (row, index) => `
+                <td>${escapeHtml(String(row?.code || ""))}</td>
+                <td>${escapeHtml(String(row?.label || ""))}</td>
+                <td>${escapeHtml(adminRoleModulesText(row))}</td>
+                <td class="shared-treeview-actions-cell">${this.renderRowActions(row, index)}</td>
             `,
         });
     }
@@ -3496,20 +2922,16 @@ class AdminUsersTreeView extends (window.NMPSharedUi?.treeView?.SharedTreeView |
             sortState: state.adminUsersSort,
             columnAttr: "admin-users-col",
             renderHead: false,
-            manageSortBinding: false,
-            manageSearchBinding: false,
-            searchThreshold: 5,
+            manageSortBinding: true,
+            manageSearchBinding: true,
+            searchThreshold: 0,
             emptyMessage: "Aucun compte applicatif",
             getRows: () => adminUserRows(),
             searchText: (row) => `${String(row?.subject || "")} ${String(row?.label || "")} ${String((row?.role_codes || [])[0] || "-")}`,
             compareRows: (column, direction, left, right) => compareAdminUserRows(column, direction, left, right),
             getRowKey: (row) => String(row?.subject || ""),
-            renderRowCells: (row) => `
-                <td>${escapeHtml(String(row?.subject || ""))}</td>
-                <td>${escapeHtml(String(row?.label || ""))}</td>
-                <td>${escapeHtml(String((row?.role_codes || [])[0] || "-"))}</td>
-                <td class="inventory-row-actions">
-                    ${createIconActionButtonMarkup({
+            rowActions: ([row]) => {
+                return [{
                         icon: "settings",
                         action: "admin-user-edit",
                         title: "Modifier",
@@ -3517,8 +2939,8 @@ class AdminUsersTreeView extends (window.NMPSharedUi?.treeView?.SharedTreeView |
                             user_subject: String(row?.subject || ""),
                             user_version_token: String(row?.version_token || ""),
                         },
-                    })}
-                    ${createIconActionButtonMarkup({
+                    },
+                    {
                         icon: "delete",
                         danger: true,
                         action: "admin-user-delete",
@@ -3527,8 +2949,14 @@ class AdminUsersTreeView extends (window.NMPSharedUi?.treeView?.SharedTreeView |
                             user_subject: String(row?.subject || ""),
                             user_version_token: String(row?.version_token || ""),
                         },
-                    })}
-                </td>
+                }].filter(Boolean);
+            },
+            onTreeAction: invokePortalTreeAction,
+            renderRowCells: (row, index) => `
+                <td>${escapeHtml(String(row?.subject || ""))}</td>
+                <td>${escapeHtml(String(row?.label || ""))}</td>
+                <td>${escapeHtml(String((row?.role_codes || [])[0] || "-"))}</td>
+                <td class="shared-treeview-actions-cell">${this.renderRowActions(row, index)}</td>
             `,
         });
     }
@@ -3577,105 +3005,11 @@ function ensureAdminUsersTreeView() {
 }
 
 function renderRolesTreeView() {
-    const tree = ensureAdminRolesTreeView();
-    if (tree) {
-        tree.render();
-        return;
-    }
-    const searchInput = document.getElementById("modal-admin-roles-search");
-    const query = String(searchInput instanceof HTMLInputElement ? searchInput.value : "").trim().toLowerCase();
-    const sourceRows = adminRoleRows();
-    tableUpdateSearchVisibility(searchInput instanceof HTMLInputElement ? searchInput : null, sourceRows.length, 5);
-    const rows = sourceRows
-        .filter((row) => !query || `${String(row?.code || "")} ${String(row?.label || "")} ${adminRoleModulesText(row)}`.toLowerCase().includes(query))
-        .sort((left, right) => compareAdminRoleRows(state.adminRolesSort.column, state.adminRolesSort.direction, left, right));
-    const tbody = document.getElementById("admin-roles-body");
-    if (!(tbody instanceof HTMLElement)) {
-        return;
-    }
-    if (!rows.length) {
-        tbody.innerHTML = "<tr><td colspan='4'>Aucun role</td></tr>";
-        return;
-    }
-    tbody.innerHTML = rows.map((row) => `
-        <tr>
-            <td>${escapeHtml(String(row?.code || ""))}</td>
-            <td>${escapeHtml(String(row?.label || ""))}</td>
-            <td>${escapeHtml(adminRoleModulesText(row))}</td>
-            <td class="inventory-row-actions">
-                ${createIconActionButtonMarkup({
-                    icon: "settings",
-                    action: "admin-role-edit",
-                    title: "Modifier",
-                    data: {
-                        role_code: String(row?.code || ""),
-                        role_version_token: String(row?.version_token || ""),
-                    },
-                })}
-                ${createIconActionButtonMarkup({
-                    icon: "delete",
-                    danger: true,
-                    action: "admin-role-delete",
-                    title: "Supprimer",
-                    data: {
-                        role_code: String(row?.code || ""),
-                        role_version_token: String(row?.version_token || ""),
-                    },
-                })}
-            </td>
-        </tr>
-    `).join("");
+    ensureAdminRolesTreeView()?.render();
 }
 
 function renderUsersTreeView() {
-    const tree = ensureAdminUsersTreeView();
-    if (tree) {
-        tree.render();
-        return;
-    }
-    const searchInput = document.getElementById("modal-admin-users-search");
-    const query = String(searchInput instanceof HTMLInputElement ? searchInput.value : "").trim().toLowerCase();
-    const sourceRows = adminUserRows();
-    tableUpdateSearchVisibility(searchInput instanceof HTMLInputElement ? searchInput : null, sourceRows.length, 5);
-    const rows = sourceRows
-        .filter((row) => !query || `${String(row?.subject || "")} ${String(row?.label || "")} ${String((row?.role_codes || [])[0] || "-")}`.toLowerCase().includes(query))
-        .sort((left, right) => compareAdminUserRows(state.adminUsersSort.column, state.adminUsersSort.direction, left, right));
-    const tbody = document.getElementById("admin-users-body");
-    if (!(tbody instanceof HTMLElement)) {
-        return;
-    }
-    if (!rows.length) {
-        tbody.innerHTML = "<tr><td colspan='4'>Aucun compte applicatif</td></tr>";
-        return;
-    }
-    tbody.innerHTML = rows.map((row) => `
-        <tr>
-            <td>${escapeHtml(String(row?.subject || ""))}</td>
-            <td>${escapeHtml(String(row?.label || ""))}</td>
-            <td>${escapeHtml(String((row?.role_codes || [])[0] || "-"))}</td>
-            <td class="inventory-row-actions">
-                ${createIconActionButtonMarkup({
-                    icon: "settings",
-                    action: "admin-user-edit",
-                    title: "Modifier",
-                    data: {
-                        user_subject: String(row?.subject || ""),
-                        user_version_token: String(row?.version_token || ""),
-                    },
-                })}
-                ${createIconActionButtonMarkup({
-                    icon: "delete",
-                    danger: true,
-                    action: "admin-user-delete",
-                    title: "Supprimer",
-                    data: {
-                        user_subject: String(row?.subject || ""),
-                        user_version_token: String(row?.version_token || ""),
-                    },
-                })}
-            </td>
-        </tr>
-    `).join("");
+    ensureAdminUsersTreeView()?.render();
 }
 
 function noCodeServiceTableRows() {
@@ -3813,13 +3147,68 @@ class NoCodeServicesTreeView extends (window.NMPSharedUi?.treeView?.SharedTreeVi
             renderHead: false,
             manageSortBinding: true,
             manageSearchBinding: true,
-            searchThreshold: 5,
+            searchThreshold: 0,
             emptyMessage: "Aucun service",
             getRows: () => noCodeServiceTableRows(),
             searchText: (row) => `${String(row?.code || "")} ${String(row?.label || "")} ${String(row?.owner_subject || "")} ${String(row?.child_label || "")}`,
             compareRows: (column, direction, left, right) => compareNoCodeServiceRows(column, direction, left, right),
             getRowKey: (row) => String(row?.code || ""),
-            renderRowCells: (row) => {
+            rowActions: ([row]) => {
+                const isSystemModule = String(row?.row_kind || "") === "system_module";
+                const isSystem = Boolean(row?.is_system);
+                const active = Boolean(row?.is_active);
+                const credentials = Boolean(row?.credentials_enabled);
+                const code = String(row?.code || "");
+                const moduleCode = String(row?.module_code || code);
+                const token = String(row?.version_token || "");
+
+                return [isSystemModule ? { presentation: "text",
+                        className: "inventory-action-btn",
+                        type: "button",
+                        action: "service:module:toggle-active",
+                        label: active ? "OFF" : "ON",
+                        title: active ? "Masquer la tuile" : "Afficher la tuile",
+                        data: { module_code: moduleCode },
+                    } : null,
+                    !isSystemModule ? { presentation: "text",
+                        className: "inventory-action-btn",
+                        type: "button",
+                        action: "service:definition:toggle-active",
+                        label: active ? "OFF" : "ON",
+                        title: active ? "Masquer la tuile" : "Afficher la tuile",
+                        data: { service_code: code, service_version_token: token },
+                    } : null,
+                    !isSystemModule ? {
+                        icon: "list",
+                        action: "service:records:open",
+                        title: "Donnees",
+                        data: { service_code: code, service_version_token: token },
+                    } : null,
+                    !isSystemModule ? {
+                        icon: "settings",
+                        action: "service:definition:edit",
+                        title: isSystem ? "Module socle protege: definition non modifiable" : "Modifier",
+                        data: { service_code: code, service_version_token: token },
+                        disabled: isSystem || !canConfigureNoCodeServiceDefinition(code),
+                    } : null,
+                    !isSystemModule ? {
+                        icon: "download",
+                        action: "service:package:export-open",
+                        title: "Exporter ce module avec ses relations",
+                        data: { service_code: code },
+                        disabled: isSystem || !hasGlobalAdminRole(),
+                    } : null,
+                    !isSystemModule ? {
+                        icon: "delete",
+                        danger: true,
+                        action: "service:definition:delete",
+                        title: isSystem ? "Module socle protege: suppression interdite" : "Supprimer",
+                        data: { service_code: code, service_version_token: token },
+                        disabled: isSystem || !canManageOwnedNoCodeService(code, "delete"),
+                    } : null].filter(Boolean);
+            },
+            onTreeAction: invokePortalTreeAction,
+            renderRowCells: (row, index) => {
                 const isSystemModule = String(row?.row_kind || "") === "system_module";
                 const isSystem = Boolean(row?.is_system);
                 const active = Boolean(row?.is_active);
@@ -3834,55 +3223,7 @@ class NoCodeServicesTreeView extends (window.NMPSharedUi?.treeView?.SharedTreeVi
                     <td>${active ? "actif" : "desactive"}</td>
                     <td>${credentials ? "actifs" : "inactifs"}</td>
                     <td>${isSystemModule ? "-" : escapeHtml(String(row?.fields_count || 0))}</td>
-                    <td class="inventory-row-actions shared-treeview-actions-cell">
-                        ${isSystemModule
-        ? createActionButtonMarkup({
-            className: "inventory-action-btn",
-            type: "button",
-            action: "service:module:toggle-active",
-            label: active ? "OFF" : "ON",
-            title: active ? "Masquer la tuile" : "Afficher la tuile",
-            data: { module_code: moduleCode },
-        })
-        : [
-            createActionButtonMarkup({
-                className: "inventory-action-btn",
-                type: "button",
-                action: "service:definition:toggle-active",
-                label: active ? "OFF" : "ON",
-                title: active ? "Masquer la tuile" : "Afficher la tuile",
-                data: { service_code: code, service_version_token: token },
-            }),
-            createIconActionButtonMarkup({
-                icon: "list",
-                action: "service:records:open",
-                title: "Donnees",
-                data: { service_code: code, service_version_token: token },
-            }),
-            createIconActionButtonMarkup({
-                icon: "settings",
-                action: "service:definition:edit",
-                title: isSystem ? "Module socle protege: definition non modifiable" : "Modifier",
-                data: { service_code: code, service_version_token: token },
-                disabled: isSystem || !canConfigureNoCodeServiceDefinition(code),
-            }),
-            createIconActionButtonMarkup({
-                icon: "download",
-                action: "service:package:export-open",
-                title: "Exporter ce module avec ses relations",
-                data: { service_code: code },
-                disabled: isSystem || !hasGlobalAdminRole(),
-            }),
-            createIconActionButtonMarkup({
-                icon: "delete",
-                danger: true,
-                action: "service:definition:delete",
-                title: isSystem ? "Module socle protege: suppression interdite" : "Supprimer",
-                data: { service_code: code, service_version_token: token },
-                disabled: isSystem || !canManageOwnedNoCodeService(code, "delete"),
-            }),
-        ].join("")}
-                    </td>
+                    <td class="shared-treeview-actions-cell">${this.renderRowActions(row, index)}</td>
                 `;
             },
         });
@@ -3925,31 +3266,26 @@ class SharedListsTreeView extends (window.NMPSharedUi?.treeView?.SharedTreeView 
             renderHead: false,
             manageSortBinding: true,
             manageSearchBinding: true,
-            searchThreshold: 5,
+            searchThreshold: 0,
             emptyMessage: "Aucune liste partagee definie.",
             getRows: () => sharedListTableRows(),
             searchText: (row) => `${String(row?.code || "")} ${String(row?.label || "")}`,
             compareRows: (column, direction, left, right) => compareSharedListRows(column, direction, left, right),
             getRowKey: (row) => String(row?.code || ""),
-            renderRowCells: (row) => `
-                <td>${escapeHtml(String(row?.code || ""))}</td>
-                <td>${escapeHtml(String(row?.label || row?.code || ""))}</td>
-                <td class="cell-center">${escapeHtml(String(row?.item_count || 0))}</td>
-                <td class="cell-center">${row?.is_system ? "Oui" : "Non"}</td>
-                <td class="inventory-row-actions">
-                    ${createIconActionButtonMarkup({
+            rowActions: ([row]) => {
+                return [{
                         icon: "list",
                         action: "shared-list:items",
                         title: "Valeurs",
                         data: { list_code: String(row?.code || "") },
-                    })}
-                    ${createIconActionButtonMarkup({
+                    },
+                    {
                         icon: "settings",
                         action: "shared-list:edit",
                         title: "Modifier",
                         data: { list_code: String(row?.code || "") },
-                    })}
-                    ${createIconActionButtonMarkup({
+                    },
+                    {
                         icon: "delete",
                         danger: true,
                         action: "shared-list:delete",
@@ -3959,8 +3295,15 @@ class SharedListsTreeView extends (window.NMPSharedUi?.treeView?.SharedTreeView 
                             list_version_token: String(row?.version_token || ""),
                         },
                         disabled: Boolean(row?.is_system),
-                    })}
-                </td>
+                }].filter(Boolean);
+            },
+            onTreeAction: invokePortalTreeAction,
+            renderRowCells: (row, index) => `
+                <td>${escapeHtml(String(row?.code || ""))}</td>
+                <td>${escapeHtml(String(row?.label || row?.code || ""))}</td>
+                <td class="cell-center">${escapeHtml(String(row?.item_count || 0))}</td>
+                <td class="cell-center">${row?.is_system ? "Oui" : "Non"}</td>
+                <td class="shared-treeview-actions-cell">${this.renderRowActions(row, index)}</td>
             `,
         });
     }
@@ -4003,25 +3346,20 @@ class SharedListItemsTreeView extends (window.NMPSharedUi?.treeView?.SharedTreeV
             renderHead: false,
             manageSortBinding: true,
             manageSearchBinding: true,
-            searchThreshold: 5,
+            searchThreshold: 0,
             emptyMessage: "Aucune valeur definie.",
             getRows: () => sharedListItemRows(),
             searchText: (row) => `${String(row?.code || "")} ${String(row?.label || "")}`,
             compareRows: (column, direction, left, right) => compareSharedListItemRows(column, direction, left, right),
             getRowKey: (row) => String(row?.code || ""),
-            renderRowCells: (row) => `
-                <td>${escapeHtml(String(row?.code || ""))}</td>
-                <td>${escapeHtml(String(row?.label || row?.code || ""))}</td>
-                <td class="cell-center">${row?.is_active ? "Oui" : "Non"}</td>
-                <td class="cell-center">${escapeHtml(String(row?.sort_order || 100))}</td>
-                <td class="inventory-row-actions">
-                    ${createIconActionButtonMarkup({
+            rowActions: ([row]) => {
+                return [{
                         icon: "settings",
                         action: "shared-list-item:edit",
                         title: "Modifier",
                         data: { item_code: String(row?.code || "") },
-                    })}
-                    ${createIconActionButtonMarkup({
+                    },
+                    {
                         icon: "delete",
                         danger: true,
                         action: "shared-list-item:delete",
@@ -4030,8 +3368,15 @@ class SharedListItemsTreeView extends (window.NMPSharedUi?.treeView?.SharedTreeV
                             item_code: String(row?.code || ""),
                             item_version_token: String(row?.version_token || ""),
                         },
-                    })}
-                </td>
+                }].filter(Boolean);
+            },
+            onTreeAction: invokePortalTreeAction,
+            renderRowCells: (row, index) => `
+                <td>${escapeHtml(String(row?.code || ""))}</td>
+                <td>${escapeHtml(String(row?.label || row?.code || ""))}</td>
+                <td class="cell-center">${row?.is_active ? "Oui" : "Non"}</td>
+                <td class="cell-center">${escapeHtml(String(row?.sort_order || 100))}</td>
+                <td class="shared-treeview-actions-cell">${this.renderRowActions(row, index)}</td>
             `,
         });
     }
@@ -4123,44 +3468,11 @@ function renderSharedListItemsTreeView() {
 
 function buildWebServerSettingsMarkup(settings) {
     const sharedBuilder = window.NMPSharedUi?.webServer?.buildSettingsMarkup;
-    if (typeof sharedBuilder === "function") {
-        return sharedBuilder({
-            settings,
-            field: (key, label, value, wide = false) => createFieldMarkup(key, label, value, wide),
-        });
-    }
-    const rawProxy = String(settings.web_server_reverse_proxy_type || "aucun").trim().toLowerCase();
-    const reverseProxyType = ["aucun", "nginx", "caddy"].includes(rawProxy) ? rawProxy : "aucun";
-    return `
-    <form id="modal-webserver-form" class="modal-form">
-        <div class="modal-settings-grid">
-            ${createFieldMarkup("web_server_host", "Host", settings.web_server_host || "127.0.0.1")}
-            ${createFieldMarkup("web_server_port", "Port", settings.web_server_port || 8000)}
-            ${createFieldMarkup("web_session_ttl_minutes", "Deconnexion apres inactivite (minutes)", Math.max(5, Math.round(Number(settings.web_session_ttl_seconds || 900) / 60)))}
-            ${createFieldMarkup("web_server_public_url", "URL publique", settings.web_server_public_url || "", true)}
-            <label class="field">
-                <span>Reverse proxy</span>
-                <select name="web_server_reverse_proxy_type">
-                    <option value="aucun" ${reverseProxyType === "aucun" ? "selected" : ""}>Aucun</option>
-                    <option value="nginx" ${reverseProxyType === "nginx" ? "selected" : ""}>Nginx</option>
-                    <option value="caddy" ${reverseProxyType === "caddy" ? "selected" : ""}>Caddy</option>
-                </select>
-            </label>
-        </div>
-        <label class="check-field">
-            <input name="web_server_autostart" type="checkbox" ${settings.web_server_autostart ? "checked" : ""}>
-            <span>Demarrage automatique</span>
-        </label>
-        <label class="check-field">
-            <input name="web_server_use_public_url" type="checkbox" ${settings.web_server_use_public_url ? "checked" : ""}>
-            <span>Utiliser l'URL publique</span>
-        </label>
-        <p id="modal-webserver-feedback" class="muted inventory-feedback"></p>
-        ${createModalActionsMarkup({
-            buttons: [{ preset: "cancel" }, { preset: "save" }],
-        })}
-    </form>
-    `;
+
+    return sharedBuilder({
+        settings,
+        field: (key, label, value, wide = false) => createFieldMarkup(key, label, value, wide),
+    });
 }
 
 function notificationTaskStatusLabel(status) {
@@ -4170,6 +3482,8 @@ function notificationTaskStatusLabel(status) {
     if (value === "done") return "Traitee manuellement";
     if (value === "cancelled") return "Annulee sans traitement";
     if (value === "blocked") return "Bloquée : suivi à vérifier";
+    if (value === "sending") return "Notification en cours d’envoi";
+    if (value === "delivery_unknown") return "Remise de la notification à vérifier";
     return value || "-";
 }
 
@@ -4308,8 +3622,10 @@ class NotificationTasksTreeView extends (window.NMPSharedUi?.treeView?.SharedTre
             },
             batchActionsElement: document.getElementById("notification-tasks-batch-actions"),
             rowActions: [
-                { id: "followup", icon: "list", title: "Voir la demande de suivi", visible: (rows) => String(rows[0]?.trigger_field_key || "") === "followup_request" },
+                { id: "followup", icon: "list", title: "Voir la demande de suivi", visible: (rows) => ["followup_request", "mail_reminder"].includes(String(rows[0]?.trigger_field_key || "")) },
                 { id: "resume", icon: "run", title: "Reprendre après correction du suivi", visible: (rows) => rows[0]?.status === "blocked" },
+                { id: "confirm-delivery", icon: "check", title: "Remise vérifiée : notification envoyée", visible: (rows) => rows[0]?.status === "delivery_unknown" || rows[0]?.status === "sending" },
+                { id: "retry-delivery", icon: "run", title: "Remise vérifiée : notification non envoyée", visible: (rows) => rows[0]?.status === "delivery_unknown" },
                 { id: "execute", icon: "run", title: "Executer maintenant", visible: (rows) => isPendingNotificationTask(rows[0]) },
                 { id: "edit", icon: "edit", title: "Modifier la tache", visible: (rows) => isPendingNotificationTask(rows[0]) },
                 { id: "done", icon: "check", title: "Marquer comme traitee", visible: (rows) => isPendingNotificationTask(rows[0]) },
@@ -4320,10 +3636,16 @@ class NotificationTasksTreeView extends (window.NMPSharedUi?.treeView?.SharedTre
                 { id: "cancel", label: "Annuler sans traitement", danger: true, visible: (rows) => rows.some(row => isPendingNotificationTask(row) || row?.status === "blocked") },
             ],
             onTreeAction: async ({ actionId, rows }) => {
+                if (["confirm-delivery", "retry-delivery"].includes(actionId)) {
+                    if (await showItopsConfirm({ title: "Vérifier la remise de la notification", message: actionId === "confirm-delivery" ? "Avez-vous vérifié que cette notification a été remise à la messagerie ?" : "Avez-vous vérifié que cette notification n’a pas été envoyée ? La confirmer remettra son envoi en attente.", confirmLabel: "Confirmer après vérification" })) {
+                        await updateNotificationTaskStatus(rows[0].id, actionId === "confirm-delivery" ? "sent" : "pending");
+                    }
+                    return;
+                }
                 if (actionId === "followup") {
                     const task = rows[0];
                     pushModalBackSnapshot({ type: "notification-tasks" });
-                    await openProviderRequestsModal("", { pushBack: false, scope: "general", moduleFilter: notificationTaskSourceCode(task), focusRequestId: String(task?.trigger_value || "") });
+                    await openProviderRequestsModal("", { pushBack: false, scope: "general", moduleFilter: notificationTaskSourceCode(task), focusRequestId: task.trigger_field_key === "mail_reminder" ? String(task.trigger_value || "").split(":")[0] : String(task?.trigger_value || "") });
                     return;
                 }
                 if (actionId === "edit") {
@@ -4494,19 +3816,13 @@ class NotificationTemplatesTreeView extends (window.NMPSharedUi?.treeView?.Share
                 { key: "task_type", label: "Usage", renderCell: (row) => escapeHtml(notificationTemplateTaskTypeLabel(row?.task_type)) },
                 { key: "recipient", label: "Destinataire", renderCell: (row) => escapeHtml(String(row?.recipient || (String(row?.task_type || "").startsWith("provider:") ? "Défaut prestataire" : "—"))) },
                 { key: "is_active", label: "Statut", renderCell: (row) => escapeHtml(row?.is_active ? "Actif" : "Inactif") },
-                { key: "actions", label: "Actions", sortable: false, renderCell: (row) => {
-                    const code = String(row?.code || "");
-                    return `
-                        <div class="inventory-row-actions">
-                            ${createIconActionButtonMarkup({ icon: "settings", action: "notification:template:edit", title: "Modifier", data: { template_code: code } })}
-                            ${createIconActionButtonMarkup({ icon: "delete", danger: true, action: "notification:template:delete", title: "Supprimer", data: { template_code: code } })}
-                        </div>
-                    `;
-                } },
+                { key: "actions", label: "Actions", actions: true, sortable: false, hideable:false },
             ],
             searchText: (row) => `${String(row?.code || "")} ${String(row?.label || "")} ${String(row?.subject_template || "")} ${String(row?.recipient || "")} ${notificationTemplateModuleLabel(row?.module_code)} ${notificationTemplateTaskTypeLabel(row?.task_type)}`,
             compareRows: (column, direction, left, right) => compareNotificationTemplateRows(column, direction, left, right),
             getRowKey: (row) => String(row?.code || ""),
+            rowActions: ([row]) => [{action:"notification:template:edit",icon:"settings",title:"Modifier",data:{template_code:row.code}},{action:"notification:template:delete",icon:"delete",title:"Supprimer",danger:true,data:{template_code:row.code}}],
+            onTreeAction: invokePortalTreeAction,
         });
     }
 }
@@ -5213,7 +4529,7 @@ async function openNotificationTemplatesModal() {
     renderNotificationTemplatesTreeView();
 }
 
-async function openRecordMailPreview(serviceCode, recordId) {
+async function openRecordMailPreview(serviceCode, recordId, { reminderId = "", onChanged = null } = {}) {
     const parentContext = state.noCodeServiceRecordContext;
     const parentEditor = state.noCodeRecordEditor;
     let needsRefresh = false;
@@ -5221,7 +4537,14 @@ async function openRecordMailPreview(serviceCode, recordId) {
     async function refreshParent() {
         const stillOpen = () => state.noCodeServiceRecordContext === parentContext &&
             state.noCodeRecordEditor === parentEditor && document.getElementById("modal-service-record-form")?.dataset.recordId === recordId;
-        if (!closed || !needsRefresh || !stillOpen()) return;
+        if (!closed || !needsRefresh) return;
+        if (typeof onChanged === "function") {
+            needsRefresh = false;
+            try { await onChanged(); }
+            catch (error) { window.NMPSharedUi.dialogs.reportActionError(error); }
+            return;
+        }
+        if (!stillOpen()) return;
         needsRefresh = false;
         try {
             const [record] = await requestJson(`/admin/custom-services/${encodeURIComponent(serviceCode)}/records?record_id=${encodeURIComponent(recordId)}`);
@@ -5236,14 +4559,15 @@ async function openRecordMailPreview(serviceCode, recordId) {
         }
     }
     const base = `/admin/custom-services/${encodeURIComponent(serviceCode)}/records/${encodeURIComponent(recordId)}/mail`;
+    const mailUrl = (action = "") => `${base}${action}${reminderId ? `?reminder_id=${encodeURIComponent(reminderId)}` : ""}`;
     const [context, variables] = await Promise.all([
-        requestJson(base), requestJson(`/notifications/templates/context/${encodeURIComponent(serviceCode)}`),
+        requestJson(mailUrl()), requestJson(`/notifications/templates/context/${encodeURIComponent(serviceCode)}`),
     ]);
     const field = (key, label, options = {}) => window.NMPSharedUi.createFieldMarkup({
         key, label, value: "", escapeHtml, ...options,
     });
     const button = (action, label) => createActionButtonMarkup({ action, label, type: "button" });
-    const modal = openMonitoringToolModal("Prévisualisation du courrier", `
+    const modal = openMonitoringToolModal(reminderId ? "Relance — prévisualisation du courrier" : "Prévisualisation du courrier", `
         <form class="modal-form">
             <fieldset data-prepare>
                 ${field("model", "Modèle du courrier", { inputType: "select" })}
@@ -5257,7 +4581,7 @@ async function openRecordMailPreview(serviceCode, recordId) {
                 ${field("body", "Message", { multiline: true })}
             </fieldset>
             <p data-status role="status"></p>
-            <div data-verification hidden>${button("mark-sent", "J’ai vérifié la remise dans la messagerie")}</div>
+            <div data-verification hidden>${button("mark-sent", "J’ai vérifié la remise dans la messagerie")}${button("retry", "Vérifié non envoyé : reprendre le brouillon")}</div>
             <div data-decisions class="modal-actions">
                 ${button("cancel", "Annuler le brouillon")}
                 ${button("save", "Enregistrer le brouillon")}
@@ -5270,20 +4594,22 @@ async function openRecordMailPreview(serviceCode, recordId) {
     const form = modal.body.querySelector("form");
     const elements = form.elements;
     elements.model.replaceChildren(...context.templates.map(t => new Option(t.label, t.code)));
+    if (context.config?.template_code) elements.model.value = context.config.template_code;
     elements.addressField.replaceChildren(new Option("Adresse libre", ""), ...variables.map(v => new Option(v.label, v.key)));
     let draft = context.draft;
     let busy = false;
     const status = form.querySelector("[data-status]");
     function display() {
         const editable = draft?.status === "awaiting_approval";
-        const canPrepare = !draft || editable || draft.status === "cancelled";
+        const enabled = context.config?.enabled === true;
+        const canPrepare = enabled && (!draft || editable || draft.status === "cancelled");
         form.querySelector("[data-prepare]").hidden = !canPrepare;
         form.querySelector("[data-prepare]").disabled = busy || !context.templates.length;
         form.querySelector("[data-letter]").hidden = !draft || draft.status === "cancelled";
         form.querySelector("[data-letter]").disabled = busy || !editable;
         form.querySelector("[data-decisions]").hidden = !editable;
         form.querySelector("[data-verification]").hidden = !["sending", "pending"].includes(draft?.status);
-        form.querySelectorAll("[data-decisions] button").forEach(b => { b.disabled = busy; });
+        form.querySelectorAll("[data-decisions] button").forEach(b => { b.disabled = busy || (!enabled && b.dataset.action === "approve"); });
         elements.address.disabled = !!elements.addressField.value;
     }
     function fill() {
@@ -5295,7 +4621,7 @@ async function openRecordMailPreview(serviceCode, recordId) {
         const messages = { sending: "Envoi engagé. Vérifiez le suivi avant toute autre action.",
             pending: "Remise à vérifier dans le suivi des demandes.", sent: `Courrier envoyé le ${draft?.sent_at || ""} (UTC).`,
             awaiting_approval: "Brouillon en attente de validation.", cancelled: "Brouillon annulé." };
-        status.textContent = messages[draft?.status] || (context.templates.length ? "" : "Aucun modèle de courrier actif pour ce module.");
+        status.textContent = context.config?.enabled !== true ? "Les courriers sont désactivés dans les paramètres de ce module. Les brouillons et l’historique restent consultables." : messages[draft?.status] || (context.templates.length ? "" : "Aucun modèle de courrier actif pour ce module.");
         display();
     }
     form.addEventListener("submit", e => e.preventDefault());
@@ -5307,6 +4633,7 @@ async function openRecordMailPreview(serviceCode, recordId) {
     form.addEventListener("click", async event => {
         const action = event.target.closest("button")?.dataset.action;
         if (!action || busy) return;
+        if (action === "retry" && !(await showItopsConfirm({ title: "Reprendre après vérification", message: "Confirmez après contrôle de la messagerie que ce courrier n’a pas été envoyé. Il restera soumis à une nouvelle validation avant tout envoi.", confirmLabel: "Vérifié non envoyé" }))) return;
         if (action === "approve" && !elements.recipient.value.trim()) {
             status.textContent = "Renseignez le destinataire avant de valider l’envoi.";
             elements.recipient.focus();
@@ -5317,15 +4644,15 @@ async function openRecordMailPreview(serviceCode, recordId) {
             return;
         }
         const revision = draft?.events.length || 0;
-        let path = base + "/" + action;
+        let path = mailUrl("/" + action);
         let payload;
         if (action === "mark-sent") {
             path = `/provider-requests/${encodeURIComponent(draft.id)}/mark-sent`;
         } else if (action === "prepare") {
             payload = { revision, template_code: elements.model.value, recipient: elements.addressField.value
                 ? `{{${elements.addressField.value}}}` : elements.address.value.trim() };
-        } else if (action === "cancel") {
-            path += `?revision=${revision}`;
+        } else if (["cancel", "retry"].includes(action)) {
+            path += `${path.includes("?") ? "&" : "?"}revision=${revision}`;
         } else {
             payload = { revision, recipient: elements.recipient.value.trim(), subject: elements.subject.value, body: elements.body.value };
         }
@@ -5333,13 +4660,13 @@ async function openRecordMailPreview(serviceCode, recordId) {
         display();
         try {
             draft = await requestJson(path, { method: "POST", body: JSON.stringify(payload) });
-            if (action === "prepare" || draft.status === "sent") needsRefresh = true;
+            if (reminderId || action === "prepare" || draft.status === "sent") needsRefresh = true;
             fill();
             if (draft.status === "sent") modal.close();
         } catch (error) {
             if (action === "approve") {
                 try {
-                    const latest = (await requestJson(base)).draft;
+                    const latest = (await requestJson(mailUrl())).draft;
                     if (latest && latest.status !== "awaiting_approval" && latest.events.length !== revision) {
                         draft = latest;
                         if (latest.status === "sent") needsRefresh = true;
@@ -5357,7 +4684,30 @@ async function openRecordMailPreview(serviceCode, recordId) {
     fill();
 }
 
-function openNotificationTemplateEditor(template = null) {
+const notificationTemplateContexts = new WeakMap();
+
+function openNotificationTemplateEditor(template = null, { moduleEditor = null } = {}) {
+    if (moduleEditor) {
+        const code = String(moduleEditor.code || "").trim();
+        const seed = template || {module_code:code,task_type:"record:preview"};
+        const child = window.NMPSharedUi.shell.createChildModal({title:template ? "Modifier le modèle de courrier" : "Créer un modèle de courrier",bodyMarkup:buildNotificationTemplateEditorMarkup(seed)});
+        const form = child.body.querySelector("form");
+        child.body.addEventListener("click", event => {
+            if (event.target.closest?.('[data-action^="notification:template"]')) void handlePortalModalClick(event);
+        });
+        bindNotificationTemplateEditorEvents(child.body);
+        form.addEventListener("submit", event => {event.preventDefault();void submitNotificationTemplate(form);});
+        form.elements.module_code.disabled = true;
+        form.elements.task_type.disabled = true;
+        notificationTemplateContexts.set(form, {code:template?.code || "",moduleCode:code,onSaved:async payload => {
+            moduleEditor.notificationTemplates = await requestJson("/notifications/templates");
+            if (!moduleEditor.tile_config.record_mail.template_code) moduleEditor.tile_config.record_mail.template_code = payload.code;
+            child.close("saved");
+            if (state.noCodeServiceEditor === moduleEditor) renderNoCodeServiceEditorShell();
+        }});
+        refreshRecordTemplateFields(form);
+        return;
+    }
     state.notificationTemplateEditor = template ? { ...template } : null;
     openModal(
         template ? "Modifier le template" : "Nouveau template",
@@ -5479,14 +4829,16 @@ async function submitMonitoringNotificationSettings(form) {
     }
 }
 
-async function submitNotificationTemplate(form) {
+async function submitNotificationTemplate(form, { managed = false } = {}) {
+    if (!managed) return window.NMPSharedUi.formControls.runSubmission(form, () => submitNotificationTemplate(form, {managed:true}));
+    const context = notificationTemplateContexts.get(form);
     const feedback = document.getElementById("modal-notification-template-feedback");
     const formData = new window.FormData(form);
     const payload = {
         code: normalizeNoCodeText(formData.get("code")).toLowerCase(),
         label: String(formData.get("label") || "").trim(),
-        module_code: String(formData.get("module_code") || "").trim().toLowerCase(),
-        task_type: String(formData.get("task_type") || "").trim().toLowerCase(),
+        module_code: context?.moduleCode || String(formData.get("module_code") || "").trim().toLowerCase(),
+        task_type: context ? "record:preview" : String(formData.get("task_type") || "").trim().toLowerCase(),
         subject_template: String(formData.get("subject_template") || "").trim(),
         body_template: String(formData.get("body_template") || "").trim(),
         recipient: String(formData.get("recipient") || "").trim(),
@@ -5497,23 +4849,26 @@ async function submitNotificationTemplate(form) {
         if (feedback instanceof HTMLElement) {
             feedback.textContent = "Nom, code, sujet et message sont obligatoires.";
         }
-        return;
+        return false;
     }
     try {
+        const templateCode = context ? context.code : state.notificationTemplateEditor?.code;
         await requestJson(
-            state.notificationTemplateEditor?.code
-                ? `/notifications/templates/${encodeURIComponent(String(state.notificationTemplateEditor.code || payload.code))}`
+            templateCode
+                ? `/notifications/templates/${encodeURIComponent(String(templateCode))}`
                 : "/notifications/templates",
             {
-                method: state.notificationTemplateEditor?.code ? "PUT" : "POST",
+                method: templateCode ? "PUT" : "POST",
                 body: JSON.stringify(payload),
             },
         );
-        await openNotificationTemplatesModal();
+        if (context) { context.code = payload.code; await context.onSaved(payload); }
+        else await openNotificationTemplatesModal();
     } catch (error) {
         if (feedback instanceof HTMLElement) {
             feedback.textContent = normalizeErrorMessage(error.message);
         }
+        throw error;
     }
 }
 
@@ -5841,7 +5196,7 @@ class SharedFeedbackNotesTreeView extends (window.NMPSharedUi?.treeView?.SharedT
             searchThreshold: 5,
             selectable: true,
             batchActionsElement: document.getElementById("shared-feedback-notes-batch-actions"),
-            rowActions: [{ id: "delete", icon: "delete", title: "Supprimer", danger: true }],
+            rowActions: [{id:"edit",icon:"edit",title:"Modifier"}, { id: "delete", icon: "delete", title: "Supprimer", danger: true }],
             batchActions: [
                 { id: "status:a_faire", label: "Marquer À faire" },
                 { id: "status:fait", label: "Marquer Fait" },
@@ -5851,7 +5206,7 @@ class SharedFeedbackNotesTreeView extends (window.NMPSharedUi?.treeView?.SharedT
             contextActions: [
                 { id: "delete", label: "Supprimer la sélection", danger: true },
             ],
-            onTreeAction: ({ actionId, rows }) => handleSharedFeedbackTreeAction(actionId, rows),
+            onTreeAction: ({ actionId, rows }) => actionId === "edit" ? openSharedFeedbackNoteEditor(rows[0]) : handleSharedFeedbackTreeAction(actionId, rows),
             emptyMessage: "Aucune note partagée.",
             columnVisibilityStorageKey: "nmp:treeview:columns:shared-feedback-notes",
             getRows: () => Array.isArray(state.sharedFeedbackNotes) ? state.sharedFeedbackNotes : [],
@@ -5859,10 +5214,10 @@ class SharedFeedbackNotesTreeView extends (window.NMPSharedUi?.treeView?.SharedT
                 { key: "status", label: "Statut", renderCell: (row) => escapeHtml(feedbackNoteStatusLabel(row?.status)) },
                 { key: "category", label: "Type", renderCell: (row) => escapeHtml(feedbackNoteCategoryLabel(row?.category)) },
                 { key: "ui_theme", label: "Thème", renderCell: (row) => escapeHtml(row?.ui_theme ? feedbackUiThemeLabel(row.ui_theme) : "-") },
-                { key: "content", label: "Note", renderCell: (row) => `<strong>${escapeHtml(String(row?.content || ""))}</strong>${row?.context ? `<span class="muted">${escapeHtml(String(row.context))}</span>` : ""}` },
+                { key: "content", label: "Note", priority:"primary", renderCell: (row) => `<strong>${escapeHtml(String(row?.content || ""))}</strong>${row?.context ? `<span class="muted">${escapeHtml(String(row.context))}</span>` : ""}` },
                 { key: "author", label: "Auteur", renderCell: (row) => escapeHtml(String(row?.author || "Utilisateur")) },
                 { key: "created_at", label: "Créée le", renderCell: (row) => escapeHtml(String(row?.created_at || "")) },
-                { key: "actions", label: "Actions", sortable: false, renderCell: (row, index) => `<div class="inventory-row-actions">${createIconActionButtonMarkup({ icon: "settings", action: "feedback:note:edit", title: "Modifier", data: { note_id: String(row?.id || "") } })}${this.renderRowActions(row, index)}</div>` },
+                { key: "actions", label: "Actions", actions:true, sortable: false, hideable:false },
             ],
             searchText: (row) => [row?.content, row?.context, row?.author, feedbackNoteStatusLabel(row?.status), feedbackNoteCategoryLabel(row?.category), feedbackUiThemeLabel(row?.ui_theme)].join(" "),
             compareRows: (column, direction, left, right) => String(left?.[column] || "").localeCompare(String(right?.[column] || ""), undefined, { sensitivity: "base" }) * (direction === "desc" ? -1 : 1),
@@ -5975,18 +5330,20 @@ class ActiveDirectorySourcesTreeView extends (window.NMPSharedUi?.treeView?.Shar
                 return a.localeCompare(b, "fr", { numeric: true }) * (direction === "desc" ? -1 : 1);
             },
             getRowKey: (row) => String(row?.id || ""),
-            renderRowCells: (source) => `
+            rowActions: ([source]) => {
+                return [{ icon: "refresh", action: "active-directory-source:sync", title: "Forcer la synchronisation", data: { source_id: String(source.id) } },
+                    !source.is_primary ? { icon: "list", action: "active-directory-source:mappings", title: "Configurer les mappages et creer un module", data: { source_id: String(source.id) } } : null,
+                    { icon: "settings", action: "active-directory-source:edit", title: "Modifier", data: { source_id: String(source.id) } },
+                    !source.is_primary ? { icon: "delete", action: "active-directory-source:delete-row", title: "Supprimer", danger: true, data: { source_id: String(source.id) } } : null].filter(Boolean);
+            },
+            onTreeAction: invokePortalTreeAction,
+            renderRowCells: (source, index) => `
                 <td><strong>${escapeHtml(String(source.label || source.id))}</strong>${source.is_primary ? `<div class="muted">Annuaire principal</div>` : ""}</td>
                 <td>${escapeHtml(String(source.host || "Non configure"))}</td>
                 <td>${escapeHtml(String(source.base_dn || "-"))}</td>
                 <td>${source.is_active ? "Activee" : "Desactivee"}</td>
                 <td>${formatActiveDirectoryLastSync(source.last_sync_at)}</td>
-                <td class="inventory-row-actions">
-                    ${createIconActionButtonMarkup({ icon: "refresh", action: "active-directory-source:sync", title: "Forcer la synchronisation", data: { source_id: String(source.id) } })}
-                    ${source.is_primary ? "" : createIconActionButtonMarkup({ icon: "list", action: "active-directory-source:mappings", title: "Configurer les mappages et creer un module", data: { source_id: String(source.id) } })}
-                    ${createIconActionButtonMarkup({ icon: "settings", action: "active-directory-source:edit", title: "Modifier", data: { source_id: String(source.id) } })}
-                    ${source.is_primary ? "" : createIconActionButtonMarkup({ icon: "delete", action: "active-directory-source:delete-row", title: "Supprimer", danger: true, data: { source_id: String(source.id) } })}
-                </td>`,
+                <td class="shared-treeview-actions-cell">${this.renderRowActions(source, index)}</td>`,
         });
     }
 }
@@ -7548,7 +6905,7 @@ class StorageRemoteTreeView extends (window.NMPSharedUi?.treeView?.SharedTreeVie
             renderHead: false,
             manageSortBinding: true,
             manageSearchBinding: true,
-            searchThreshold: 5,
+            searchThreshold: 0,
             emptyMessage: "Aucun montage distant declare.",
             getRows: () => storageRemoteMountRows(),
             searchText: (row) => [
@@ -7562,7 +6919,38 @@ class StorageRemoteTreeView extends (window.NMPSharedUi?.treeView?.SharedTreeVie
             compareRows: (column, direction, left, right) => compareStorageRemoteRows(column, direction, left, right),
             getRowKey: (row, index) => String(row?.id || `remote-${index}`),
             getRowClassName: (row) => storageMountStatusClass(row),
-            renderRowCells: (row) => {
+            rowActions: ([row]) => {
+                const targetId = String(row?.id || "").trim();
+                const canManage = targetId && String(row?.managed_by || "").trim() === "storage_targets";
+
+                return [canManage ? {
+                        icon: "list",
+                        action: "storage-explorer:open",
+                        title: "Explorer",
+                        data: { root_id: `target:${targetId}` },
+                    } : null,
+                    canManage ? {
+                        icon: "check",
+                        action: "storage-target:test",
+                        title: "Tester le montage",
+                        data: { target_id: targetId },
+                    } : null,
+                    canManage ? {
+                        icon: "settings",
+                        action: "storage-target:edit",
+                        title: "Modifier",
+                        data: { target_id: targetId },
+                    } : null,
+                    canManage ? {
+                        icon: "delete",
+                        danger: true,
+                        action: "storage-target:delete",
+                        title: "Supprimer",
+                        data: { target_id: targetId },
+                    } : null].filter(Boolean);
+            },
+            onTreeAction: invokePortalTreeAction,
+            renderRowCells: (row, index) => {
                 const targetId = String(row?.id || "").trim();
                 const canManage = targetId && String(row?.managed_by || "").trim() === "storage_targets";
                 return `
@@ -7574,35 +6962,7 @@ class StorageRemoteTreeView extends (window.NMPSharedUi?.treeView?.SharedTreeVie
                     <td>${escapeHtml(String(row?.remote_path || row?.source_path || ""))}</td>
                     <td>${escapeHtml(String(row?.target_path || row?.mount_path || ""))}</td>
                     <td>${escapeHtml(`${storageMountStatusLabel(row)} - ${storageMountRuntimeLabel(row)}`)}</td>
-                    <td class="inventory-row-actions">
-                        ${canManage ? [
-                            createIconActionButtonMarkup({
-                                icon: "list",
-                                action: "storage-explorer:open",
-                                title: "Explorer",
-                                data: { root_id: `target:${targetId}` },
-                            }),
-                            createIconActionButtonMarkup({
-                                icon: "check",
-                                action: "storage-target:test",
-                                title: "Tester le montage",
-                                data: { target_id: targetId },
-                            }),
-                            createIconActionButtonMarkup({
-                                icon: "settings",
-                                action: "storage-target:edit",
-                                title: "Modifier",
-                                data: { target_id: targetId },
-                            }),
-                            createIconActionButtonMarkup({
-                                icon: "delete",
-                                danger: true,
-                                action: "storage-target:delete",
-                                title: "Supprimer",
-                                data: { target_id: targetId },
-                            }),
-                        ].join("") : "-"}
-                    </td>
+                    <td class="shared-treeview-actions-cell">${this.renderRowActions(row, index)}</td>
                 `;
             },
         });
@@ -7620,7 +6980,7 @@ class StorageLocalTreeView extends (window.NMPSharedUi?.treeView?.SharedTreeView
             renderHead: false,
             manageSortBinding: true,
             manageSearchBinding: true,
-            searchThreshold: 5,
+            searchThreshold: 0,
             emptyMessage: "Aucun fichier stocke localement.",
             getRows: () => storageLocalFileRows(),
             searchText: (row) => [
@@ -7632,7 +6992,20 @@ class StorageLocalTreeView extends (window.NMPSharedUi?.treeView?.SharedTreeView
             ].map((part) => String(part || "")).join(" "),
             compareRows: (column, direction, left, right) => compareStorageLocalRows(column, direction, left, right),
             getRowKey: (row, index) => String(row?.id || `local-${index}`),
-            renderRowCells: (row) => `
+            rowActions: ([row]) => {
+                return [{
+                        icon: "download",
+                        action: "storage-files:download",
+                        title: "Telecharger",
+                        data: {
+                            file_id: String(row?.id || ""),
+                            file_name: String(row?.name || "fichier"),
+                        },
+                        disabled: !String(row?.id || "").trim(),
+                }].filter(Boolean);
+            },
+            onTreeAction: invokePortalTreeAction,
+            renderRowCells: (row, index) => `
                 <td>
                     <strong>${escapeHtml(String(row?.name || "Fichier"))}</strong>
                     ${row?.sync_error ? `<p class="error-text">${escapeHtml(row.sync_error)}</p>` : ""}
@@ -7642,18 +7015,7 @@ class StorageLocalTreeView extends (window.NMPSharedUi?.treeView?.SharedTreeView
                 <td>${escapeHtml(String(row?.size_label || "-"))}</td>
                 <td>${escapeHtml(String(row?.modified_label || "-"))}</td>
                 <td>${escapeHtml(String(row?.sync_label || "-"))}</td>
-                <td class="inventory-row-actions">
-                    ${createIconActionButtonMarkup({
-                        icon: "download",
-                        action: "storage-files:download",
-                        title: "Telecharger",
-                        data: {
-                            file_id: String(row?.id || ""),
-                            file_name: String(row?.name || "fichier"),
-                        },
-                        disabled: !String(row?.id || "").trim(),
-                    })}
-                </td>
+                <td class="shared-treeview-actions-cell">${this.renderRowActions(row, index)}</td>
             `,
         });
     }
@@ -8927,7 +8289,7 @@ async function reloadDirectoryBatchRelationAssignModal(relationId) {
         const form = document.getElementById("modal-directory-batch-relation-form");
         const parent = form?.parentElement;
         if (parent instanceof HTMLElement) {
-            parent.innerHTML = buildDirectoryBatchRelationAssignMarkup(context);
+            window.NMPSharedUi.shell.replaceContent(parent, buildDirectoryBatchRelationAssignMarkup(context));
         }
     } catch (error) {
         if (feedback instanceof HTMLElement) {
@@ -9772,7 +9134,8 @@ function buildDirectoryModuleMarkup(kind, rows) {
     });
 }
 
-async function openServiceModuleFromPortal(serviceCode) {
+async function openServiceModuleFromPortal(serviceCode, options = {}) {
+    state.activeNavigationView = options.navigationView || null;
     const normalizedCode = normalizeNoCodeText(serviceCode).toLowerCase();
     if (!normalizedCode) {
         throw new Error("Service introuvable.");
@@ -9793,14 +9156,15 @@ async function openServiceModuleFromPortal(serviceCode) {
         label: String(service?.label || normalizedCode).trim() || normalizedCode,
     });
     try {
-        await openNoCodeServiceRecords(normalizedCode, { inline: true });
+        await openNoCodeServiceRecords(normalizedCode, { inline: true, navigationView:options.navigationView || null });
     } catch (error) {
         setActiveModuleMenuContext();
         throw error;
     }
 }
 
-async function openDirectoryModuleFromPortal(kind) {
+async function openDirectoryModuleFromPortal(kind, options = {}) {
+    state.activeNavigationView = options.navigationView || null;
     const normalizedKind = String(kind || "").trim().toLowerCase();
     if (!["agents", "services"].includes(normalizedKind)) {
         throw new Error("Annuaire introuvable.");
@@ -9827,11 +9191,16 @@ async function openDirectoryModuleFromPortal(kind) {
     });
     // Les entites annuaire sont des ressources systeme du meme inventaire que
     // les services no-code. Leur source reste l'AD, mais leur shell est commun.
-    await openNoCodeServiceRecords(directoryServiceCode(normalizedKind), { inline: true });
+    await openNoCodeServiceRecords(directoryServiceCode(normalizedKind), { inline: true, navigationView:options.navigationView || null });
 }
 
 function embeddedPortalFrameId(code) {
     return `portal-embedded-module-${String(code || "").trim().toLowerCase()}`;
+}
+
+function releasePortalEmbeddedFrames() {
+    for (const loader of embeddedPortalFrameLoaders.values()) loader.destroy();
+    embeddedPortalFrameLoaders.clear();
 }
 
 function buildEmbeddedPortalModuleMarkup({ code, label, src, actions = "" }) {
@@ -9947,6 +9316,8 @@ function openNetworkEquipmentModuleFromPortal(moduleRow = null, options = {}) {
     const label = String(moduleRow?.label || MODULE_META.network_equipment.title).trim()
         || MODULE_META.network_equipment.title;
     const query = new URLSearchParams({ embed: "portal" });
+    if(options.navigationFilters?.device_type)query.set('device_type',options.navigationFilters.device_type);
+    if(Object.keys(options.navigationFilters || {}).some(key=>key!=='device_type'))throw new Error('Filtre d’inventaire non pris en charge.');
     if (options.openDeviceTypes) query.set("section", "device_types");
     if (options.openNetworkScan) query.set("action", "scan");
     if (options.openConfigFiles) query.set("action", "config-files");
@@ -10002,7 +9373,8 @@ function openMonitoringModuleFromPortal(moduleRow = null, options = {}) {
             requestOptions: { showGlobalLoading: false },
         }),
         initialContext: options.initialContext,
-        onDeviceContext: openNativeMonitoringDeviceContext,
+        getDeviceActions: nativeMonitoringDeviceActions,
+        onDeviceAction: handleNativeMonitoringDeviceContextAction,
         onDeviceDoubleClick: openNativeMonitoringDeviceDoubleClick,
         onAction: (action) => runNativeMonitoringAction(action).catch((error) => {
             openModal("Monitoring", `<p class="error-text">${escapeHtml(normalizeErrorMessage(error?.message))}</p>`, noCodeInlineOptions("min(760px, calc(100vw - 40px))", { inline: true }));
@@ -10029,7 +9401,9 @@ function openMonitoringModuleFromPortal(moduleRow = null, options = {}) {
                 monitoringModule.setConfigStorageConfigured?.(false);
             }
         });
-    nativeMonitoringModule.mount().catch((error) => {
+    nativeMonitoringModule.mount().then(() => {
+        if (nativeMonitoringModule === monitoringModule && Object.keys(options.navigationFilters || {}).length) monitoringModule.setContext(options.navigationFilters);
+    }).catch((error) => {
         if (root instanceof HTMLElement) {
             root.innerHTML = `<p class="error-text">${escapeHtml(normalizeErrorMessage(error?.message))}</p>`;
         }
@@ -10043,7 +9417,7 @@ function extractSystemModuleCodeFromRoutePath(routePath) {
         return "";
     }
     try {
-        return normalizeNoCodeText(window.decodeURIComponent(normalized.slice("#module=".length))).toLowerCase();
+        return normalizeNoCodeText(new URLSearchParams(normalized.slice(1)).get("module") || "").toLowerCase();
     } catch (_error) {
         return "";
     }
@@ -10296,18 +9670,20 @@ async function loadPortalMonitoringSummary(options = {}) {
     if (!forceRefresh && state.monitoringSummaryLoaded) {
         return state.monitoringSummary;
     }
+    const subject=state.sessionSubject,token=state.token,version=++portalMonitoringSummaryVersion;
+    const current=()=>subject===state.sessionSubject && token===state.token && version===portalMonitoringSummaryVersion;
     try {
-        const snapshot = await requestJson("/monitoring/snapshot");
+        const snapshot = await requestJson("/monitoring/snapshot",{showGlobalLoading:false,errorPresentation:'inline'});
+        if(!current())return;
         state.monitoringSummary = normalizeMonitoringSummary({
             ...(snapshot?.summary || {}),
             types: Array.isArray(snapshot?.types) ? snapshot.types : [],
         });
         state.monitoringSummarySignature = monitoringSummarySignature(state.monitoringSummary);
     } catch (_error) {
-        state.monitoringSummary = null;
-        state.monitoringSummarySignature = "";
+        // A failed refresh must not erase the last successful counters.
     } finally {
-        state.monitoringSummaryLoaded = true;
+        if(current())state.monitoringSummaryLoaded = true;
     }
     return state.monitoringSummary;
 }
@@ -10330,6 +9706,7 @@ async function reloadPortalMonitoringSummaryForTile() {
 }
 
 function applyPortalMonitoringSnapshot(snapshot) {
+    portalMonitoringSummaryVersion++;
     const previousSignature = state.monitoringSummarySignature;
     state.monitoringSummary = normalizeMonitoringSummary({
         ...(snapshot?.summary || {}),
@@ -10355,6 +9732,7 @@ function startPortalMonitoringSummaryRefresh() {
         const websocket = new WebSocket(url);
         state.monitoringSummaryWebSocket = websocket;
         websocket.addEventListener("message", (event) => {
+            if(state.monitoringSummaryWebSocket!==websocket)return;
             try {
                 const payload = JSON.parse(event.data);
                 if (payload?.event === "monitoring.snapshot") {
@@ -10433,7 +9811,8 @@ function buildModuleBlockedReason(moduleRow) {
         : "Vous n'avez pas les droits sur ce module.";
 }
 
-async function openPortalModuleCard(moduleRow) {
+async function openPortalModuleCard(moduleRow, navigationView = null) {
+    state.activeNavigationView = navigationView;
     if (!moduleRow || typeof moduleRow !== "object") {
         return;
     }
@@ -10444,7 +9823,7 @@ async function openPortalModuleCard(moduleRow) {
             openModal("Module non disponible", `<p class="muted">${escapeHtml(buildModuleBlockedReason(moduleRow))}</p>`);
             return;
         }
-        openMonitoringModuleFromPortal(moduleRow);
+        openMonitoringModuleFromPortal(moduleRow,{navigationFilters:navigationView?.filters || {}});
         return;
     }
     if (isNetworkEquipmentPortalModule(moduleRow)) {
@@ -10452,7 +9831,7 @@ async function openPortalModuleCard(moduleRow) {
             openModal("Module non disponible", `<p class="muted">${escapeHtml(buildModuleBlockedReason(moduleRow))}</p>`);
             return;
         }
-        await openNetworkEquipmentModuleFromPortal(moduleRow);
+        await openNetworkEquipmentModuleFromPortal(moduleRow,{navigationFilters:navigationView?.filters || {}});
         return;
     }
     const routePath = portalModuleRoutePath(moduleRow);
@@ -10464,11 +9843,11 @@ async function openPortalModuleCard(moduleRow) {
         return;
     }
     if (directoryKind) {
-        await openDirectoryModuleFromPortal(directoryKind);
+        await openDirectoryModuleFromPortal(directoryKind,{navigationView});
         return;
     }
     if (serviceCode) {
-        await openServiceModuleFromPortal(serviceCode);
+        await openServiceModuleFromPortal(serviceCode,{navigationView});
         return;
     }
     window.location.assign(routePath);
@@ -10638,18 +10017,15 @@ function buildPortalCardsContextMenuMarkup(moduleRow) {
     return `<div class="context-menu-group">${items.join("")}</div>`;
 }
 
-function openPortalCardsContextMenu(x, y, moduleRow) {
+function openPortalCardsContextMenu(x, y, moduleRow, viewId = moduleRow?.code) {
     if (!(cardsContextMenu instanceof HTMLElement)) {
         return;
     }
     state.portalContextModuleCode = String(moduleRow?.code || "").trim().toLowerCase();
+    cardsContextMenu.dataset.dashboardCardId=viewId || '';
     cardsContextMenu.innerHTML = buildPortalCardsContextMenuMarkup(moduleRow);
     cardsContextMenu.hidden = false;
-    announceCardsContextMenuOpen();
-    const maxX = window.innerWidth - cardsContextMenu.offsetWidth - 12;
-    const maxY = window.innerHeight - cardsContextMenu.offsetHeight - 12;
-    cardsContextMenu.style.left = `${Math.max(8, Math.min(x, maxX))}px`;
-    cardsContextMenu.style.top = `${Math.max(8, Math.min(y, maxY))}px`;
+    window.NMPSharedUi.shell.openContextMenu({panel:cardsContextMenu,x,y});
 }
 
 function buildNoCodeRelationNodeContextMenuMarkup(serviceCode) {
@@ -10673,11 +10049,7 @@ function openNoCodeRelationNodeContextMenu(x, y, serviceCode) {
     state.noCodeRelationContextNodeCode = String(serviceCode || "").trim().toLowerCase();
     cardsContextMenu.innerHTML = buildNoCodeRelationNodeContextMenuMarkup(state.noCodeRelationContextNodeCode);
     cardsContextMenu.hidden = false;
-    announceCardsContextMenuOpen();
-    const maxX = window.innerWidth - cardsContextMenu.offsetWidth - 12;
-    const maxY = window.innerHeight - cardsContextMenu.offsetHeight - 12;
-    cardsContextMenu.style.left = `${Math.max(8, Math.min(x, maxX))}px`;
-    cardsContextMenu.style.top = `${Math.max(8, Math.min(y, maxY))}px`;
+    window.NMPSharedUi.shell.openContextMenu({panel:cardsContextMenu,x,y});
 }
 
 async function deleteNoCodeRelationContextNode() {
@@ -10717,6 +10089,7 @@ async function handleModuleCardsClick(event) {
     if (!(target instanceof Element)) {
         return;
     }
+    if (target.closest("[data-dashboard-card-action]")) return;
     const visualAction = target.closest("[data-card-visual-action]");
     if (visualAction instanceof HTMLButtonElement) {
         event.preventDefault();
@@ -10728,7 +10101,7 @@ async function handleModuleCardsClick(event) {
         const moduleCode = String(card instanceof HTMLElement ? card.dataset.moduleCode || "" : "").trim().toLowerCase();
         const moduleRow = findPortalModuleByCode(moduleCode);
         try {
-            await handlePortalCardsContextMenuAction(String(visualAction.dataset.action || ""), moduleRow);
+            await handlePortalCardsContextMenuAction(String(visualAction.dataset.action || ""), moduleRow,card?.dataset.dashboardCardId);
         } catch (error) {
             openModal("Action indisponible", `<p class="muted">${escapeHtml(normalizeErrorMessage(error.message))}</p>`);
         }
@@ -10738,25 +10111,26 @@ async function handleModuleCardsClick(event) {
     if (!(card instanceof HTMLElement)) {
         return;
     }
+    if(card.dataset.dashboardPrimaryAction)return;
     const moduleCode = String(card.dataset.moduleCode || "").trim().toLowerCase();
     const moduleRow = findPortalModuleByCode(moduleCode);
     if (!moduleRow) {
         return;
     }
     try {
-        await openPortalModuleCard(moduleRow);
+        await ensurePortalPageShell().navigation.navigate(card.dataset.dashboardCardId || moduleRow.code);
     } catch (error) {
         openModal("Module non disponible", `<p class="muted">${escapeHtml(normalizeErrorMessage(error.message))}</p>`);
     }
 }
 
-async function handlePortalCardsContextMenuAction(action, moduleRow) {
+async function handlePortalCardsContextMenuAction(action, moduleRow, viewId = moduleRow?.code) {
     const normalizedAction = String(action || "").trim().toLowerCase();
     if (!normalizedAction || !moduleRow) {
         return;
     }
     if (normalizedAction === "portal-card:open") {
-        await openPortalModuleCard(moduleRow);
+        await ensurePortalPageShell().navigation.navigate(viewId,{force:true});
         return;
     }
     if (normalizedAction === "portal-card:service-edit") {
@@ -10828,23 +10202,6 @@ function scheduleMonitoringPrewarm(rows) {
     window.setTimeout(run, 180);
 }
 
-function moduleStatusMeta(moduleRow) {
-    const isActive = Boolean(moduleRow.is_active);
-    const granted = Boolean(moduleRow.granted);
-    const hasRoute = Boolean(String(moduleRow.route_path || "").trim());
-    const canOpen = Boolean(isActive && granted && hasRoute);
-    if (canOpen) {
-        return { badgeClass: "stat-online", text: "Actif", ghost: false };
-    }
-    if (!isActive) {
-        return { badgeClass: "stat-ghost", text: "Desactive", ghost: true };
-    }
-    if (!granted) {
-        return { badgeClass: "stat-offline", text: "Acces refuse", ghost: false };
-    }
-    return { badgeClass: "stat-offline", text: "Indisponible", ghost: false };
-}
-
 function formatModuleLastSync(value) {
     const raw = String(value || "").trim();
     if (!raw) {
@@ -10865,8 +10222,7 @@ function formatModuleLastSync(value) {
 }
 
 function serviceIconDefinition(iconCode) {
-    const normalized = String(iconCode || "").trim().toLowerCase();
-    return SERVICE_ICON_LIBRARY.find((item) => item.code === normalized) || SERVICE_ICON_LIBRARY[0];
+    return window.NMPSharedIcons.get(iconCode) || {code:"",label:"Automatique"};
 }
 
 function buildNoCodeServiceContextMenuMarkup(serviceCode) {
@@ -10889,156 +10245,28 @@ function openNoCodeServiceContextMenu(x, y, serviceCode) {
     state.noCodeServiceContextCode = String(serviceCode || "").trim().toLowerCase();
     cardsContextMenu.innerHTML = buildNoCodeServiceContextMenuMarkup(state.noCodeServiceContextCode);
     cardsContextMenu.hidden = false;
-    announceCardsContextMenuOpen();
     cardsContextMenu.style.left = `${Math.max(8, Math.min(x, window.innerWidth - cardsContextMenu.offsetWidth - 12))}px`;
     cardsContextMenu.style.top = `${Math.max(8, Math.min(y, window.innerHeight - cardsContextMenu.offsetHeight - 12))}px`;
 }
 
-function normalizeServiceIconCode(iconCode) {
-    const icon = serviceIconDefinition(iconCode);
-    return icon.code || "";
+function normalizeServiceIconCode(iconCode) { return window.NMPSharedIcons.normalize(iconCode); }
+
+function portalModuleIdentity(row) {
+    const serviceCode = customServiceCodeFromModule(row);
+    const fallback = serviceCode ? findNoCodeService(serviceCode) : null;
+    return window.NMPSharedIcons.moduleIdentity({...row,service_code:serviceCode,
+        icon:row.icon || fallback?.icon || "",color:row.color || fallback?.color || ""});
 }
 
-function renderServiceIconSvg(iconCode) {
-    const icon = serviceIconDefinition(iconCode);
-    if (!icon?.code || !icon.svg) {
-        return "";
+function renderModuleCardVisual(row) {
+    const mark = window.NMPSharedIcons.mark(portalModuleIdentity(row));
+    if (isMonitoringPortalModule(row)) {
+        const label = state.monitoringSummary?.running_any ? "Arreter le monitoring global" : "Activer le monitoring global";
+        return createIconActionButtonMarkup({className:"dash-card-visual shared-module-visual",iconHtml:mark,
+            action:"portal-card:toggle-monitoring-global",data:{card_visual_action:"monitoring-global"},
+            title:label,ariaLabel:label,disabled:!row.is_active || !row.granted});
     }
-    return `<svg viewBox="0 0 96 96" role="img" aria-hidden="true">${icon.svg}</svg>`;
-}
-
-function renderSystemModuleCardVisual(code, status = {}, options = {}) {
-    const normalizedCode = String(code || "").trim().toLowerCase();
-    const isGhost = Boolean(status?.ghost);
-    if (normalizedCode === "monitoring") {
-        const running = Boolean(state.monitoringSummary?.running_any);
-        const runningAll = Boolean(state.monitoringSummary?.running_all);
-        const stateClass = runningAll ? "is-running" : (running ? "is-partial" : "is-stopped");
-        const label = running ? "Arreter le monitoring global" : "Activer le monitoring global";
-        const disabled = !Boolean(options.canControl);
-        return `
-            <button class="dash-card-visual dash-card-visual-monitor ${stateClass}" type="button"
-                data-action="portal-card:toggle-monitoring-global"
-                data-card-visual-action="monitoring-global"
-                aria-label="${escapeHtml(label)}"
-                title="${escapeHtml(label)}"
-                ${disabled ? "disabled" : ""}>
-                <div class="dash-monitor-screen">
-                    <span class="dash-monitor-line">
-                        <svg viewBox="0 0 148 32" focusable="false">
-                            ${stateClass === "is-stopped"
-                                ? "<polyline points=\"0,18 148,18\"></polyline>"
-                                : "<polyline points=\"0,18 22,18 30,5 40,28 50,18 72,18 80,10 90,18 112,18 120,2 132,18 148,18\"></polyline>"}
-                        </svg>
-                    </span>
-                </div>
-            </button>
-            <div class="dash-card-visual dash-card-visual-monitor-static" aria-hidden="true">
-                <svg viewBox="0 0 96 96" fill="none" stroke="currentColor" stroke-width="7" stroke-linecap="round" stroke-linejoin="round">
-                    <rect x="14" y="18" width="68" height="45" rx="7"></rect>
-                    <path d="M34 78h28M48 63v15M29 43l11-11 10 8 17-17"></path>
-                </svg>
-            </div>
-        `;
-    }
-    const icons = {
-        service_emails: `
-            <svg viewBox="0 0 96 96" role="img" aria-hidden="true">
-                <rect x="16" y="26" width="64" height="44" rx="8"></rect>
-                <path d="M20 32l28 23 28-23"></path>
-                <path d="M21 67l22-19"></path>
-                <path d="M75 67L53 48"></path>
-            </svg>
-        `,
-        directory_agents: `
-            <svg viewBox="0 0 96 96" role="img" aria-hidden="true">
-                <circle cx="48" cy="33" r="15"></circle>
-                <path d="M23 75c4-16 14-25 25-25s21 9 25 25"></path>
-            </svg>
-        `,
-        directory_services: `
-            <svg viewBox="0 0 96 96" role="img" aria-hidden="true">
-                <rect x="34" y="16" width="28" height="18" rx="4"></rect>
-                <rect x="12" y="62" width="26" height="18" rx="4"></rect>
-                <rect x="58" y="62" width="26" height="18" rx="4"></rect>
-                <path d="M48 34v14"></path>
-                <path d="M25 62V48h46v14"></path>
-            </svg>
-        `,
-        network_equipment: `
-            <svg viewBox="0 0 96 96" role="img" aria-hidden="true">
-                <circle cx="48" cy="22" r="10"></circle>
-                <circle cx="22" cy="70" r="10"></circle>
-                <circle cx="74" cy="70" r="10"></circle>
-                <path d="M43 31L27 61"></path>
-                <path d="M53 31l16 30"></path>
-                <path d="M32 70h32"></path>
-            </svg>
-        `,
-    };
-    const icon = icons[normalizedCode] || "";
-    if (!icon) {
-        return "";
-    }
-    return `
-        <div class="dash-card-visual ${isGhost ? "is-muted" : ""}" aria-hidden="true">
-            ${icon}
-        </div>
-    `;
-}
-
-function monitoringTypeMetricRows(types = []) {
-    const source = Array.isArray(types) ? types : [];
-    const wanted = [
-        { key: "switch", fallbackLabel: "Switch" },
-        { key: "server", fallbackLabel: "Serveur" },
-        { key: "firewall", fallbackLabel: "Firewall" },
-    ];
-    const rows = wanted
-        .map((wantedRow) => {
-            const row = source.find((item) => {
-                const code = String(item?.type_code || "").trim().toLowerCase();
-                const label = String(item?.label || "").trim().toLowerCase();
-                return code === wantedRow.key
-                    || label === wantedRow.key
-                    || (wantedRow.key === "server" && label === "serveur")
-                    || (wantedRow.key === "firewall" && ["pare-feu", "pare feu"].includes(label));
-            });
-            if (!row) {
-                return null;
-            }
-            return {
-                label: String(row.label || wantedRow.fallbackLabel).trim() || wantedRow.fallbackLabel,
-                online: Math.max(0, Number(row.online || 0)),
-                total: Math.max(0, Number(row.total || 0)),
-            };
-        })
-        .filter(Boolean);
-    if (rows.length) {
-        return rows;
-    }
-    return source.slice(0, 2).map((row) => ({
-        label: String(row?.label || row?.type_code || "Type").trim() || "Type",
-        online: Math.max(0, Number(row?.online || 0)),
-        total: Math.max(0, Number(row?.total || 0)),
-    }));
-}
-
-function portalMonitoringMetricsMarkup() {
-    const rows = monitoringTypeMetricRows(state.monitoringSummary?.types || []);
-    if (!rows.length) {
-        return "";
-    }
-    return `
-        <div class="portal-monitoring-metrics" aria-label="Devices en ligne">
-            ${rows.map((row) => `
-                <span class="monitoring-type-metric-row">
-                    <span>${escapeHtml(row.label)}</span>
-                    <strong>${escapeHtml(`${row.online}/${row.total}`)}</strong>
-                </span>
-            `).join("")}
-        </div>
-    `;
+    return `<div class="dash-card-visual shared-module-visual">${mark}</div>`;
 }
 
 function customServiceCodeFromModule(moduleRow, serviceCode = "") {
@@ -11054,44 +10282,7 @@ function customServiceCodeFromModule(moduleRow, serviceCode = "") {
     return code.startsWith("service_") ? normalizeNoCodeText(code.slice("service_".length)).toLowerCase() : "";
 }
 
-function renderCustomModuleCardVisual(moduleRow, serviceCode = "") {
-    const resolvedServiceCode = customServiceCodeFromModule(moduleRow, serviceCode);
-    const fallbackService = resolvedServiceCode ? findNoCodeService(resolvedServiceCode) : null;
-    const iconCode = normalizeServiceIconCode(moduleRow?.icon || fallbackService?.icon || "");
-    const icon = renderServiceIconSvg(iconCode);
-    if (!icon) {
-        return "";
-    }
-    const color = String(moduleRow?.color || fallbackService?.color || "").trim();
-    const colorStyle = /^#[0-9a-f]{6}$/i.test(color) ? ` style="color:${escapeHtml(color)}"` : "";
-    return `<div class="dash-card-visual dash-card-visual-custom"${colorStyle} aria-hidden="true">${icon}</div>`;
-}
 
-function moduleTileCountLabel(moduleRow, serviceCode = "") {
-    const code = String(moduleRow?.code || "").trim().toLowerCase();
-    if (code === "monitoring") {
-        return "";
-    }
-    const isSystemCounter = ["directory_agents", "directory_services", "service_emails"].includes(code);
-    if (!isSystemCounter && moduleRow?.tile_config?.show_count === false) {
-        return "";
-    }
-    const count = Number(moduleRow?.item_count || 0);
-    if (!Number.isFinite(count)) {
-        return "";
-    }
-    if (code === "directory_agents") {
-        return `${count} agent${count > 1 ? "s" : ""}`;
-    }
-    if (code === "directory_services") {
-        return `${count} service${count > 1 ? "s" : ""}`;
-    }
-    if (code === "service_emails" || String(serviceCode || "").trim().toLowerCase() === "emails") {
-        return `${count} email${count > 1 ? "s" : ""}`;
-    }
-    const customLabel = customServiceTileEntityLabel(moduleRow, serviceCode, count);
-    return `${count} ${customLabel}`;
-}
 
 function customServiceTileEntityLabel(moduleRow, serviceCode = "", count = 0) {
     const rawLabel = String(moduleRow?.label || serviceCode || "element").trim();
@@ -11107,8 +10298,10 @@ function customServiceTileEntityLabel(moduleRow, serviceCode = "", count = 0) {
 
 async function refreshPortalSyncBadges() {
     if (!(portalSyncBadges instanceof HTMLElement)) return;
+    const subject=state.sessionSubject,token=state.token;
     try {
-        const response = await requestJson("/settings/active-directory/sources");
+        const response = await requestJson("/settings/active-directory/sources",{showGlobalLoading:false,errorPresentation:'inline'});
+        if(subject!==state.sessionSubject || token!==state.token)return;
         const sources = [
             { id: "primary", label: "AD principal", last_sync_at: String(response?.primary_last_sync_at || "") },
             ...listFromMaybeArray(response?.sources).map((source) => ({
@@ -11120,42 +10313,57 @@ async function refreshPortalSyncBadges() {
             return `<button class="meta-badge portal-sync-badge" type="button" data-portal-ad-source-id="${escapeHtml(source.id)}" title="Synchroniser ${escapeHtml(source.label)} maintenant">${escapeHtml(source.label)} <strong>${escapeHtml(date)}</strong></button>`;
         }).join("");
     } catch (_) {
-        portalSyncBadges.replaceChildren();
+        // Keep the last successful sync dates during a temporary outage.
     }
 }
 
-function renderModuleCard(moduleRow) {
+function portalOverviewCardDefinition(moduleRow, descriptor = {}) {
     const code = String(moduleRow.code || "").trim().toLowerCase();
-    const routePath = portalModuleRoutePath(moduleRow);
-    const serviceCode = extractServiceCodeFromRoutePath(routePath);
-    const isActive = Boolean(moduleRow.is_active);
-    const granted = Boolean(moduleRow.granted);
-    const canOpen = Boolean(isActive && granted && routePath);
+    const serviceCode = extractServiceCodeFromRoutePath(portalModuleRoutePath(moduleRow));
+    const canOpen = Boolean(moduleRow.is_active && moduleRow.granted && portalModuleRoutePath(moduleRow));
     const known = MODULE_META[code] || {};
-    const status = moduleStatusMeta({ is_active: isActive, granted, route_path: routePath });
-    const title = String(moduleRow.label || known.title || code || "Module");
-    const subtitle = String(known.subtitle || (serviceCode ? "Service personnalise" : "Module de service IT"));
-    const systemVisualMarkup = renderSystemModuleCardVisual(code, status, {
-        canControl: isMonitoringPortalModule(moduleRow) && canOpen,
-    });
-    const customVisualMarkup = systemVisualMarkup ? "" : renderCustomModuleCardVisual(moduleRow, serviceCode);
-    const visualMarkup = systemVisualMarkup || customVisualMarkup;
-    const countLabel = moduleTileCountLabel(moduleRow, serviceCode);
-    const monitoringMetrics = isMonitoringPortalModule(moduleRow) ? portalMonitoringMetricsMarkup() : "";
-    const moduleColor = String(moduleRow?.color || findNoCodeService(serviceCode)?.color || "").trim();
-    const moduleColorStyle = /^#[0-9a-f]{6}$/i.test(moduleColor)
-        ? ` style="--dashboard-module-color:${escapeHtml(moduleColor)}"`
-        : "";
+    const monitoring = isMonitoringPortalModule(moduleRow);
+    const metrics = [];
+    const viewId=descriptor.id || code;
+    const scoped=Boolean(descriptor.view);
+    const nativeCount=['network_equipment','directory_agents'].includes(code);
+    const snapshot=portalOverviewSummary?.[viewId];
+    if (monitoring) {
+        const summary = state.monitoringSummary;
+        const types = Array.isArray(summary?.types) ? summary.types : [];
+        const status = scoped && Object.values(descriptor.view.filters || {}).some(Boolean) ? 'unavailable' : !state.monitoringSummaryLoaded ? "loading" : !summary ? "unavailable" : "ready";
+        metrics.push({ label: "hors ligne", value: status === "ready" ? types.reduce((n, row) => n + Number(row.offline || 0), 0) : null, status, action: "offline", attention: true });
+        metrics.push({ label: "équipements supervisés", value: status === "ready" ? types.reduce((n, row) => n + Number(row.total || 0), 0) : null, status });
+    } else if (["directory_agents", "directory_services", "service_emails"].includes(code) || moduleRow?.tile_config?.show_count !== false) {
+        const rawCount = snapshot?.status==='ready' ? snapshot.total : scoped || nativeCount || snapshot ? null : moduleRow.item_count;
+        metrics.push({ label: snapshot?.total_label || (code === "network_equipment" ? "équipements" : code==='directory_agents' ? 'agents au total' : customServiceTileEntityLabel(moduleRow, serviceCode, Number(rawCount))), value: rawCount,
+            ...(scoped || nativeCount || snapshot ? {status:snapshot?.status || portalOverviewSummaryStatus}: {}) });
+    }
+    for(const indicator of snapshot?.indicators || [])metrics.push({...indicator,action:indicator.id,status:'ready'});
+    return { id: viewId, title: String(moduleRow.label || known.title || code),
+        description: canOpen ? descriptor.view ? `Périmètre ${descriptor.view.label}` : String(known.subtitle || (serviceCode ? "Inventaire et fiches du module" : "Accéder à votre espace")) : "Module indisponible pour le moment.",
+        disabled: !canOpen, metrics,
+        color: portalModuleIdentity(moduleRow).color,
+        visualMarkup: renderModuleCardVisual(moduleRow),
+        data: { "module-code": code, "dashboard-section-id": descriptor.sectionId || '', "dashboard-card-active": String(Boolean(moduleRow.is_active)), "dashboard-card-technical": String(Boolean(moduleRow.is_technical)) },
+        primaryAction:{id:'open',label:`Ouvrir ${moduleRow.label || code}`},
+    };
+}
 
-    return `
-        <article class="dash-card panel ${canOpen ? "clickable" : ""} ${status.ghost ? "module-ghost" : ""} ${visualMarkup ? "system-module-card" : ""}" data-module-code="${escapeHtml(code)}" data-dashboard-card-id="${escapeHtml(code)}" data-dashboard-card-active="${isActive ? "true" : "false"}" data-dashboard-card-technical="${moduleRow?.is_technical ? "true" : "false"}"${moduleColorStyle}>
-            <div class="dash-card-title">${escapeHtml(title)}</div>
-            <div class="dash-card-sub">${escapeHtml(subtitle)}</div>
-            ${monitoringMetrics}
-            ${visualMarkup}
-            ${countLabel ? `<div class="dash-card-stats"><span class="meta-badge">${escapeHtml(countLabel)}</span></div>` : ""}
-        </article>
-    `;
+async function handleOverviewCardAction(id, action) {
+    const descriptor=portalOverviewLayout.views.find(view=>view.id===id);
+    const moduleRow = descriptor?.row || findPortalModuleByCode(id);
+    if (!moduleRow?.granted || !moduleRow.is_active) throw new Error("Ce module n'est pas disponible pour votre session.");
+    const indicator=portalOverviewSummary?.[id]?.indicators?.find(row=>row.id===action);
+    if(indicator?.disabled)return;
+    if (!["open", "offline"].includes(action) && !indicator) return;
+    if (action === "offline" && (!isMonitoringPortalModule(moduleRow) || !state.monitoringSummary)) return;
+    const indicatorView=indicator ? {...descriptor?.view,id:descriptor?.id || moduleRow.code,moduleCode:moduleRow.code,label:descriptor?.view?.label || moduleRow.label,
+        stateKey:`${descriptor?.id || moduleRow.code}:indicator:${indicator.id}`,
+        filters:{...descriptor?.view?.filters,...indicator.filters}} : null;
+    const navigated = await ensurePortalPageShell().navigation.navigate(descriptor?.id || moduleRow.code, { force: true,
+        ...(indicatorView?{onSelect:()=>openPortalModuleCard(moduleRow,indicatorView)}:{}) });
+    if (navigated !== false && action === "offline") nativeMonitoringModule?.setContext?.({ filter: "global", status: "offline", query: "" });
 }
 
 function ensurePortalDashboardEditor() {
@@ -11168,6 +10376,16 @@ function ensurePortalDashboardEditor() {
     }
     portalDashboardEditor = createEditor({
         scope: "portal",
+        overviewOnly: true,
+        getSections:()=>portalPageShell?.navigation.orderGroups(portalOverviewLayout.sections) || portalOverviewLayout.sections,
+        onSectionChanged:id=>{portalOverviewEntityCode=id==='all'?'':id;updatePortalPageShell();},
+        getHighlights:()=>portalOverviewLayout.views.flatMap(descriptor=>portalOverviewCardDefinition(descriptor.row,descriptor).metrics
+            .filter(metric=>metric.action && metric.attention && metric.value>0)
+            .map(metric=>({id:descriptor.id,sectionId:descriptor.sectionId,action:metric.action,
+                label:`${descriptor.view?.label || 'Services communs'} · ${descriptor.row.label} : ${metric.value} ${metric.label}`}))),
+        getSubject:()=>`${state.sessionSubject}:${state.token || ''}`,
+        onEditingChanged:editing=>ensurePortalPageShell().navigation.setEditing(editing),
+        onCardAction: handleOverviewCardAction,
         grid: cardsGrid,
         layoutTarget: portalPanel,
         tilesToggleButton: dashboardTilesToggle,
@@ -11175,7 +10393,7 @@ function ensurePortalDashboardEditor() {
         tilesToggleActionsContainer: dashboardActionsContainer,
         defaultTilesExpanded: true,
         editButton: dashboardEditButton,
-        loadPreferences: () => requestJson("/dashboard-preferences/portal"),
+        loadPreferences: () => requestJson("/dashboard-preferences/portal",{showGlobalLoading:false,errorPresentation:'inline'}),
         savePreferences: (payload) => requestJson("/dashboard-preferences/portal", {
             method: "PUT",
             body: JSON.stringify(payload),
@@ -11183,12 +10401,12 @@ function ensurePortalDashboardEditor() {
         }),
         getCardId: (card) => String(card?.dataset?.dashboardCardId || card?.dataset?.moduleCode || "").trim(),
         isCardActive: (_id, card) => String(card?.dataset?.dashboardCardActive || "false") === "true",
-        canToggleCardActive: (id) => Boolean(findPortalModuleByCode(id)?.can_deactivate),
-        canPinCard: () => true,
-        defaultCardPinned: (_id, card) => String(card?.dataset?.dashboardCardTechnical || "false") !== "true",
+        canToggleCardActive: (id) => Boolean((portalOverviewLayout.views.find(view=>view.id===id)?.row || findPortalModuleByCode(id))?.can_deactivate),
+        canPinCard: () => false,
+        defaultCardPinned: () => false,
         defaultCardHidden: (_id, card) => String(card?.dataset?.dashboardCardTechnical || "false") === "true",
         toggleCardActive: async (id) => {
-            const moduleRow = findPortalModuleByCode(id);
+            const moduleRow = portalOverviewLayout.views.find(view=>view.id===id)?.row || findPortalModuleByCode(id);
             if (!moduleRow) {
                 return;
             }
@@ -11208,6 +10426,7 @@ function ensurePortalDashboardEditor() {
 }
 
 function renderModuleCards(rows) {
+    if(portalModuleLoad)return;
     const visibleRows = (Array.isArray(rows) ? rows : [])
         .filter((row) => Boolean(row?.granted))
         .filter((row) => !["admin", "users_admin", "module_builder", "imprimantes", "comptes", "interventions"].includes(String(row?.code || "").trim().toLowerCase()));
@@ -11236,10 +10455,9 @@ function renderModuleCards(rows) {
         });
     }
     state.portalModules = modules;
-    refreshPortalSyncBadges().catch(() => {});
+    updatePortalPageShell();
     if (!modules.length) {
         state.portalModules = [];
-        refreshPortalSyncBadges().catch(() => {});
         stopPortalMonitoringSummaryRefresh();
         cardsGrid.innerHTML = `
             <article class="dash-card panel">
@@ -11252,79 +10470,118 @@ function renderModuleCards(rows) {
         `;
         return;
     }
-    cardsGrid.innerHTML = modules.map((moduleRow) => renderModuleCard(moduleRow)).join("");
+    portalOverviewLayout=window.NMPSharedUi.dashboard.entityViews(modules,state.navigationEntities || [],state.navigationAssignedModules);
+    ensurePortalDashboardEditor().renderCards(portalOverviewLayout.views.map(descriptor=>portalOverviewCardDefinition(descriptor.row,descriptor)));
     if (portalMonitoringModuleVisible()) {
         startPortalMonitoringSummaryRefresh();
     } else {
         stopPortalMonitoringSummaryRefresh();
     }
-    ensurePortalDashboardEditor().refresh()
-        .catch(() => {
-            ensurePortalDashboardEditor().decorateCards();
-        })
-        .finally(() => {
-            applyPortalModuleTileVisibility();
-        });
+    applyPortalModuleTileVisibility();
+}
+
+async function loadNavigationEntities() {
+    const subject = state.sessionSubject;
+    const token=state.token;
+    try {
+        const result = await requestJson("/navigation/entities",{cache:"no-store",showGlobalLoading:false,errorPresentation:'inline'});
+        if (state.sessionSubject === subject && state.token===token) {
+            state.navigationEntities = Array.isArray(result.entities) ? result.entities : [];
+            state.navigationAssignedModules = Array.isArray(result.assigned_module_codes) ? result.assigned_module_codes : undefined;
+        }
+    } catch { /* Preserve the last successful navigation while offline. */ }
+}
+
+async function loadPortalOverviewSummary() {
+    const subject=state.sessionSubject;
+    const token=state.token;
+    const version=++portalOverviewSummaryVersion;
+    if(!portalOverviewSummary)portalOverviewSummaryStatus='loading';
+    try {
+        const result=await requestJson('/dashboard/overview',{cache:'no-store',showGlobalLoading:false,errorPresentation:'inline'});
+        if(subject!==state.sessionSubject || token!==state.token || version!==portalOverviewSummaryVersion)return;
+        portalOverviewSummary=result.cards || {};portalOverviewSummaryStatus='unavailable';
+    }catch{if(subject===state.sessionSubject && token===state.token && version===portalOverviewSummaryVersion){portalOverviewSummaryStatus='unavailable';}}
+}
+
+async function openNavigationEntitiesManager() {
+    if (state.noCodeServiceEditor && !await confirmAbortNoCodeServiceEditor()) return;
+    state.noCodeServiceEditor = null;
+    state.activeNavigationView = null;
+    setActiveModuleMenuContext(null);
+    openModal("Entités et navigation",'<section data-shared-surface="workspace"><p role="status">Chargement…</p></section>',{inlineHost:"portal"});
+    await window.NMPNavigationEntities.mount({root:appModalBody,requestJson,onSaved:async()=>{
+        await loadNavigationEntities();await loadPortalOverviewSummary();renderModuleCards(state.moduleAccess);
+    }});
 }
 
 async function loadPortalModules(options = {}) {
     const forceRefresh = Boolean(options.forceRefresh);
-    if (!forceRefresh && state.moduleAccessLoaded) {
-        renderModuleCards(state.moduleAccess);
-        loadPortalMonitoringSummary({ forceRefresh: false })
-            .then(() => renderModuleCards(state.moduleAccess))
-            .catch(() => {});
-        return state.moduleAccess;
-    }
-    try {
-        // Module tiles are live, user-specific data.  A hard browser reload
-        // must not reuse a previous, partial module response for their icons
-        // or counters; the application refresh button uses this same path.
-        const modules = await requestJson("/auth/me/modules", { cache: "no-store" });
-        state.moduleAccess = Array.isArray(modules) ? modules : [];
-        state.moduleAccessLoaded = true;
-        state.monitoringSummaryLoaded = false;
-        renderModuleCards(state.moduleAccess);
-        loadPortalMonitoringSummary({ forceRefresh: true })
-            .then(() => renderModuleCards(state.moduleAccess))
-            .catch(() => {});
-        scheduleMonitoringPrewarm(state.moduleAccess);
-        return state.moduleAccess;
-    } catch (_error) {
-        state.moduleAccess = [];
-        state.moduleAccessLoaded = true;
-        state.monitoringSummaryLoaded = false;
-        const fallbackRows = [
-            {
-                code: "monitoring",
-                label: "Monitoring",
-                route_path: "/monitoring",
-                is_active: true,
-                granted: true,
-            },
-        ];
-        renderModuleCards(fallbackRows);
-        loadPortalMonitoringSummary({ forceRefresh: true })
-            .then(() => renderModuleCards(fallbackRows))
-            .catch(() => {});
-        scheduleMonitoringPrewarm(fallbackRows);
-        return state.moduleAccess;
-    }
+    const subject=state.sessionSubject,token=state.token;
+    if(portalModuleLoad?.subject===subject && portalModuleLoad.token===token)return portalModuleLoad.promise;
+    const version=++portalModuleLoadVersion;
+    const current=()=>subject===state.sessionSubject && token===state.token && version===portalModuleLoadVersion;
+    const editor=ensurePortalDashboardEditor();
+    const loading={subject,token,promise:null};portalModuleLoad=loading;
+    editor.setLoading(true);
+    loading.promise=(async()=>{
+        // Session restoration already supplies modules. Load the other sources
+        // in parallel, including preferences, before publishing a complete grid.
+        const modulesPromise=(!forceRefresh && state.moduleAccessLoaded
+            ? Promise.resolve(state.moduleAccess)
+            : requestJson('/auth/me/modules',{cache:'no-store',showGlobalLoading:false,errorPresentation:'inline'}))
+            .then(rows=>Array.isArray(rows)?rows:[])
+            .catch(()=>state.moduleAccessLoaded && current()?state.moduleAccess:[]);
+        const monitoringPromise=modulesPromise.then(modules=>{
+            if(current() && modules.some(row=>isMonitoringPortalModule(row) && row.granted && row.is_active))
+                return loadPortalMonitoringSummary({forceRefresh});
+        });
+        // Sync dates are independent of tile layout and must not delay it.
+        refreshPortalSyncBadges().catch(()=>{});
+        const [modules]=await Promise.all([modulesPromise,loadNavigationEntities(),loadPortalOverviewSummary(),
+            monitoringPromise,editor.prepare(),ensurePortalPageShell().navigation.refreshPreferences().catch(()=>{})]);
+        if(!current())return [];
+        state.moduleAccess=modules;state.moduleAccessLoaded=true;
+        portalModuleLoad=null;
+        renderModuleCards(modules);
+        scheduleMonitoringPrewarm(modules);
+        return modules;
+    })().finally(()=>{
+        if(portalModuleLoad===loading)portalModuleLoad=null;
+        if(current())editor.setLoading(false);
+    });
+    return loading.promise;
 }
 
 async function consumeModuleHashNavigation() {
     const routePath = window.location.hash || "";
+    if(new URLSearchParams(routePath.slice(1)).get('interface')==='edit'){
+        await beginPortalInterfaceEditing();return;
+    }
     const directoryKind = extractDirectoryKindFromRoutePath(routePath);
     const serviceCode = extractServiceCodeFromRoutePath(routePath);
     const systemModuleCode = extractSystemModuleCodeFromRoutePath(routePath);
+    const entityCode=new URLSearchParams(routePath.slice(1)).get('entity');
+    if(entityCode && !directoryKind && !serviceCode && !systemModuleCode){
+        if(!await ensurePortalPageShell().navigation.navigate(`entity-home:${entityCode}`,{history:'replace',force:true}))throw new Error('Cette entité n’est pas disponible pour votre session.');
+        return;
+    }
     if (!directoryKind && !serviceCode && !systemModuleCode) {
         return;
     }
-    const cleanUrl = `${window.location.pathname}${window.location.search}`;
-    if (window.history && typeof window.history.replaceState === "function") {
-        window.history.replaceState(null, document.title, cleanUrl);
-    }
     try {
+        const linkedModule = systemModuleCode ? findPortalModuleByCode(systemModuleCode)
+            : state.portalModules.find(row => directoryKind
+                ? extractDirectoryKindFromRoutePath(portalModuleRoutePath(row)) === directoryKind
+                : extractServiceCodeFromRoutePath(portalModuleRoutePath(row)) === serviceCode);
+        if (linkedModule && portalPageShell) {
+            const entity = new URLSearchParams(window.location.hash.slice(1)).get("entity");
+            const id = entity ? `entity:${entity}:${linkedModule.code}` : linkedModule.code;
+            if (!await portalPageShell.navigation.navigate(id, { history: "replace", force: true })) {
+                throw new Error("Ce module n’est pas disponible pour votre session.");
+            }
+            return;
+        }
         if (systemModuleCode) {
             const moduleRow = findPortalModuleByCode(systemModuleCode);
             if (!moduleRow) {
@@ -11339,6 +10596,10 @@ async function consumeModuleHashNavigation() {
     } catch (error) {
         openModal("Module non disponible", `<p class="muted">${escapeHtml(normalizeErrorMessage(error.message))}</p>`);
     }
+}
+
+async function beginPortalInterfaceEditing() {
+    if(await ensurePortalPageShell().navigation.navigate('home',{force:true})!==false)await ensurePortalDashboardEditor().setEditing(true);
 }
 
 async function loadAdministrationData(options = {}) {
@@ -11390,6 +10651,7 @@ function roleFormMarkup(role = null) {
         return shared.buildRoleFormMarkup({
             role,
             modules: state.adminData.modules || [],
+            navigationEntities: state.adminData.roleNavigationEntities,
             createFieldMarkup,
             escapeHtml,
         });
@@ -12823,6 +12085,9 @@ function createNoCodeServiceEditor(service = null) {
         icon: String(service?.icon || "").trim().toLowerCase(),
         color: String(service?.color || "").trim(),
         tile_config: {
+            ...(service?.tile_config || {}),
+            record_mail: {...noCodeRecordMailConfig(service)},
+            dashboard_indicators: (service?.tile_config?.dashboard_indicators || []).map(row=>({...row})),
             show_count: service?.tile_config?.show_count !== false,
             remote_access: service?.tile_config?.remote_access && typeof service.tile_config.remote_access === "object"
                 ? { ...service.tile_config.remote_access }
@@ -13309,6 +12574,13 @@ function syncNoCodeServiceEditorFromForm(form = document.getElementById("modal-s
         editor.color = /^#[0-9a-f]{6}$/i.test(String(colorInput.value || "")) ? String(colorInput.value).toLowerCase() : "";
     }
     const tileShowCountInput = form.querySelector('[name="service_tile_show_count"]');
+    const indicators=window.NMPSharedUi.dashboard.readIndicators(form);
+    if(indicators!==undefined)editor.tile_config={...editor.tile_config,dashboard_indicators:indicators};
+    const recordMailEnabled = form.querySelector('[name="service_record_mail_enabled"]');
+    if (recordMailEnabled instanceof HTMLInputElement) {
+        editor.tile_config = {...editor.tile_config,record_mail:{enabled:recordMailEnabled.checked,
+            template_code:String(form.querySelector('[name="service_record_mail_template"]')?.value || "").trim()}};
+    }
     if (tileShowCountInput instanceof HTMLInputElement) {
         editor.tile_config = {
             ...(editor.tile_config || {}),
@@ -13369,6 +12641,12 @@ function syncNoCodeServiceEditorFromForm(form = document.getElementById("modal-s
                 field_key: String(card.querySelector('[data-automation-field]')?.value || ""),
                 offset_days: Number(card.querySelector('[data-automation-offset]')?.value || 0),
                 value: String(card.querySelector('[data-automation-value]')?.value || ""),
+                ...(card.querySelector('[data-automation-trigger]')?.value === "mail_followup" ? {
+                    calendar: card.querySelector('[data-automation-calendar]')?.value || "fr_national",
+                    timezone: "Europe/Paris",
+                    not_before: existing?.trigger?.type !== "mail_followup" ? new Date().toISOString()
+                        : card.querySelector('[data-automation-scope]')?.value === "all" ? "" : existing?.trigger?.not_before || new Date().toISOString(),
+                } : {}),
             },
             conditions: Array.from(card.querySelectorAll('[data-automation-condition]')).map((row) => ({
                 field_key: String(row.querySelector('[data-condition-field]')?.value || ""),
@@ -13385,6 +12663,10 @@ function syncNoCodeServiceEditorFromForm(form = document.getElementById("modal-s
                 recipient_value: String(row.querySelector('[data-action-recipient-value]')?.value || ""),
                 relation_id: String(row.querySelector('[data-action-relation-id], [name="linked_relation"]')?.value || ""),
                 linked_record_id: String(row.querySelector('[data-action-linked-record-id]')?.value || ""),
+                ...(row.querySelector('[data-action-type]')?.value === "request_mail_reminder" ? {
+                    document_field_key: row.querySelector('[data-reminder-document-field]')?.value || "",
+                    template_code: row.querySelector('[data-reminder-template]')?.value || "",
+                } : {}),
                 ...readLinkedRecordAction(row),
                 ...(row.querySelector('[data-action-type]')?.value === "set_field_from_event" ? {
                     event_value_key: card.querySelector("[data-automation-trigger]")?.value === existing?.trigger?.type
@@ -13532,7 +12814,7 @@ function renderNoCodeServiceEditorShell() {
         top: Number(element.scrollTop || 0),
         left: Number(element.scrollLeft || 0),
     })).filter((position) => position.key);
-    modalBody.innerHTML = buildNoCodeServiceEditorMarkup();
+    window.NMPSharedUi.shell.replaceContent(modalBody, buildNoCodeServiceEditorMarkup());
     renderNoCodeServiceEditor();
     restoreNoCodeAutomationAccordionState();
     relationScrollPositions.forEach(({ key, top, left }) => {
@@ -13721,40 +13003,8 @@ function buildNoCodeServiceWizardStepsMarkup(activeStep) {
 }
 
 function buildNoCodeServiceIconGalleryMarkup(editor) {
-    const selectedIcon = normalizeServiceIconCode(editor?.icon || "");
-    const color = /^#[0-9a-f]{6}$/i.test(String(editor?.color || "")) ? String(editor.color) : "#64748b";
-    const buttons = SERVICE_ICON_LIBRARY.map((icon) => {
-        const isSelected = String(icon.code || "") === selectedIcon;
-        const iconMarkup = icon.code ? renderServiceIconSvg(icon.code) : '<span class="no-code-service-icon-none">-</span>';
-        return `
-            <button class="service-icon-choice ${isSelected ? "is-selected" : ""}" type="button"
-                data-action="service:icon:select"
-                data-service-icon="${escapeHtml(String(icon.code || ""))}"
-                aria-pressed="${isSelected ? "true" : "false"}"
-                title="${escapeHtml(icon.label)}">
-                ${iconMarkup}
-                <span>${escapeHtml(icon.label)}</span>
-            </button>
-        `;
-    }).join("");
-    return `
-        <section class="no-code-service-icon-section" style="--service-icon-color:${escapeHtml(color)}">
-            <div class="type-schema-fields-head">
-                <div>
-                    <h3>Icone de tuile</h3>
-                    <p class="muted">Optionnel, utilise pour harmoniser les tuiles du portail.</p>
-                </div>
-                <label class="service-color-picker"><span>Couleur associée au module</span><input name="service_color" type="color" value="${escapeHtml(color)}" aria-label="Couleur associée au module"></label>
-                <div class="service-icon-preview" aria-hidden="true">
-                    ${renderServiceIconSvg(selectedIcon) || '<span class="no-code-service-icon-none">-</span>'}
-                </div>
-            </div>
-            <input name="service_icon" type="hidden" value="${escapeHtml(selectedIcon)}">
-            <div class="service-icon-gallery">
-                ${buttons}
-            </div>
-        </section>
-    `;
+    return window.NMPSharedUi.formControls.createIconPickerMarkup({value:editor?.icon || "",color:editor?.color || "",
+        name:"service_icon",colorName:"service_color",action:"service:icon:select",dataKey:"service_icon"});
 }
 
 function buildNoCodeServiceIdentityStepMarkup(editor) {
@@ -13801,7 +13051,7 @@ function buildNoCodeServiceIdentityStepMarkup(editor) {
                     <label class="check-field">
                         <input name="service_is_technical" type="checkbox" ${editor.is_technical ? "checked" : ""}>
                         <span>Module technique</span>
-                        <small>Actif pour les relations, mais masque par defaut sur le dashboard. Il peut etre affiche manuellement depuis la personnalisation du dashboard.</small>
+                        <small>Actif pour les relations et administrable dans Gestion des modules ; masqué dans les menus et la vue d’ensemble.</small>
                     </label>
                     <label class="check-field">
                         <input name="service_is_active" type="checkbox" ${(editor.is_technical || editor.is_active) ? "checked" : ""} ${editor.is_technical ? "disabled" : ""}>
@@ -13816,6 +13066,7 @@ function buildNoCodeServiceIdentityStepMarkup(editor) {
                         <input name="service_tile_show_count" type="checkbox" ${editor.tile_config?.show_count !== false ? "checked" : ""}>
                         <span>Afficher le nombre de fiches sur la tuile</span>
                     </label>
+                    ${window.NMPSharedUi.dashboard.createIndicatorEditorMarkup(editor.fields || [],editor.tile_config?.dashboard_indicators || [])}
                     <label class="check-field">
                         <input name="service_remote_enabled" type="checkbox" ${remoteEnabled ? "checked" : ""}>
                         <span>Acces distant depuis la fiche</span>
@@ -14179,7 +13430,8 @@ function renderNoCodeServiceDocumentsTreeView() {
     const entries = Array.isArray(editor.tile_config?.documents?.entries) ? editor.tile_config.documents.entries : [];
     const roots = Array.isArray(editor.storageRoots) ? editor.storageRoots : [];
     const fields = Array.isArray(editor.fields) ? editor.fields : [];
-    const tree = new window.NMPSharedUi.treeView.SharedTreeView({
+    class ServiceDocumentDefinitionsTreeView extends window.NMPSharedUi.treeView.SharedTreeView {}
+    const tree = new ServiceDocumentDefinitionsTreeView({
         headElement: head, bodyElement: body, renderHead: false, getRows: () => entries,
         getRowKey: (_row, index) => String(index),
         getColumns: () => [
@@ -15826,6 +15078,7 @@ function buildNoCodeServiceRecapStepMarkup(editor) {
             <p class="muted">${escapeHtml([
                 editor.is_technical ? "Module technique (tuile masquee par defaut)" : (editor.is_active ? "Service actif" : "Service inactif"),
                 `${fields.length} champ(s)`,
+                noCodeRecordMailConfig({tile_config:editor.tile_config}).enabled ? "Courriers depuis les fiches activés" : "Courriers depuis les fiches désactivés",
                 hiddenFieldsCount ? `${hiddenFieldsCount} champ(s) supplementaire(s) masque(s) dans l'apercu` : "",
                 editor.child_enabled ? `Sous-liste: ${editor.child_label || "Elements lies"}` : "",
             ].filter(Boolean).join(" | "))}</p>
@@ -15932,7 +15185,7 @@ function noCodeAutomationTriggerSettings(triggerType) {
     return {
         usesField: ["document_linked", "date", "threshold", "field_changed"].includes(type),
         usesValue: type === "threshold",
-        usesOffset: type === "date",
+        usesOffset: ["date", "mail_followup"].includes(type),
     };
 }
 
@@ -15962,14 +15215,23 @@ function noCodeAutomationTriggerFieldOptions(editor, triggerType, selectedFieldK
     };
 }
 
-function noCodeAutomationMailTemplates(editor) {
+function noCodeAutomationMailTemplates(editor, { approval = false } = {}) {
     const serviceCode = String(editor?.code || "").trim().toLowerCase();
     return (Array.isArray(editor?.notificationTemplates) ? editor.notificationTemplates : []).filter((row) => {
         const moduleCode = String(row?.module_code || "").trim().toLowerCase();
         const taskType = String(row?.task_type || "").trim().toLowerCase();
+        if (approval) return row?.is_active !== false && moduleCode === serviceCode && taskType === "record:preview";
         return row?.is_active !== false && (!moduleCode || moduleCode === serviceCode)
             && !taskType.startsWith("provider:") && !["monitoring:status_change", "record:preview"].includes(taskType);
     });
+}
+
+function noCodeReminderTemplateOptions(editor, selectedCode) {
+    const options = noCodeAutomationMailTemplates(editor, { approval: true }).map(template => ({ value: template.code, label: template.label }));
+    if (selectedCode && !options.some(option => option.value === selectedCode)) {
+        options.push({ value: selectedCode, label: "Modèle configuré (indisponible dans ce catalogue)" });
+    }
+    return [{ value: "", label: "L’utilisateur choisira le modèle" }, ...options];
 }
 
 function linkedActionRelations(editor) {
@@ -16100,8 +15362,8 @@ function readLinkedRecordAction(row) {
         existing_values: row.querySelector('[name="linked_values"]')?.value.split("\n").map(value => value.trim()).filter(Boolean) || Array.from(row.querySelectorAll('[name="linked_allowed"]:checked'), input => input.value) };
 }
 
-const triggerLabels = { mail_prepared: "Brouillon de courrier préparé", mail_sent: "Envoi du courrier confirmé", record_created: "Nouvelle fiche", record_updated: "Fiche modifiee", field_changed: "Champ modifie", date: "Echeance", threshold: "Seuil", relation_created: "Relation ajoutee", relation_deleted: "Relation retiree", document_linked: "Document lié", import_completed: "Import", synchronization_completed: "Synchronisation", inactivity: "Inactivite" };
-const actionLabels = { write_linked_record: "Créer ou mettre à jour une fiche liée", set_field: "modifier un champ", set_field_from_event: "préremplir depuis l'événement", notify: "notifier", email: "envoyer un e-mail", create_task: "creer une tache", add_relation: "ajouter une relation", remove_relation: "retirer une relation" };
+const triggerLabels = { mail_followup: "Suivi après un courrier envoyé", mail_prepared: "Brouillon de courrier préparé", mail_sent: "Envoi du courrier confirmé", record_created: "Nouvelle fiche", record_updated: "Fiche modifiee", field_changed: "Champ modifie", date: "Echeance", threshold: "Seuil", relation_created: "Relation ajoutee", relation_deleted: "Relation retiree", document_linked: "Document lié", import_completed: "Import", synchronization_completed: "Synchronisation", inactivity: "Inactivite" };
+const actionLabels = { request_mail_reminder: "Proposer une relance à valider", write_linked_record: "Créer ou mettre à jour une fiche liée", set_field: "modifier un champ", set_field_from_event: "préremplir depuis l'événement", notify: "notifier", email: "envoyer un e-mail", create_task: "creer une tache", add_relation: "ajouter une relation", remove_relation: "retirer une relation" };
 
 function describeAutomationRule(editor, trigger, conditions, actions) {
     const fieldLabel = (key, fields = editor.fields || []) => fields.find(field => field.field_key === key)?.label || key || "";
@@ -16114,6 +15376,7 @@ function describeAutomationRule(editor, trigger, conditions, actions) {
     }
     if (trigger.type === "threshold" && String(trigger.value ?? "") !== "") title += ` ${operators[trigger.operator || "greater_than"] || ""} ${trigger.value}`;
     if (trigger.type === "date" && Number(trigger.offset_days)) title += ` (${Math.abs(trigger.offset_days)} j ${trigger.offset_days < 0 ? "avant" : "après"})`;
+    if (trigger.type === "mail_followup") title += ` · J+${trigger.offset_days || 7} ouvrés${trigger.calendar === "weekdays" ? "" : ", hors jours fériés français"}`;
     if (trigger.type === "inactivity" && trigger.days) title += ` · ${trigger.days} jours`;
     if (trigger.relation_id) title += " · " + (relationFor(trigger.relation_id)?.display_label || trigger.relation_id);
     const tests = conditions.filter(c => c.field_key).map(c =>
@@ -16121,6 +15384,10 @@ function describeAutomationRule(editor, trigger, conditions, actions) {
     const effects = actions.map(action => {
         const label = actionLabels[action.type] || "Action";
         if (action.type === "show_information") return action.value || "Afficher une information";
+        if (action.type === "request_mail_reminder") {
+            const entry = noCodeRecordDocumentEntries({ tile_config: editor.tile_config }).find(item => noCodeServiceDocumentFieldKey(item) === action.document_field_key);
+            return `Proposer une relance à valider · arrêt à réception de ${entry?.label || fieldLabel(action.document_field_key) || "la rubrique à choisir"}`;
+        }
         const field = fieldLabel(action.field_key);
         if (action.type === "set_field" && field) return `${field} → ${action.value || "valeur vide"}`;
         if (action.type === "set_field_from_event" && field) {
@@ -16178,8 +15445,16 @@ function buildCompactNoCodeServiceAutomationsStepMarkup(editor) {
             ? `<label class="field"><span>Valeur du seuil</span><input data-automation-value type="number" value="${escapeHtml(String(trigger.value || ""))}"></label>`
             : "";
         const triggerOffsetControl = triggerSettings.usesOffset
-            ? `<label class="field"><span>Decalage (jours)</span><input data-automation-offset type="number" value="${escapeHtml(String(trigger.offset_days || 0))}"></label>`
+            ? `<label class="field"><span>${trigger.type === "mail_followup" ? "Délai (jours ouvrés)" : "Decalage (jours)"}</span><input data-automation-offset type="number" value="${escapeHtml(String(trigger.offset_days || (trigger.type === "mail_followup" ? 7 : 0)))}"></label>${trigger.type === "mail_followup" ? window.NMPSharedUi.createFieldMarkup({ key: "reminder_calendar", label: "Calendrier (heure de Paris)", inputType: "select", value: trigger.calendar || "fr_national", data: { automation_calendar: "" }, options: [{ value: "fr_national", label: "Lundi–vendredi, hors jours fériés nationaux français" }, { value: "weekdays", label: "Lundi–vendredi" }] }) : ""}`
             : "";
+        const triggerScopeControl = trigger.type === "mail_followup" ? window.NMPSharedUi.createFieldMarkup({
+            key: "reminder_scope", label: "Courriers concernés", inputType: "select",
+            value: trigger.not_before ? "new" : "all", data: { automation_scope: "" },
+            options: [
+                { value: "new", label: "Depuis l’activation de la règle" },
+                { value: "all", label: "Inclure aussi les courriers déjà envoyés" },
+            ],
+        }) : "";
         const conditions = Array.isArray(rule?.conditions) ? rule.conditions : [];
         const actions = Array.isArray(rule?.actions) && rule.actions.length ? rule.actions : [{ type: "notify" }];
         const summary = describeAutomationRule(editor, trigger, conditions, actions);
@@ -16228,7 +15503,8 @@ function buildCompactNoCodeServiceAutomationsStepMarkup(editor) {
                 ? '<p class="muted">Destinataires définis dans Gestion des rôles : « Recevoir les notifications de suivi » et lecture du module. Adresse issue de l’annuaire Agents. Sans destinataire valide, la notification sera bloquée.</p>'
                 : window.NMPSharedUi.createFieldMarkup({ key: "recipient_value", label: "Adresse, utilisateur, rôle ou champ", value: String(action?.recipient_value || ""), data: { action_recipient_value: "" } })}`;
             const relationSettings = `<label class="field"><span>Relation</span><input data-action-relation-id value="${escapeHtml(String(action?.relation_id || ""))}" placeholder="ID relation"></label><label class="field"><span>Fiche liee</span><input data-action-linked-record-id value="${escapeHtml(String(action?.linked_record_id || ""))}" placeholder="ID fiche"></label>`;
-            const actionSettings = type === "show_information" ? `<label class="field"><span>Message à afficher</span><textarea data-action-value>${escapeHtml(currentValue)}</textarea></label>`
+            const actionSettings = type === "request_mail_reminder" ? `${window.NMPSharedUi.createFieldMarkup({ key: "reminder_document", label: "Arrêter les relances à réception de", inputType: "select", value: action.document_field_key || "", data: { reminder_document_field: "" }, options: [{ value: "", label: "Choisir une rubrique documentaire" }, ...noCodeRecordDocumentEntries(editor).map(entry => ({ value: noCodeServiceDocumentFieldKey(entry), label: entry.label || noCodeServiceDocumentFieldKey(entry) }))] })}${window.NMPSharedUi.createFieldMarkup({ key: "reminder_template", label: "Modèle proposé pour la relance", inputType: "select", value: action.template_code || "", data: { reminder_template: "" }, options: noCodeReminderTemplateOptions(editor, action.template_code || "") })}<p class="muted">Le suivi proposera une relance à valider et notifiera les utilisateurs abonnés au module. Aucun courrier externe ne part automatiquement. Ajoutez les conditions qui arrêtent le suivi (réception, annulation…).</p>`
+                : type === "show_information" ? `<label class="field"><span>Message à afficher</span><textarea data-action-value>${escapeHtml(currentValue)}</textarea></label>`
                 : type === "set_field" ? fieldSettings
                 : type === "write_linked_record" ? linkedRecordActionFields(editor, action)
                 : type === "set_field_from_event" ? eventFieldSettings
@@ -16236,11 +15512,25 @@ function buildCompactNoCodeServiceAutomationsStepMarkup(editor) {
                     : type === "create_task" ? `${recipientSettings}<label class="field"><span>Echeance</span><input data-action-value value="${escapeHtml(String(action?.value || ""))}" placeholder="Date ou delai"></label>`
                         : type === "add_relation" || type === "remove_relation" ? relationSettings
                             : recipientSettings;
-            return `<details data-automation-action data-action-kind="${escapeHtml(type)}" class="automation-action-card" ${actionIndex === 0 ? "open" : ""}><summary><span><strong>Action ${actionIndex + 1}</strong><small>${escapeHtml(actionSummary)}</small></span>${deleteButton("service:automation:remove-action", { rule_index: index, action_index: actionIndex }, "Supprimer l'action")}</summary><div class="automation-action-content"><div class="automation-compact-row"><select data-action-type>${(["document_linked","field_changed","record_created","record_updated"].includes(trigger.type) || type === "show_information") ? `<option value="show_information" ${type === "show_information" ? "selected" : ""}>Afficher une information</option>` : ""}<option value="write_linked_record" ${type === "write_linked_record" ? "selected" : ""}>Créer ou mettre à jour une fiche liée</option><option value="set_field" ${type === "set_field" ? "selected" : ""}>Modifier un champ</option><option value="set_field_from_event" ${type === "set_field_from_event" ? "selected" : ""}>Préremplir depuis l’événement</option><option value="notify" ${type === "notify" ? "selected" : ""}>Notification interne</option><option value="email" ${type === "email" ? "selected" : ""}>E-mail</option><option value="create_task" ${type === "create_task" ? "selected" : ""}>Creer une tache</option><option value="add_relation" ${type === "add_relation" ? "selected" : ""}>Ajouter relation</option><option value="remove_relation" ${type === "remove_relation" ? "selected" : ""}>Retirer relation</option></select></div><div class="automation-compact-grid">${actionSettings}</div></div></details>`;
+            return `<details data-automation-action data-action-kind="${escapeHtml(type)}" class="automation-action-card" ${actionIndex === 0 ? "open" : ""}><summary><span><strong>Action ${actionIndex + 1}</strong><small>${escapeHtml(actionSummary)}</small></span>${deleteButton("service:automation:remove-action", { rule_index: index, action_index: actionIndex }, "Supprimer l'action")}</summary><div class="automation-action-content"><div class="automation-compact-row"><select data-action-type>${(["document_linked","field_changed","record_created","record_updated"].includes(trigger.type) || type === "show_information") ? `<option value="show_information" ${type === "show_information" ? "selected" : ""}>Afficher une information</option>` : ""}<option value="request_mail_reminder" ${type === "request_mail_reminder" ? "selected" : ""}>${escapeHtml(actionLabels.request_mail_reminder)}</option><option value="write_linked_record" ${type === "write_linked_record" ? "selected" : ""}>Créer ou mettre à jour une fiche liée</option><option value="set_field" ${type === "set_field" ? "selected" : ""}>Modifier un champ</option><option value="set_field_from_event" ${type === "set_field_from_event" ? "selected" : ""}>Préremplir depuis l’événement</option><option value="notify" ${type === "notify" ? "selected" : ""}>Notification interne</option><option value="email" ${type === "email" ? "selected" : ""}>E-mail</option><option value="create_task" ${type === "create_task" ? "selected" : ""}>Creer une tache</option><option value="add_relation" ${type === "add_relation" ? "selected" : ""}>Ajouter relation</option><option value="remove_relation" ${type === "remove_relation" ? "selected" : ""}>Retirer relation</option></select></div><div class="automation-compact-grid">${actionSettings}</div></div></details>`;
         }).join("");
-        return `<details data-automation-rule="${escapeHtml(String(rule?.id || index + 1))}" class="automation-rule-accordion" ${index === 0 ? "open" : ""}><summary><span><strong>${escapeHtml(summary.title)}</strong><small>${escapeHtml(summary.description)}</small></span>${deleteButton("service:automation:remove", { rule_index: index }, "Supprimer la regle")}</summary><div class="automation-rule-content"><details class="automation-section" open><summary>Quand</summary><div class="automation-compact-grid"><label class="field"><span>Declencheur</span><select data-automation-trigger>${Object.entries(triggerLabels).map(([value, label]) => `<option value="${value}" ${trigger.type === value ? "selected" : ""}>${label}</option>`).join("")}</select></label><label class="field"><span>Champ concerne</span><select data-automation-field ${triggerFieldOptions.usesField ? "" : "disabled"}>${triggerFieldOptions.markup}</select></label>${triggerValueControl}${triggerOffsetControl}</div></details><details class="automation-section"><summary>Si <small>${conditions.length ? `${conditions.length} condition(s)` : "aucune condition"}</small></summary>${conditionsMarkup}<button type="button" class="toolbar-btn automation-add-row" data-action="service:automation:add-condition" data-rule-index="${index}">Ajouter une condition</button></details><details class="automation-section" open><summary>Alors <small>${actions.length} action(s)</small></summary>${actionsMarkup}<button type="button" class="toolbar-btn automation-add-action" data-action="service:automation:add-action" data-rule-index="${index}">Ajouter une action</button></details></div></details>`;
+        return `<details data-automation-rule="${escapeHtml(String(rule?.id || index + 1))}" class="automation-rule-accordion" ${index === 0 ? "open" : ""}><summary><span><strong>${escapeHtml(summary.title)}</strong><small>${escapeHtml(summary.description)}</small></span>${deleteButton("service:automation:remove", { rule_index: index }, "Supprimer la regle")}</summary><div class="automation-rule-content"><details class="automation-section" open><summary>Quand</summary><div class="automation-compact-grid"><label class="field"><span>Declencheur</span><select data-automation-trigger>${Object.entries(triggerLabels).map(([value, label]) => `<option value="${value}" ${trigger.type === value ? "selected" : ""}>${label}</option>`).join("")}</select></label><label class="field"><span>Champ concerne</span><select data-automation-field ${triggerFieldOptions.usesField ? "" : "disabled"}>${triggerFieldOptions.markup}</select></label>${triggerValueControl}${triggerOffsetControl}${triggerScopeControl}</div></details><details class="automation-section"><summary>Si <small>${conditions.length ? `${conditions.length} condition(s)` : "aucune condition"}</small></summary>${conditionsMarkup}<button type="button" class="toolbar-btn automation-add-row" data-action="service:automation:add-condition" data-rule-index="${index}">Ajouter une condition</button></details><details class="automation-section" open><summary>Alors <small>${actions.length} action(s)</small></summary>${actionsMarkup}<button type="button" class="toolbar-btn automation-add-action" data-action="service:automation:add-action" data-rule-index="${index}">Ajouter une action</button></details></div></details>`;
     }).join("");
-    return `<section class="modal-section automation-editor"><div class="type-schema-fields-head"><div><h3>Automatisations</h3><p class="muted">Commencez simplement par un declencheur et une action. Les conditions sont facultatives.</p></div><button type="button" class="primary-btn" data-action="service:automation:add">Ajouter une regle</button></div><div class="inventory-row-actions automation-presets"><span class="muted">Préréglages :</span><button type="button" class="toolbar-btn" data-action="service:automation:preset" data-preset="date">Echeance a venir</button><button type="button" class="toolbar-btn" data-action="service:automation:preset" data-preset="status">Changement de statut</button><button type="button" class="toolbar-btn" data-action="service:automation:preset" data-preset="threshold">Seuil</button><button type="button" class="toolbar-btn" data-action="service:automation:preset" data-preset="created">Nouvelle fiche</button></div><div class="automation-rule-list">${cards || '<p class="muted automation-empty">Aucune regle configuree. Ajoutez une regle ou choisissez un prereglage.</p>'}</div></section>`;
+    return `<section class="modal-section automation-editor"><div class="type-schema-fields-head"><div><h3>Automatisations</h3><p class="muted">Commencez simplement par un declencheur et une action. Les conditions sont facultatives.</p></div><button type="button" class="primary-btn" data-action="service:automation:add">Ajouter une regle</button></div><div class="inventory-row-actions automation-presets"><span class="muted">Préréglages :</span><button type="button" class="toolbar-btn" data-action="service:automation:preset" data-preset="date">Echeance a venir</button>${createActionButtonMarkup({ preset: "secondary", type: "button", action: "service:automation:preset", label: actionLabels.request_mail_reminder, data: { preset: "reminder" } })}<button type="button" class="toolbar-btn" data-action="service:automation:preset" data-preset="status">Changement de statut</button><button type="button" class="toolbar-btn" data-action="service:automation:preset" data-preset="threshold">Seuil</button><button type="button" class="toolbar-btn" data-action="service:automation:preset" data-preset="created">Nouvelle fiche</button></div><div class="automation-rule-list">${cards || '<p class="muted automation-empty">Aucune regle configuree. Ajoutez une regle ou choisissez un prereglage.</p>'}</div></section>`;
+}
+
+function buildNoCodeServiceRecordMailMarkup(editor) {
+    const config = noCodeRecordMailConfig({tile_config:editor.tile_config});
+    const templates = noCodeAutomationMailTemplates(editor,{approval:true});
+    const choices = [{value:"",label:"L’utilisateur choisira le modèle"},...templates.map(row=>({value:row.code,label:row.label}))];
+    if (config.template_code && !templates.some(row=>row.code === config.template_code)) choices.push({value:config.template_code,label:"Modèle configuré indisponible — choisissez un modèle actif"});
+    const canManage = Boolean(editor.code && hasGlobalAdminRole());
+    return window.NMPSharedUi.formControls.createFormSectionMarkup({title:"Courriers depuis les fiches",description:"Active le composeur de courrier pour ce module. Chaque envoi exige une validation humaine ; le transport SMTP reste celui de l’application.",fields:[
+        window.NMPSharedUi.createFieldMarkup({key:"service_record_mail_enabled",label:"Autoriser la préparation de courriers depuis les fiches",inputType:"checkbox",checked:config.enabled,uncheckedValue:null}),
+        window.NMPSharedUi.createFieldMarkup({key:"service_record_mail_template",label:"Modèle proposé par défaut",inputType:"select",value:config.template_code,options:choices}),
+        `<div class="modal-actions">${createActionButtonMarkup({action:"service:mail-template:create",label:"Créer un modèle de courrier",disabled:!canManage})}${createActionButtonMarkup({action:"service:mail-template:edit",label:"Personnaliser le modèle sélectionné",disabled:!canManage || !templates.some(row=>row.code === config.template_code)})}</div>`,
+        `<p class="muted">${!editor.code ? "Enregistrez le module avant de créer ses modèles." : !hasGlobalAdminRole() ? "La création et la modification des modèles nécessitent les droits de configuration des notifications." : "Les modèles restent rattachés à ce module dans le catalogue partagé de messages."}${templates.length ? "" : " Aucun modèle de courrier actif n’est disponible pour ce module."}</p>`,
+    ]});
 }
 
 function buildNoCodeServiceWizardContentMarkup(editor, activeStep) {
@@ -16251,7 +15541,7 @@ function buildNoCodeServiceWizardContentMarkup(editor, activeStep) {
         return buildNoCodeServiceDocumentsStepMarkup(editor);
     }
     if (activeStep === 4) {
-        return `${buildCompactNoCodeServiceAutomationsStepMarkup(editor)}${buildNoCodeConditionalValidationsMarkup(editor)}`;
+        return `${buildNoCodeServiceRecordMailMarkup(editor)}${buildCompactNoCodeServiceAutomationsStepMarkup(editor)}${buildNoCodeConditionalValidationsMarkup(editor)}`;
     }
     if (activeStep === 5) {
         return buildNoCodeServiceRelationsStepMarkup(editor);
@@ -16419,7 +15709,7 @@ function renderNoCodeServiceEditor() {
         const hasPreview = Boolean(preview && Array.isArray(preview.fields) && preview.fields.length > 0);
         previewWrap.hidden = !hasPreview && !hasAdSource;
         if (hasAdSource) {
-            previewWrap.innerHTML = buildServiceActiveDirectorySourceMarkup(editor);
+            window.NMPSharedUi.shell.replaceContent(previewWrap, buildServiceActiveDirectorySourceMarkup(editor));
         } else if (hasPreview) {
             const sourceHeaders = Array.isArray(preview.sourceHeaders) ? preview.sourceHeaders : [];
             const sourceRowsPreview = Array.isArray(preview.sourceRowsPreview) ? preview.sourceRowsPreview : [];
@@ -16535,7 +15825,7 @@ function buildNoCodeServiceEditorMarkup() {
     }
     const activeStep = currentNoCodeServiceWizardStep();
     return `
-        <form id="modal-service-form" class="modal-form no-code-service-wizard" data-edit-code="${escapeHtml(editor.code)}" data-current-step="${activeStep}">
+        <form id="modal-service-form" class="modal-form no-code-service-wizard" data-shared-surface="workspace" data-edit-code="${escapeHtml(editor.code)}" data-current-step="${activeStep}">
             <div class="no-code-service-wizard-shell">
                 ${buildNoCodeServiceWizardStepsMarkup(activeStep)}
                 <div class="no-code-service-wizard-content">
@@ -17453,7 +16743,7 @@ function clearNoCodeServiceRecordsFilters(context) {
     if (!context) {
         return;
     }
-    context.quickFilters = defaultNoCodeRecordQuickFilters(context.service || null);
+    context.quickFilters = {...defaultNoCodeRecordQuickFilters(context.service || null),...(context.openingFilters || {})};
     context.linkedQuickFilters = {};
     context.searchQuery = "";
     context.selectedRecordKeys = [];
@@ -18398,8 +17688,9 @@ function noCodeRelationSummaryChipMarkup(item) {
     const linkedServiceCode = String(item?.linkedServiceCode || "").trim().toLowerCase();
     const recordId = String(item?.recordId || "").trim();
     const linkedService = findNoCodeRelationEntity(linkedServiceCode);
-    const color = linkedServiceCode === "utilisateurs" ? "#2563eb" : String(linkedService?.color || "").trim();
+    const color = noCodeRelationModuleColor(linkedService, linkedServiceCode);
     const colorStyle = /^#[0-9a-f]{6}$/i.test(color) ? ` style="--relation-chip-color:${escapeHtml(color)}"` : "";
+    const mark = window.NMPSharedIcons.mark({...window.NMPSharedIcons.moduleIdentity({...linkedService,code:linkedServiceCode}),color});
     const parts = Array.isArray(item?.parts) && item.parts.length
         ? item.parts
         : [{ label: "Élément", value: String(item?.label || item?.id || "").trim() }];
@@ -18407,13 +17698,13 @@ function noCodeRelationSummaryChipMarkup(item) {
     const historyClass = inactiveHistory ? " is-inactive-history" : "";
     const historyBadge = inactiveHistory ? '<span class="relation-inactive-history-badge">Désactivé · historique</span>' : "";
     if (linkedServiceCode && recordId) {
-        return parts.map((part) => `<button class="relation-summary-chip is-clickable${historyClass}"${colorStyle} type="button"
+        return parts.map((part, index) => `<button class="relation-summary-chip is-clickable${historyClass}"${colorStyle} type="button"
             data-relation-summary-record
             data-linked-service-code="${escapeHtml(linkedServiceCode)}"
             data-record-id="${escapeHtml(recordId)}"
-            title="${inactiveHistory ? "Agent désactivé conservé dans l’historique" : "Consulter la fiche liée"}">${escapeHtml(String(part?.value || ""))}${historyBadge}</button>`).join("");
+            title="${inactiveHistory ? "Agent désactivé conservé dans l’historique" : "Consulter la fiche liée"}">${index === 0 ? mark : ""}${escapeHtml(String(part?.value || ""))}${historyBadge}</button>`).join("");
     }
-    return parts.map((part) => `<span class="relation-summary-chip${historyClass}"${colorStyle}>${escapeHtml(String(part?.value || ""))}${historyBadge}</span>`).join("");
+    return parts.map((part, index) => `<span class="relation-summary-chip${historyClass}"${colorStyle}>${index === 0 ? mark : ""}${escapeHtml(String(part?.value || ""))}${historyBadge}</span>`).join("");
 }
 
 function linkedRecordViewCacheKey(serviceCode, recordId) {
@@ -18945,7 +18236,7 @@ function refreshOpenNoCodeRecordEditorMarkup() {
     if (directoryForm instanceof HTMLFormElement && state.directoryRecordEditor) {
         const parent = directoryForm.parentElement;
         if (parent instanceof HTMLElement) {
-            parent.innerHTML = buildDirectoryRecordEditorMarkup();
+            window.NMPSharedUi.shell.replaceContent(parent, buildDirectoryRecordEditorMarkup());
         }
         return;
     }
@@ -18954,7 +18245,7 @@ function refreshOpenNoCodeRecordEditorMarkup() {
     }
     const parent = form.parentElement;
     if (parent instanceof HTMLElement) {
-        parent.innerHTML = buildNoCodeRecordEditorMarkup();
+        window.NMPSharedUi.shell.replaceContent(parent, buildNoCodeRecordEditorMarkup());
         renderNoCodeRecordDocumentTrees();
     }
 }
@@ -19609,7 +18900,8 @@ function renderNoCodeReadonlyRelationSummaryModal() {
     const body = document.getElementById("readonly-relation-summary-body");
     if (!(head instanceof HTMLElement) || !(body instanceof HTMLElement) || !window.NMPSharedUi?.treeView?.SharedTreeView) return;
     const rows = Array.isArray(context.rows) ? context.rows : [];
-    const tree = new window.NMPSharedUi.treeView.SharedTreeView({
+    class ReadonlyRelationSummaryTreeView extends window.NMPSharedUi.treeView.SharedTreeView {}
+    const tree = new ReadonlyRelationSummaryTreeView({
         headElement: head,
         bodyElement: body,
         renderHead: false,
@@ -19619,10 +18911,12 @@ function renderNoCodeReadonlyRelationSummaryModal() {
             {
                 key: "label",
                 label: "Fiche",
-                renderCell: (row) => `<button class="link-btn" type="button" data-action="service:record:readonly-relation-view" data-linked-service-code="${escapeHtml(String(row?.linkedServiceCode || ""))}" data-record-id="${escapeHtml(String(row?.recordId || row?.id || ""))}">${escapeHtml(noCodeRecordPrimaryLabel(findNoCodeRelationEntity(row?.linkedServiceCode), row?.record) || String(row?.label || "-"))}</button>`,
+                renderCell: () => "", actionIds:["view"],
             },
             { key: "details", label: "Informations", renderCell: (row) => escapeHtml((Array.isArray(row?.parts) ? row.parts : []).map((part) => String(part?.value || "")).filter(Boolean).join(" · ") || "-") },
         ],
+        rowActions: ([row]) => [{id:"view",columnOnly:true,presentation:"text",className:"link-btn",label:noCodeRecordPrimaryLabel(findNoCodeRelationEntity(row.linkedServiceCode),row.record)||row.label||"-"}],
+        onTreeAction: ({rows:[row]}) => openLinkedNoCodeRecordFromSummary(row.linkedServiceCode,row.recordId||row.id),
         onRowDoubleClick: (row) => openLinkedNoCodeRecordFromSummary(row?.linkedServiceCode, row?.recordId || row?.id),
     });
     tree.render();
@@ -20140,20 +19434,41 @@ function buildNoCodeRecordsBatchToolbarMarkup(context) {
     `;
 }
 
+function noCodeRecordRowActions(context, row) {
+    const code = context?.service?.code || "";
+    const update = hasNoCodeServicePermission(code, "update");
+    const quoteLocked = code === "demandes_de_devis" && (row?.values?.date_envoi || !["Brouillon", "À valider"].includes(row?.values?.statut));
+    return [
+        ...(Boolean(context?.service?.credentials_enabled) && hasNoCodeServicePermission(code, "credentials_view") && noCodeRecordHasStoredCredentialPassword(row)
+            ? [{ id: "credential-reveal", iconHtml: "&#128065;", title: "Afficher le mot de passe stocke" }] : []),
+        { id: "edit", icon: update ? "edit" : "open", title: update ? "Modifier" : "Consulter" },
+        ...(quoteLocked ? (row?.values?.statut !== "Annulée" && update ? [{ id: "cancel-quote", icon: "close", title: "Annuler la demande" }] : [])
+            : hasNoCodeServicePermission(code, "delete") ? [{ id: "delete", icon: "delete", title: "Supprimer", danger: true }] : []),
+    ];
+}
+
 function noCodeRecordBatchActions(context, rows) {
+    const code = context?.service?.code || "";
+    const update = hasNoCodeServicePermission(code, "update");
     const fieldActions = noCodeRecordColumns(context?.service || null)
         .filter((column) => String(column?.kind || "") === "list" && Boolean(column?.batch_editable))
         .map((column) => ({ id: `field:${String(column.field_key || "")}`, label: `Modifier ${String(column.label || column.field_key || "")}` }));
     const relationActions = noCodeRecordEditableRelationsForContext(context).length
         ? [{ id: "relation", label: "Assigner un élément lié" }]
         : [];
-    const allowDelete = context?.service?.code !== "demandes_de_devis" || rows.every(row =>
-        !row?.values?.date_envoi && ["Brouillon", "À valider"].includes(row?.values?.statut));
-    return [...fieldActions, ...relationActions, ...(allowDelete ? [{ id: "delete", label: "Supprimer la sélection", danger: true }] : [])];
+    const allowDelete = hasNoCodeServicePermission(code, "delete") && (code !== "demandes_de_devis" || rows.every(row =>
+        !row?.values?.date_envoi && ["Brouillon", "À valider"].includes(row?.values?.statut)));
+    return [...(update ? [...fieldActions, ...relationActions] : []), ...(allowDelete ? [{ id: "delete", label: "Supprimer la sélection", danger: true }] : [])];
 }
 
 async function handleNoCodeRecordTreeAction(context, actionId, rows = []) {
     const action = String(actionId || "");
+    if (action === "edit" && rows[0]) return openNoCodeRecordEditor(rows[0]);
+    if (action === "credential-reveal" && rows[0]) {
+        const payload = await revealNoCodeRecordCredentialPassword({ serviceCode: context?.service?.code, recordId: rows[0].id });
+        if (payload && !state.noCodeRecordEditor) await showRevealedCredentialPassword(payload.device_password);
+        return;
+    }
     if (action.startsWith("provider:") && rows.length === 1) {
         const record = rows[0];
         if (action === "provider:history") return openProviderRequestsModal(String(record?.id || ""));
@@ -20299,7 +19614,7 @@ function buildNoCodeRecordsPaginationMarkup(context) {
     const previousOffset = Math.max(0, offset - limit);
     const nextOffset = offset + limit;
     return `
-        <div class="inventory-row-actions no-code-records-pagination">
+        <div class="inventory-row-actions no-code-records-pagination shared-treeview-pagination">
             <span class="muted">${allRows ? `${escapeHtml(String(visibleCount))} résultat(s) / ${escapeHtml(String(total))} fiches chargées` : `${escapeHtml(String(start))}-${escapeHtml(String(end))} / ${escapeHtml(String(total))}`}</span>
             ${createActionButtonMarkup({
                 className: "toolbar-btn",
@@ -20623,44 +19938,18 @@ function renderNoCodeServiceRecordsTable() {
     }
 }
 
-function bindNoCodeServiceRecordsDoubleClick(context) {
-    const body = document.getElementById("service-records-body");
-    if (!(body instanceof HTMLElement) || body.dataset.recordDblclickBound === "1") {
-        return;
-    }
-    body.dataset.recordDblclickBound = "1";
-    body.addEventListener("dblclick", (event) => {
-        const target = event.target;
-        if (!(target instanceof Element)) {
-            return;
-        }
-        if (target.closest("button, a, input, select, textarea")) {
-            return;
-        }
-        const rowElement = target.closest("tr[data-tree-row-key]");
-        if (!(rowElement instanceof HTMLElement)) {
-            return;
-        }
-        const recordId = String(rowElement.dataset.treeRowKey || "").trim();
-        if (!recordId) {
-            return;
-        }
-        const activeContext = context || state.noCodeServiceRecordContext;
-        const rows = Array.isArray(activeContext?.records) ? activeContext.records : [];
-        const row = rows.find((item) => String(item?.id || item?.record_id || "").trim() === recordId) || null;
-        if (row) {
-            openNoCodeRecordEditor(row);
-        }
-    });
+function bindNoCodeServiceRecordsQuickFilters(context) {
+    if (!context) return;
+    const controls = Array.from(document.querySelectorAll("[data-no-code-quick-filter], [data-linked-quick-filter]"));
+    ensureServiceRecordsTreeView(context)?.setFilters(controls.map(control => ({
+        key: control.dataset.noCodeQuickFilter || control.dataset.linkedQuickFilter,
+        element: control,
+        debounceMs: control instanceof HTMLInputElement ? 180 : 0,
+        onChange: (_value, { control }) => applyNoCodeServiceRecordQuickFilter(context, control),
+    })));
 }
 
-function bindNoCodeServiceRecordsQuickFilters(context) {
-    const controls = Array.from(document.querySelectorAll("[data-no-code-quick-filter], [data-linked-quick-filter]"));
-    if (!controls.length || !context) {
-        return;
-    }
-    let filterTimer = 0;
-    const applyFilters = (target) => {
+function applyNoCodeServiceRecordQuickFilter(context, target) {
         if (!(target instanceof HTMLInputElement) && !(target instanceof HTMLSelectElement)) {
             return;
         }
@@ -20673,6 +19962,7 @@ function bindNoCodeServiceRecordsQuickFilters(context) {
             else delete filters[linkedKey];
             context.linkedQuickFilters = filters;
             context.selectedRecordKeys = [];
+            context._recordsTreeView?.clearSelection();
             updateNoCodeServiceRecordsFilterActions(context);
             if (context.recordsPage?.limit === 0 && context.recordsPage?.source === "all") {
                 renderNoCodeServiceRecordsTable();
@@ -20705,6 +19995,7 @@ function bindNoCodeServiceRecordsQuickFilters(context) {
         context.quickFilters = filters;
         updateNoCodeServiceRecordsFilterActions(context);
         context.selectedRecordKeys = [];
+        context._recordsTreeView?.clearSelection();
         if (fieldKey !== "__directory_agent_view" && context.recordsPage?.limit === 0 && context.recordsPage?.source === "all") {
             renderNoCodeServiceRecordsTable();
             renderNoCodeServiceRecordsPagination();
@@ -20713,27 +20004,6 @@ function bindNoCodeServiceRecordsQuickFilters(context) {
         reloadNoCodeServiceRecordsPage(context, { offset: 0 }).catch((error) => {
             setNoCodeModalFeedback("modal-service-records-feedback", normalizeErrorMessage(error.message));
         });
-    };
-    controls.forEach((control) => {
-        if (!(control instanceof HTMLInputElement) && !(control instanceof HTMLSelectElement)) {
-            return;
-        }
-        if (control.dataset.quickFilterBound === "1") {
-            return;
-        }
-        control.dataset.quickFilterBound = "1";
-        const eventName = control instanceof HTMLSelectElement ? "change" : "input";
-        control.addEventListener(eventName, (event) => {
-            const target = event.target;
-            if (filterTimer) {
-                window.clearTimeout(filterTimer);
-            }
-            filterTimer = window.setTimeout(() => {
-                filterTimer = 0;
-                applyFilters(target);
-            }, control instanceof HTMLSelectElement ? 0 : 180);
-        });
-    });
 }
 
 function findNoCodeServiceRecordInContext(context, recordId) {
@@ -21246,7 +20516,7 @@ async function reloadNoCodeBatchRelationAssignModal(relationId) {
         const form = document.getElementById("modal-service-records-batch-relation-form");
         const parent = form?.parentElement;
         if (parent instanceof HTMLElement) {
-            parent.innerHTML = buildNoCodeBatchRelationAssignMarkup(context);
+            window.NMPSharedUi.shell.replaceContent(parent, buildNoCodeBatchRelationAssignMarkup(context));
         }
     } catch (error) {
         if (feedback instanceof HTMLElement) {
@@ -21336,7 +20606,6 @@ function bindNoCodeServiceRecordsInlineEdit(context) {
 function bindNoCodeServiceRecordsInteractions() {
     const context = state.noCodeServiceRecordContext;
     ensureServiceRecordsTreeView(context);
-    bindNoCodeServiceRecordsDoubleClick(context);
     bindNoCodeServiceRecordsQuickFilters(context);
     bindNoCodeServiceRecordsInlineEdit(context);
     updateNoCodeServiceRecordsFilterActions(context);
@@ -21408,6 +20677,7 @@ function buildNoCodeRecordsModalMarkup(context) {
         });
     return buildTreeSectionMarkup({
         title: `Inventaire ${serviceLabel || "Service"}`,
+        description: context.navigationLabel ? `Vue ${context.navigationLabel} — filtres d’ouverture propres à cette entité, modifiables dans cet inventaire.` : "",
         titleActionsMarkup: `
             ${serviceDefinitionActionMarkup}
             ${isEmailService && hasNoCodeServicePermission("emails", "create") ? createActionButtonMarkup({
@@ -21472,6 +20742,7 @@ function buildNoCodeRecordsModalMarkup(context) {
 
 const PROVIDER_MAIL_ACTION_LABELS = {
     record_mail: "Courrier depuis une fiche",
+    record_mail_reminder: "Relance de courrier",
     create: "Création d'un compte mail",
     delete: "Suppression d'un compte mail",
     reset_password: "Réinitialisation du mot de passe",
@@ -21481,6 +20752,8 @@ const PROVIDER_MAIL_ACTION_LABELS = {
 const FOLLOWUP_STATUS_LABELS = {
     quote_cancelled: "Demande annulée",
     awaiting_approval: "Brouillon à valider",
+    deferred: "Relance reportée",
+    ignored: "Relance ignorée",
     sending: "Remise à vérifier",
     pending: "Envoi à vérifier",
     sent: "Envoyée",
@@ -21492,7 +20765,43 @@ const FOLLOWUP_STATUS_LABELS = {
 
 function canUpdateEmailFollowup(row) {
     return String(row?.module_code || "").toLowerCase() === "emails"
+        && !["record_mail", "record_mail_reminder"].includes(row?.action_code)
         && hasNoCodeServicePermission("emails", "update");
+}
+
+function canUpdateRecordReminder(row) {
+    return row?.action_code === "record_mail_reminder" && hasNoCodeServicePermission(row.module_code, "update");
+}
+
+async function handleRecordReminderAction(action, row) {
+    if (!row || !canUpdateRecordReminder(row)) throw new Error("Droit de modification requis pour cette relance.");
+    if (action === "prepare") {
+        return openRecordMailPreview(row.module_code, row.record_id, { reminderId: row.id, onChanged: refreshProviderRequestsModal });
+    }
+    const submit = async (dueAt = "", note = "") => {
+        await requestJson(`/followups/${encodeURIComponent(row.id)}/reminder-decision`, {
+            method: "POST", body: JSON.stringify({ decision: action, revision: row.events.length, due_at: dueAt, note }),
+        });
+        await refreshProviderRequestsModal();
+    };
+    if (action === "ignore") {
+        if (await showItopsConfirm({ title: "Ignorer la relance", message: "Ignorer cette échéance pour tous les utilisateurs du suivi ? Aucune nouvelle relance ne sera programmée automatiquement.", confirmLabel: "Ignorer" })) await submit();
+        return;
+    }
+    const field = (key, label, options = {}) => window.NMPSharedUi.createFieldMarkup({ key, label, value: "", ...options });
+    const child = openMonitoringToolModal("Reporter la relance", `<form class="modal-form">${field("due_at", "Nouvelle date", { inputType: "date" })}<p class="muted">La relance sera proposée à 9 h, heure de Paris, à la date choisie.</p>${field("note", "Commentaire", { multiline: true })}<p data-feedback class="inventory-feedback"></p>${createModalActionsMarkup({ buttons: [{ preset: "cancel" }, { preset: "save", label: "Reporter" }] })}</form>`, { width: "min(560px, calc(100vw - 40px))" });
+    const form = child.body.querySelector("form");
+    form.elements.due_at.required = true;
+    form.addEventListener("submit", async event => {
+        event.preventDefault();
+        const save = form.querySelector('button[type="submit"]');
+        save.disabled = true;
+        try {
+            await submit(form.elements.due_at.value, form.elements.note.value);
+            child.close();
+        } catch (error) { form.querySelector("[data-feedback]").textContent = normalizeErrorMessage(error.message); }
+        finally { save.disabled = false; }
+    });
 }
 
 function providerRequestDecisionButton(requestId, action, label, resolution = "", primary = false) {
@@ -21596,6 +20905,10 @@ async function submitProviderRequest(form) {
 }
 
 async function handleProviderRequestDecision(action, requestId, resolution = "") {
+    if (action.startsWith("provider:request:reminder-")) {
+        const row = (state.providerRequestsVisibleRows || []).find(row => row.id === requestId);
+        return handleRecordReminderAction(action.replace("provider:request:reminder-", ""), row);
+    }
     if (action === "provider:request:resolve") {
         const confirmed = await showItopsConfirm({
             title: "Valider la réponse du prestataire",
@@ -21709,7 +21022,7 @@ async function openPasswordInventory() {
                 getRowKey: (row) => `${row.kind}:${row.module_code}:${row.device_type}:${row.record_id}:${row.access}`,
                 searchText: (row) => `${row.module_label} ${row.label} ${row.access} ${row.login}`,
                 getColumns: () => [
-                    { key: "module_label", label: "Module" }, { key: "label", label: "Fiche" },
+                    { key: "module_label", label: "Module" }, { key: "label", label: "Fiche", priority:"primary" },
                     { key: "access", label: "Accès", value: (row) => row.access === "legacy" ? "Historique" : row.access ? (window.NMPRemoteActions?.actionLabel(row.access) || row.access) : "—" },
                     { key: "login", label: "Identifiant" }, { key: "password", label: "Mot de passe", renderCell: (row) => row.has_password ? "•••••••• " : "—", actionIds: ["reveal"], sortable: false },
                     { key: "actions", label: "Actions", actions: true, sortable: false },
@@ -21724,7 +21037,7 @@ async function openPasswordInventory() {
         }
     }
     const tree = new PasswordInventoryTreeView();
-    filter?.addEventListener("change", () => tree.render());
+    tree.setFilters(filter ? [{element:filter}] : []);
     tree.render();
 }
 
@@ -21742,7 +21055,10 @@ class FollowupsTreeView extends (window.NMPSharedUi?.treeView?.SharedTreeView ||
             onRowDoubleClick: (row) => openProviderRequestsModal("", { scope: "general", focusRequestId: String(row?.id || "") }),
             rowActions: [
                 { id: "detail", icon: "list", title: "Voir le suivi" },
-                { id: "mark-sent", icon: "check", title: "Marquer comme envoyée", visible: ([row]) => canUpdateEmailFollowup(row) && row?.status === "pending" },
+                { id: "reminder-prepare", icon: "edit", title: "Prévisualiser ou vérifier la relance", visible: ([row]) => canUpdateRecordReminder(row) && ["awaiting_approval", "sending", "pending"].includes(row.status) },
+                { id: "reminder-defer", icon: "settings", title: "Reporter la relance", visible: ([row]) => canUpdateRecordReminder(row) && ["awaiting_approval", "deferred"].includes(row.status) },
+                { id: "reminder-ignore", icon: "delete", title: "Ignorer cette relance", visible: ([row]) => canUpdateRecordReminder(row) && ["awaiting_approval", "deferred"].includes(row.status) },
+                { id: "mark-sent", icon: "check", title: "Marquer comme envoyée", visible: ([row]) => (canUpdateEmailFollowup(row) && row?.status === "pending") || (canUpdateRecordReminder(row) && ["sending", "pending"].includes(row.status)) },
                 { id: "cancel", icon: "delete", title: "Annuler la demande", danger: true, visible: ([row]) => canUpdateEmailFollowup(row) && row?.status === "pending" },
                 { id: "done", icon: "check", title: "Valider la réalisation", visible: ([row]) => canUpdateEmailFollowup(row) && ["sent", "partial"].includes(row?.status) },
                 { id: "partial", icon: "edit", title: "Partiellement réalisée", visible: ([row]) => canUpdateEmailFollowup(row) && ["sent", "partial"].includes(row?.status) },
@@ -21755,6 +21071,9 @@ class FollowupsTreeView extends (window.NMPSharedUi?.treeView?.SharedTreeView ||
                     await openProviderRequestsModal("", { scope: "general", focusRequestId: String(row.id || "") });
                     return;
                 }
+                if (actionId.startsWith("reminder-")) {
+                    return handleRecordReminderAction(actionId.replace("reminder-", ""), row);
+                }
                 const action = actionId === "mark-sent" ? "provider:request:mark-sent" : actionId === "cancel" ? "provider:request:cancel" : "provider:request:resolve";
                 await handleProviderRequestDecision(action, String(row.id || ""), actionId);
             },
@@ -21762,13 +21081,14 @@ class FollowupsTreeView extends (window.NMPSharedUi?.treeView?.SharedTreeView ||
             getColumns: () => [
                 { key: "module_code", label: "Module", renderCell: (row) => escapeHtml(notificationTaskSourceLabel({ source_service_code: row?.module_code })) },
                 { key: "action_code", label: "Demande", renderCell: (row) => escapeHtml(PROVIDER_MAIL_ACTION_LABELS[row?.action_code] || row?.action_code || "-") },
-                { key: "target_value", label: "Objet", renderCell: (row) => escapeHtml(row?.target_value || "-") },
+                { key: "target_value", label: "Objet", renderCell: (row) => escapeHtml(row?.action_code === "record_mail_reminder" ? row.subject : row?.target_value || "-") },
+                { key: "reminder_due_at", label: "Échéance (Paris)", value: row => row.reminder_due_at ? new Date(row.reminder_due_at.replace(" ", "T") + "Z").toLocaleString("fr-FR", { timeZone: "Europe/Paris" }) : "—" },
                 { key: "status", label: "Statut", renderCell: (row) => escapeHtml(FOLLOWUP_STATUS_LABELS[row?.status] || row?.status || "-") },
                 { key: "created_at", label: "Créée le", renderCell: (row) => escapeHtml(row?.created_at || "-") },
                 { key: "requested_by", label: "Demandeur", renderCell: (row) => escapeHtml(row?.requested_by || "-") },
                 { key: "actions", label: "Actions", sortable: false, actions: true, hideable: false },
             ],
-            searchText: (row) => `${row?.module_code || ""} ${row?.action_code || ""} ${row?.target_value || ""} ${row?.status || ""} ${row?.requested_by || ""}`,
+            searchText: (row) => `${row?.module_code || ""} ${row?.action_code || ""} ${row?.target_value || ""} ${row?.subject || ""} ${row?.status || ""} ${row?.requested_by || ""}`,
             getRowKey: (row) => String(row?.id || ""),
         });
     }
@@ -21790,6 +21110,7 @@ async function openProviderRequestsModal(recordId = "", { pushBack = true, scope
     }
     const statusLabels = FOLLOWUP_STATUS_LABELS;
     const requestRows = Array.isArray(requests) ? requests : [];
+    state.providerRequestsVisibleRows = requestRows;
     const activeFilter = isGeneral ? String(moduleFilter || "").trim().toLowerCase() : "emails";
     const modules = [...new Set(requestRows.map((request) => String(request.module_code || "").trim().toLowerCase()).filter(Boolean))];
     if (isGeneral && !modules.includes("emails") && hasNoCodeServicePermission("emails", "read")) modules.push("emails");
@@ -21825,6 +21146,9 @@ async function openProviderRequestsModal(recordId = "", { pushBack = true, scope
             <h3>${escapeHtml(PROVIDER_MAIL_ACTION_LABELS[request.action_code] || request.action_code)} — ${escapeHtml(request.target_value)}</h3>
             <p>${escapeHtml(statusLabels[request.status] || request.status)} · ${escapeHtml(request.created_at || "")} · ${escapeHtml(request.requested_by || "")}</p>
             ${request.sent_at ? `<p>Courrier envoyé le ${escapeHtml(request.sent_at)}</p>` : ""}
+            ${canUpdateRecordReminder(request) && ["awaiting_approval", "sending", "pending"].includes(request.status) ? providerRequestDecisionButton(request.id, "reminder-prepare", "Prévisualiser ou vérifier le courrier") : ""}
+            ${canUpdateRecordReminder(request) && ["awaiting_approval", "deferred"].includes(request.status) ? `${providerRequestDecisionButton(request.id, "reminder-defer", "Reporter")}${providerRequestDecisionButton(request.id, "reminder-ignore", "Ignorer")}` : ""}
+            ${canUpdateRecordReminder(request) && ["sending", "pending"].includes(request.status) ? providerRequestDecisionButton(request.id, "mark-sent", "J’ai vérifié la remise dans la messagerie") : ""}
             ${(request.events || []).filter(event => event.status === "quote_cancelled").map(event => `<p>Demande annulée le ${escapeHtml(event.at)} par ${escapeHtml(event.actor)}</p>`).join("")}
             ${request.resolution_note ? `<p class="muted">${escapeHtml(request.resolution_note)}</p>` : ""}
             <details><summary>Historique et message envoyé</summary>
@@ -21843,7 +21167,7 @@ async function openProviderRequestsModal(recordId = "", { pushBack = true, scope
             ` : ""}
         </article>`).join("");
     openModal(focusRequestId ? "Suivi de la demande" : recordId ? "Demandes de cette adresse" : isGeneral ? "Suivi général des demandes" : "Demandes prestataire - Emails", `
-        <section class="modal-form"><p class="muted">Validez les opérations réellement effectuées par le prestataire. Les champs seront actualisés après validation.</p>
+        <section class="modal-form"><p class="muted">${isGeneral ? "Consultez les courriers et les actions de suivi. Les relances sont envoyées uniquement après validation explicite." : "Validez les opérations réellement effectuées par le prestataire. Les champs seront actualisés après validation."}</p>
         ${isGeneral && !focusRequestId ? `<label class="field"><span>Module</span><select id="provider-requests-module-filter"><option value="">Tous les modules</option>${modules.map((code) => `<option value="${escapeHtml(code)}" ${code === activeFilter ? "selected" : ""}>${escapeHtml(notificationTaskSourceLabel({ source_service_code: code }))}</option>`).join("")}</select></label>` : ""}
         ${rows || '<p class="muted">Aucune demande.</p>'}<p id="provider-requests-feedback" class="muted inventory-feedback"></p>
         ${createModalActionsMarkup({ buttons: [{ preset: "back", type: "button", action: "modal:close", label: "Retour" }] })}</section>`,
@@ -22370,8 +21694,7 @@ function isNoCodePeopleService(service, serviceCode = "") {
 
 function noCodeRelationModuleColor(service, serviceCode = "") {
     const code = normalizeNoCodeRelationEntityCode(serviceCode || service?.code || "");
-    const color = code === "utilisateurs" ? "#2563eb" : String(service?.color || "").trim();
-    return /^#[0-9a-f]{6}$/i.test(color) ? color : "#64748b";
+    return window.NMPSharedIcons.moduleIdentity({...service,code}).color || "#64748b";
 }
 
 function buildGroupedPersonAssignmentsMarkup(context, editor, assignments) {
@@ -22945,21 +22268,20 @@ function renderNoCodeDocumentTree({ headId, bodyId, items, documentIndex = 0, ca
     const body = document.getElementById(bodyId);
     if (!(head instanceof HTMLElement) || !(body instanceof HTMLElement)) return;
     const download = (row) => downloadNoCodeRecordDocument(row.documentIndex ?? documentIndex, row.path, row.root_id);
-    const tree = new window.NMPSharedUi.treeView.SharedTreeView({
+    class RecordDocumentsTreeView extends window.NMPSharedUi.treeView.SharedTreeView {}
+    const tree = new RecordDocumentsTreeView({
         headElement: head, bodyElement: body, renderHead: true, getRows: () => items,
         getRowKey: (row) => row.file_id || row.path,
         getColumns: () => [
-            { key: "name", label: "Fichier", renderCell: (row) => createActionButtonMarkup({
-                className: "link-btn", type: "button", action: "service:record:document-download", label: row.name,
-                data: { document_index: row.documentIndex ?? documentIndex, path: row.path, root_id: row.root_id },
-            }) },
+            { key:"name",label:"Fichier",priority:"primary",renderCell:()=>"",actionIds:["download-name"] },
             ...(includeDocumentLabel ? [{ key: "documentLabel", label: "Document" }] : []),
             { key: "origin", label: "Provenance", value: (row) => row.document_source?.module_label || "Cette fiche" },
             { key: "size", label: "Taille", value: (row) => formatStorageFileSize(row.size_bytes) },
             { key: "modified", label: "Modifié le", value: (row) => formatStorageFileDate(row.modified_at) },
             { key: "actions", label: "Actions", actions: true, hideable: false },
         ],
-        rowActions: [
+        rowActions: ([row]) => [
+            {id:"download-name",columnOnly:true,presentation:"text",className:"link-btn",label:row.name},
             { id: "download", icon: "download", title: "Télécharger" },
             { id: "source", icon: "settings", title: "Ouvrir la fiche source", visible: ([row]) => Boolean(row.document_source) },
             { id: "delete", icon: "delete", title: "Supprimer", danger: true, visible: ([row]) => canDelete && !row.document_source?.readonly },
@@ -22967,7 +22289,7 @@ function renderNoCodeDocumentTree({ headId, bodyId, items, documentIndex = 0, ca
         onRowDoubleClick: download,
         onTreeAction: ({ actionId, rows: [row] }) => {
             if (actionId === "source") return openLinkedNoCodeRecordFromSummary(row.document_source.module_code, row.document_source.record_id);
-            if (actionId === "download") return download(row);
+            if (["download","download-name"].includes(actionId)) return download(row);
             return deleteNoCodeRecordDocument(documentIndex, row.path, row.name, row.file_id);
         },
     });
@@ -23241,13 +22563,15 @@ async function deleteNoCodeRecordDocument(index, path, name = "", fileId = "") {
         title: "Supprimer un document",
         message: `Que souhaitez-vous faire avec '${name || path}' ?`,
         details: [
-            "Delier conserve le fichier dans le stockage.",
-            "Supprimer le fichier efface aussi le fichier heberge.",
+            "Dissocier conserve le fichier dans le stockage. Supprimer efface aussi le fichier hébergé.",
+            "Le document disparaîtra aussi des modules qui le consultent par relation.",
+            "Les dates, statuts et fiches liées sont conservés. Les relances annulées ne sont pas réactivées.",
         ],
         choices: [
             { value: "cancel", label: "Annuler", className: "toolbar-btn" },
-            { value: "unlink", label: "Delier seulement", className: "toolbar-btn" },
-            { value: "delete", label: "Supprimer le fichier", className: "danger-btn" },
+            { value: "unlink", label: "Dissocier seulement", className: "toolbar-btn" },
+            ...(hasNoCodeServicePermission(context.service.code, "delete")
+                ? [{ value: "delete", label: "Supprimer le fichier", className: "danger-btn" }] : []),
         ],
     });
     if (decision === "cancel" || !decision) return;
@@ -23256,6 +22580,17 @@ async function deleteNoCodeRecordDocument(index, path, name = "", fileId = "") {
     await loadNoCodeRecordDocumentFiles();
     await hydrateNoCodeRecordDocumentLinkSummaries(context);
     renderNoCodeServiceRecordsTable();
+}
+
+function noCodeRecordMailConfig(service) {
+    const config = service?.tile_config?.record_mail;
+    return {enabled:config?.enabled === true,template_code:String(config?.template_code || "").trim().toLowerCase()};
+}
+
+function canPreviewNoCodeRecordMail(service, editor) {
+    return noCodeRecordMailConfig(service).enabled
+        && editor?.mode === "edit" && Boolean(String(editor.recordId || "").trim())
+        && hasNoCodeServicePermission(service.code, "update");
 }
 
 function buildNoCodeRecordEditorMarkup() {
@@ -23417,7 +22752,7 @@ function buildNoCodeRecordEditorMarkup() {
         `
         : "";
     return `
-        <form id="modal-service-record-form" class="modal-form ${formLayout.single_column ? "no-code-record-form-single-column" : ""}" data-record-id="${escapeHtml(String(editor.recordId || ""))}">
+        <form data-shared-form-readonly="${!canEditRecord}" data-shared-readonly-selector="[name^=record_field_]" id="modal-service-record-form" class="modal-form ${formLayout.single_column ? "no-code-record-form-single-column" : ""}" data-record-id="${escapeHtml(String(editor.recordId || ""))}">
             <section class="modal-section">
                 <h3>${escapeHtml(editor.mode === "edit" ? `Modifier — ${noCodeRecordEditorEntityLabel(service)}` : `Creer — ${noCodeRecordEditorEntityLabel(service)}`)}</h3>
                 <div class="modal-settings-grid">
@@ -23466,7 +22801,7 @@ function buildNoCodeRecordEditorMarkup() {
             ${createModalActionsMarkup({
                 buttons: [
                     { preset: "back", action: "service:records:back" },
-                    ...(editor.mode === "edit" && canEditRecord ? [{
+                    ...(canPreviewNoCodeRecordMail(service, editor) ? [{
                         type: "button", action: "service:record:mail-preview", label: "Prévisualiser un courrier",
                     }] : []),
                     {
@@ -23484,7 +22819,7 @@ function renderNoCodeRecordEditor() {
     if (!state.noCodeRecordEditor || !(appModalBody instanceof HTMLElement)) {
         return;
     }
-    appModalBody.innerHTML = buildNoCodeRecordEditorMarkup();
+    modalController.replaceContent(buildNoCodeRecordEditorMarkup());
     renderNoCodeRecordDocumentTrees();
 }
 
@@ -24026,15 +23361,21 @@ function scheduleNoCodeServiceRecordsPageReload(context, options = {}) {
 
 function createNoCodeServiceRecordContext(service, previousContext = null, options = {}) {
     const effectiveServiceCode = normalizeNoCodeText(service?.code || "").toLowerCase();
-    const sameService = String(previousContext?.service?.code || "").trim().toLowerCase() === effectiveServiceCode;
+    const sameModule = String(previousContext?.service?.code || "").trim().toLowerCase() === effectiveServiceCode;
+    const viewKey = String(options.viewKey ?? (sameModule ? previousContext?.viewKey : "") ?? "");
+    const openingFilters = options.openingFilters ?? (sameModule ? previousContext?.openingFilters : null) ?? {};
+    const sameService = sameModule && String(previousContext?.viewKey || "") === viewKey;
     const quickFilterDefinitionSignature = noCodeRecordQuickFilterDefinitionSignature(service);
-    const previousPage = noCodeRecordsPageForService(previousContext, effectiveServiceCode);
+    const previousPage = noCodeRecordsPageForService(sameService ? previousContext : null, effectiveServiceCode);
     const recordsPage = options.recordsPage && typeof options.recordsPage === "object" ? options.recordsPage : null;
     const records = recordsPage
         ? (Array.isArray(recordsPage.items) ? recordsPage.items : [])
         : (Array.isArray(options.records) ? options.records : []);
     return {
         service,
+        viewKey,
+        openingFilters: {...openingFilters},
+        navigationLabel: options.navigationLabel ?? (sameModule ? previousContext?.navigationLabel : "") ?? "",
         records,
         relations: Array.isArray(options.relations)
             ? options.relations
@@ -24042,7 +23383,7 @@ function createNoCodeServiceRecordContext(service, previousContext = null, optio
         recordsPage: {
             total: Number(recordsPage?.total || 0),
             limit: Number(recordsPage?.limit ?? previousPage.limit ?? 50),
-            offset: Number(recordsPage?.offset || previousPage.offset || 0),
+            offset: Number(recordsPage?.offset ?? previousPage.offset ?? 0),
             source: String(recordsPage?.source || options.source || "query"),
         },
         importPreview: null,
@@ -24064,7 +23405,7 @@ function createNoCodeServiceRecordContext(service, previousContext = null, optio
         quickFilters: sameService
             && previousContext?.quickFilterDefinitionSignature === quickFilterDefinitionSignature
             ? noCodeRecordQuickFilterValueMap(previousContext)
-            : defaultNoCodeRecordQuickFilters(service),
+            : {...defaultNoCodeRecordQuickFilters(service),...openingFilters},
         importCredentialMode: sameService
             ? normalizeRecordsImportCredentialMode(previousContext?.importCredentialMode)
             : "preserve_on_blank",
@@ -24077,7 +23418,8 @@ function createNoCodeServiceRecordContext(service, previousContext = null, optio
         linkedQuickFilters: sameService ? (previousContext?.linkedQuickFilters || {}) : {},
         _recordsTreeView: null,
         searchQuery: sameService ? String(previousContext?.searchQuery || "") : "",
-        selectedRecordKeys: [],
+        selectedRecordKeys: sameService && Array.isArray(previousContext?.selectedRecordKeys) ? previousContext.selectedRecordKeys.slice() : [],
+        serverSort: sameService ? String(previousContext?.serverSort || "") : "",
         sort: normalizeNoCodeRecordSortState(
             service,
             sameService && previousContext?.sort
@@ -24112,10 +23454,24 @@ async function openNoCodeServiceRecords(serviceCode, options = {}) {
     }
     const effectiveServiceCode = normalizeNoCodeText(service?.code || normalizedCode).toLowerCase();
     const previousContext = state.noCodeServiceRecordContext;
-    const sameService = String(previousContext?.service?.code || "").trim().toLowerCase() === effectiveServiceCode;
+    const previousModuleContext = previousContext?.service?.code === effectiveServiceCode ? previousContext : null;
+    const navigationOptions = Object.hasOwn(options,"navigationView")
+        ? {viewKey:options.navigationView?.stateKey || options.navigationView?.id || "",openingFilters:options.navigationView?.filters || {},navigationLabel:options.navigationView?.label || ""}
+        : {viewKey:previousModuleContext?.viewKey || "",openingFilters:previousModuleContext?.openingFilters || {},navigationLabel:previousModuleContext?.navigationLabel || ""};
+    const availableOpeningFilters = new Map(noCodeRecordQuickFilterColumns(service).map(column=>[String(column.field_key),column]));
+    if(effectiveServiceCode==='utilisateurs')availableOpeningFilters.set('__directory_agent_view',{kind:'list',options:'all,active,disabled'});
+    for (const [key,value] of Object.entries(navigationOptions.openingFilters)) {
+        const column = availableOpeningFilters.get(key);
+        if (!column || (value && column.kind === "list" && !parseNoCodeOptions(column.options).includes(value))) {
+            throw new Error("Un filtre d’ouverture de cette entité n’est plus disponible. Vérifiez sa configuration dans Entités et navigation.");
+        }
+    }
+    const sameService = String(previousContext?.service?.code || "").trim().toLowerCase() === effectiveServiceCode && String(previousContext?.viewKey || "") === navigationOptions.viewKey;
+    const returnView = sameService ? modalController.captureWorkspaceView() : null;
     const searchQuery = sameService ? String(previousContext?.searchQuery || "") : "";
-    const previousPage = noCodeRecordsPageForService(previousContext, effectiveServiceCode);
+    const previousPage = noCodeRecordsPageForService(sameService ? previousContext : null, effectiveServiceCode);
     state.noCodeServiceRecordContext = createNoCodeServiceRecordContext(service, previousContext, {
+        ...navigationOptions,
         recordsPage: {
             items: [],
             total: 0,
@@ -24140,8 +23496,8 @@ async function openNoCodeServiceRecords(serviceCode, options = {}) {
                 filters: noCodeRecordQuickFilterValueMap(state.noCodeServiceRecordContext),
                 limit: Number(previousPage.limit ?? 50),
                 offset: Number(previousPage.offset || 0),
-                sort: "label",
-                direction: "asc",
+                sort: sameService && previousContext?.serverSort ? previousContext.serverSort : "label",
+                direction: sameService && previousContext?.serverSort ? String(previousContext.sort?.direction || "asc") : "asc",
                 agentView: String(state.noCodeServiceRecordContext?.quickFilters?.__directory_agent_view || "active"),
             }),
             fetchNoCodeServiceRelations(effectiveServiceCode).catch(() => []),
@@ -24151,6 +23507,7 @@ async function openNoCodeServiceRecords(serviceCode, options = {}) {
         throw error;
     }
     state.noCodeServiceRecordContext = createNoCodeServiceRecordContext(service, previousContext, {
+        ...navigationOptions,
         recordsPage,
         relations: serviceRelations,
     });
@@ -24175,6 +23532,7 @@ async function openNoCodeServiceRecords(serviceCode, options = {}) {
     state.noCodeRecordEditor = null;
     state.noCodeRecordViewer = null;
     renderNoCodeServiceRecordsModal(options);
+    if (returnView) queueMicrotask(() => window.NMPSharedUi.shell.restoreViewState(appModalBody, returnView));
 }
 
 function renderNoCodeServiceRecordsModal(options = {}) {
@@ -24325,7 +23683,7 @@ function buildLinkedNoCodeRecordViewMarkup() {
     const pendingRequests = isEmailService ? (Array.isArray(viewer?.providerRequests) ? viewer.providerRequests : [])
         .filter((request) => ["sent", "partial"].includes(String(request?.status || ""))) : [];
     return `
-        <section class="modal-section linked-record-view">
+        <section class="modal-section linked-record-view" data-shared-surface="sheet">
             <h3>${escapeHtml(isEmailService ? "Compte mail" : noCodeRecordPrimaryLabel(service, record))}</h3>
             <dl class="detail-list linked-record-detail-list">
                 ${fieldRows.length
@@ -24931,6 +24289,7 @@ async function confirmNoCodeTrackedRecordChanges(changes) {
 }
 
 async function closeModalWithContextBack() {
+    if (window.NMPSharedUi.shell.isBusy(appModalPanel)) return false;
     if (state.linkedColumnsPicker) {
         state.linkedColumnsPicker = null;
     }
@@ -24952,13 +24311,15 @@ async function closeModalWithContextBack() {
     }
     if (state.directoryRecordEditor && state.directoryContext) {
         const kind = String(state.directoryContext.kind || state.directoryRecordEditor.kind || "agents").trim().toLowerCase();
-        if (consumeModalDirectoryDirty()) {
+        const dirty = consumeModalDirectoryDirty();
+        if (dirty) {
             await refreshDirectoryContextRows(kind).catch(() => null);
         }
         const rows = Array.isArray(state.directoryContext.rows) ? state.directoryContext.rows : [];
         state.directoryRecordEditor = null;
         state.noCodeRecordEditor = null;
         state.noCodeServiceRecordContext = null;
+        if (!dirty && modalController?.hasWorkspace) return closeModal();
         directoryTreeView = null;
         openModal(
             kind === "services" ? "Services" : "Agents",
@@ -24973,10 +24334,16 @@ async function closeModalWithContextBack() {
         state.noCodeRecordEditor = null;
         if (consumeModalServiceDirty(serviceCode)) {
             await openNoCodeServiceRecords(serviceCode);
+        } else if (modalController?.hasWorkspace) {
+            closeModal();
         } else {
             renderNoCodeServiceRecordsModal();
         }
         return;
+    }
+    if (state.noCodeRecordViewer && modalController?.hasWorkspace) {
+        state.noCodeRecordViewer = null;
+        return closeModal();
     }
     if (state.noCodeServiceEditor) {
         const confirmed = await confirmAbortNoCodeServiceEditor();
@@ -25268,12 +24635,23 @@ async function handleNoCodeModalClick(actionButton) {
         return false;
     }
     if (action === "service:record:mail-preview") {
+        if (!canPreviewNoCodeRecordMail(state.noCodeServiceRecordContext?.service, state.noCodeRecordEditor)) return true;
         try {
             await openRecordMailPreview(state.noCodeServiceRecordContext.service.code, state.noCodeRecordEditor.recordId);
         } catch (error) {
             const feedback = document.getElementById("modal-service-record-feedback");
             if (feedback) feedback.textContent = normalizeErrorMessage(error.message);
         }
+        return true;
+    }
+    if (["service:mail-template:create", "service:mail-template:edit"].includes(action)) {
+        const editor = state.noCodeServiceEditor;
+        if (!editor?.code || !hasGlobalAdminRole()) return true;
+        syncNoCodeServiceEditorFromForm();
+        const code = noCodeRecordMailConfig({tile_config:editor.tile_config}).template_code;
+        const template = noCodeAutomationMailTemplates(editor,{approval:true}).find(row=>row.code === code);
+        if (action.endsWith(":edit") && !template) return true;
+        openNotificationTemplateEditor(action.endsWith(":edit") ? template : null,{moduleEditor:editor});
         return true;
     }
     if (action === "service:module:toggle-active") {
@@ -25695,11 +25073,14 @@ async function handleNoCodeModalClick(actionButton) {
             const preset = String(actionButton.dataset.preset || "created");
             const firstDate = (editor.fields || []).find((field) => normalizeNoCodeKind(field?.field_kind) === "date");
             const firstField = (editor.fields || [])[0];
-            const trigger = preset === "date" ? { type: "date", field_key: String(firstDate?.field_key || ""), offset_days: -30 }
+            const trigger = preset === "reminder" ? { type: "mail_followup", offset_days: 7, calendar: "fr_national", timezone: "Europe/Paris", not_before: new Date().toISOString() }
+                : preset === "date" ? { type: "date", field_key: String(firstDate?.field_key || ""), offset_days: -30 }
                 : preset === "status" ? { type: "field_changed", field_key: "statut", offset_days: 0 }
                     : preset === "threshold" ? { type: "threshold", field_key: String(firstField?.field_key || ""), operator: "greater_than", value: "0", offset_days: 0 }
                         : { type: "record_created", field_key: "", offset_days: 0 };
-            const newRule = { id: `rule_${Date.now()}`, enabled: true, trigger, conditions: [], actions: [{ type: "notify", recipient_kind: "module_followup" }] };
+            const newRule = { id: `rule_${Date.now()}`, enabled: true, trigger, conditions: [], actions: [preset === "reminder"
+                ? { type: "request_mail_reminder", document_field_key: noCodeServiceDocumentFieldKey(noCodeRecordDocumentEntries({ tile_config: editor.tile_config })[0] || {}) }
+                : { type: "notify", recipient_kind: "module_followup" }] };
             rules.push(newRule);
             openNoCodeAutomationRule(newRule.id);
         }
@@ -27313,7 +26694,9 @@ async function handleNoCodeModalSubmit(form) {
                 ? String(editor.color).toLowerCase()
                 : "",
             tile_config: {
+                ...(editor.tile_config || {}),
                 show_count: editor.tile_config?.show_count !== false,
+                dashboard_indicators: (editor.tile_config?.dashboard_indicators || []).map(row=>({...row})),
                 remote_access: editor.tile_config?.remote_access && typeof editor.tile_config.remote_access === "object"
                     ? { ...editor.tile_config.remote_access }
                     : {},
@@ -27646,6 +27029,10 @@ async function handleNoCodeModalSubmit(form) {
 
 async function openRolesModal(options = {}) {
     await loadAdministrationData({ includeModules: true, includeRoles: true, includeUsers: false });
+    state.adminData.roleNavigationEntities = null;
+    try {state.adminData.roleNavigationEntities = (await requestJson('/admin/navigation/entities')).entities;}
+    catch { /* Saving other role settings must preserve existing navigation on a catalogue failure. */ }
+    await Promise.all([loadNavigationEntities(),loadPortalOverviewSummary()]);renderModuleCards(state.moduleAccess);
     openModal("Administration - Roles", buildRolesModalMarkup(), adminInlineOptions("min(1120px, calc(100vw - 40px))", options));
     renderRolesTreeView();
 }
@@ -27699,44 +27086,44 @@ async function boot() {
 authForm.addEventListener("submit", async (event) => {
     event.preventDefault();
     setError("");
-    authSubmit.disabled = true;
+    return window.NMPSharedUi.formControls.runSubmission(authForm, async () => {
     try {
         const mode = String(authForm.dataset.mode || "login");
         if (mode === "bootstrap") {
             if (!String(newPasswordInput.value || "").trim()) {
                 setError("Nouveau mot de passe requis.");
-                return;
+                return false;
             }
             if (!String(confirmPasswordInput.value || "").trim()) {
                 setError("Confirmation du mot de passe requise.");
-                return;
+                return false;
             }
             if (String(newPasswordInput.value || "") !== String(confirmPasswordInput.value || "")) {
                 setError("La confirmation du nouveau mot de passe ne correspond pas.");
-                return;
+                return false;
             }
             await bootstrapAndLogin(newPasswordInput.value);
         } else {
             if (!String(usernameInput.value || "").trim()) {
                 setError("Identifiant requis.");
-                return;
+                return false;
             }
             if (!String(passwordInput.value || "").trim()) {
                 setError("Mot de passe requis.");
-                return;
+                return false;
             }
             if (String(authForm.dataset.forcePasswordChange || "") === "1") {
                 if (!String(newPasswordInput.value || "").trim()) {
                     setError("Nouveau mot de passe requis.");
-                    return;
+                    return false;
                 }
                 if (!String(confirmPasswordInput.value || "").trim()) {
                     setError("Confirmation du mot de passe requise.");
-                    return;
+                    return false;
                 }
                 if (String(newPasswordInput.value || "") !== String(confirmPasswordInput.value || "")) {
                     setError("La confirmation du nouveau mot de passe ne correspond pas.");
-                    return;
+                    return false;
                 }
             }
             await authenticate(usernameInput.value, passwordInput.value, newPasswordInput.value);
@@ -27773,9 +27160,9 @@ authForm.addEventListener("submit", async (event) => {
             await loadAuthMode().catch(() => {});
         }
         showAuth();
-    } finally {
-        authSubmit.disabled = false;
+        return false;
     }
+    }, {feedback:authError,loadingMessage:"Connexion en cours...",successMessage:""});
 });
 
 initProfileMenu();
@@ -27824,7 +27211,7 @@ cardsGrid.addEventListener("contextmenu", async (event) => {
         state.monitoringSummaryLoaded = false;
         await loadPortalMonitoringSummary({ forceRefresh: true });
     }
-    openPortalCardsContextMenu(event.clientX, event.clientY, moduleRow);
+    openPortalCardsContextMenu(event.clientX, event.clientY, moduleRow,card.dataset.dashboardCardId);
 });
 
 if (cardsContextMenu instanceof HTMLElement) {
@@ -27858,6 +27245,7 @@ if (cardsContextMenu instanceof HTMLElement) {
         const action = String(button.dataset.action || "");
         const relationContextNodeCode = String(state.noCodeRelationContextNodeCode || "").trim().toLowerCase();
         const contextModuleRow = findPortalModuleByCode(state.portalContextModuleCode);
+        const contextViewId=cardsContextMenu.dataset.dashboardCardId;
         closeCardsContextMenu();
         try {
             if (action === "service:relation-node:delete") {
@@ -27870,7 +27258,7 @@ if (cardsContextMenu instanceof HTMLElement) {
                 await handleNoCodeModalClick(button);
                 return;
             }
-            await handlePortalCardsContextMenuAction(action, contextModuleRow);
+            await handlePortalCardsContextMenuAction(action, contextModuleRow,contextViewId || contextModuleRow?.code);
         } catch (error) {
             openModal("Action indisponible", `<p class="muted">${escapeHtml(normalizeErrorMessage(error.message))}</p>`);
         }
@@ -27902,7 +27290,7 @@ topMenuPanel.addEventListener("click", async (event) => {
             return;
         }
         if (action === "menu:active-module:portal") {
-            closeModal();
+            await ensurePortalPageShell().navigation.navigate("home", {force:true});
             return;
         }
         if (action === "menu:active-module:refresh") {
@@ -27921,7 +27309,7 @@ topMenuPanel.addEventListener("click", async (event) => {
             if (!moduleRow) {
                 throw new Error("Module introuvable.");
             }
-            await openPortalModuleCard(moduleRow);
+            await ensurePortalPageShell().navigation.navigate(moduleRow.code);
             return;
         }
         if (action === "menu:admin:roles") {
@@ -27949,6 +27337,10 @@ topMenuPanel.addEventListener("click", async (event) => {
         }
         if (action === "menu:services:shared-lists") {
             await openSharedListsModal({ inline: true });
+            return;
+        }
+        if (action === "menu:navigation:entities") {
+            await openNavigationEntitiesManager();
             return;
         }
         if (action === "menu:notifications" || action === "menu:notifications:settings") {
@@ -28201,6 +27593,13 @@ appModalBody.addEventListener("change", (event) => {
     updateActiveDirectoryMappingRowVisualState(event.target);
 });
 
+appModalBody.addEventListener("change", event => {
+    if (event.target.matches?.('[name="service_record_mail_template"]') && state.noCodeServiceEditor) {
+        syncNoCodeServiceEditorFromForm();
+        renderNoCodeServiceEditorShell();
+    }
+});
+
 // Shared state for every select in the application: an "Ignorer" choice is
 // always orange, regardless of the screen or the import engine that rendered it.
 document.addEventListener("change", (event) => {
@@ -28212,12 +27611,12 @@ appModalBody.addEventListener("input", (event) => {
     if (!(input instanceof HTMLInputElement) || input.name !== "service_color") return;
     const color = /^#[0-9a-f]{6}$/i.test(String(input.value || "")) ? String(input.value).toLowerCase() : "#64748b";
     if (state.noCodeServiceEditor) state.noCodeServiceEditor.color = color;
-    input.closest(".no-code-service-icon-section")?.style.setProperty("--service-icon-color", color);
+    window.NMPSharedUi.formControls.updateIconPickerColor(input.closest("[data-shared-icon-picker]"), color);
 });
 
 appModalBody.addEventListener("change", async (event) => {
     const select = event.target;
-    if (select instanceof HTMLSelectElement && select.matches("[data-action-type], [data-action-recipient-kind], [data-action-field], [data-condition-field], [data-condition-operator], [data-automation-trigger], [data-validation-condition-field], [data-validation-condition-operator]")) {
+    if (select instanceof HTMLSelectElement && select.matches("[data-action-type], [data-automation-calendar], [data-automation-scope], [data-action-recipient-kind], [data-action-field], [data-condition-field], [data-condition-operator], [data-automation-trigger], [data-validation-condition-field], [data-validation-condition-operator]")) {
         captureNoCodeAutomationAccordionState();
         syncNoCodeServiceEditorFromForm();
         renderNoCodeServiceEditorShell();
@@ -28281,7 +27680,7 @@ document.addEventListener("pointerup", (event) => {
     endNoCodeRelationNodeDrag();
 });
 
-appModalBody.addEventListener("click", async (event) => {
+async function handlePortalModalClick(event) {
     const target = event.target;
     if (!(target instanceof Element)) {
         return;
@@ -28613,34 +28012,6 @@ appModalBody.addEventListener("click", async (event) => {
     const relationPickerRemoveButton = target.closest('[data-action="relation-picker:remove"]');
     if (relationPickerRemoveButton instanceof HTMLButtonElement) {
         relationPickerMoveSelected(relationPickerFromElement(relationPickerRemoveButton), "remove");
-        return;
-    }
-    const rolesHeader = target.closest("th[data-admin-roles-col]");
-    if (rolesHeader instanceof HTMLElement) {
-        const col = String(rolesHeader.getAttribute("data-admin-roles-col") || "").trim();
-        if (col) {
-            if (state.adminRolesSort.column === col) {
-                state.adminRolesSort.direction = state.adminRolesSort.direction === "asc" ? "desc" : "asc";
-            } else {
-                state.adminRolesSort.column = col;
-                state.adminRolesSort.direction = "asc";
-            }
-            renderRolesTreeView();
-        }
-        return;
-    }
-    const usersHeader = target.closest("th[data-admin-users-col]");
-    if (usersHeader instanceof HTMLElement) {
-        const col = String(usersHeader.getAttribute("data-admin-users-col") || "").trim();
-        if (col) {
-            if (state.adminUsersSort.column === col) {
-                state.adminUsersSort.direction = state.adminUsersSort.direction === "asc" ? "desc" : "asc";
-            } else {
-                state.adminUsersSort.column = col;
-                state.adminUsersSort.direction = "asc";
-            }
-            renderUsersTreeView();
-        }
         return;
     }
     if (target.closest('[data-action="modal:close"]')) {
@@ -29155,7 +28526,7 @@ appModalBody.addEventListener("click", async (event) => {
         if (form instanceof HTMLFormElement) await previewProviderRequest(form);
         return;
     }
-    if (["provider:request:resolve", "provider:request:mark-sent", "provider:request:cancel"].includes(action)) {
+    if (["provider:request:resolve", "provider:request:mark-sent", "provider:request:cancel", "provider:request:reminder-prepare", "provider:request:reminder-defer", "provider:request:reminder-ignore"].includes(action)) {
         await handleProviderRequestDecision(action, String(actionButton.dataset.requestId || ""), String(actionButton.dataset.resolution || ""));
         return;
     }
@@ -29203,7 +28574,9 @@ appModalBody.addEventListener("click", async (event) => {
             danger: true,
         }),
     });
-});
+}
+
+appModalBody.addEventListener("click", handlePortalModalClick);
 
 appModalBody.addEventListener("change", async (event) => {
     const target = event.target;
@@ -29485,7 +28858,8 @@ appModalBody.addEventListener("change", async (event) => {
     followupsTreeView?.render();
 });
 
-appModalBody.addEventListener("change", (event) => {
+function bindNotificationTemplateEditorEvents(root) {
+root.addEventListener("change", (event) => {
     const target = event.target;
     if (!(target instanceof HTMLSelectElement)) return;
     const form = target.closest("#modal-notification-template-form");
@@ -29498,16 +28872,18 @@ appModalBody.addEventListener("change", (event) => {
     if (recipientField) recipientField.hidden = !String(target.value || "").startsWith("provider:");
 });
 
-appModalBody.addEventListener("focusin", event => {
+root.addEventListener("focusin", event => {
     if (event.target.matches("#modal-notification-template-form [data-template-target]")) {
         event.target.form.dataset.variableTarget = event.target.name;
     }
 });
 
-appModalBody.addEventListener("input", event => {
+root.addEventListener("input", event => {
     const form = event.target.closest("#modal-notification-template-form");
     if (form) form.querySelector("[data-preview-result]").hidden = true;
 });
+}
+bindNotificationTemplateEditorEvents(appModalBody);
 
 appModalBody.addEventListener("submit", async (event) => {
     const form = event.target;
@@ -29687,14 +29063,6 @@ appModalBody.addEventListener("input", (event) => {
         filterRelationDualPicker(target);
         return;
     }
-    if (target.id === "modal-admin-roles-search") {
-        renderRolesTreeView();
-        return;
-    }
-    if (target.id === "modal-admin-users-search") {
-        renderUsersTreeView();
-        return;
-    }
     if (target.name === "active_directory_host" || target.name === "active_directory_bind_username") {
         const form = target.closest("form");
         if (form instanceof HTMLFormElement && form.id === "modal-active-directory-form") {
@@ -29770,6 +29138,10 @@ appModalBody.addEventListener("change", (event) => {
     }
     if (target instanceof HTMLSelectElement && target.name === "role_template") {
         window.NMPSharedAdminUi?.syncRoleTemplate(target.closest("form"), target);
+        return;
+    }
+    if (target instanceof HTMLSelectElement && target.name === "role_navigation_mode") {
+        window.NMPSharedAdminUi?.syncRoleNavigationMode(target.closest("form"));
         return;
     }
     if (!(target instanceof HTMLSelectElement) || !target.name.startsWith("role_module_profile_")) {
@@ -30627,17 +29999,18 @@ appModalBody.addEventListener("change", (event) => {
     }
 });
 
-appModalBackdrop.addEventListener("click", (event) => {
+appModalBackdrop.addEventListener("click", async (event) => {
     event.preventDefault();
     event.stopPropagation();
-    focusFirstModalElement();
+    if (appModal.dataset.presentation === "sheet") await closeModalWithContextBack();
+    else focusFirstModalElement();
 });
 appModalClose.addEventListener("click", async () => {
     await closeModalWithContextBack();
 });
 
 document.addEventListener("click", (event) => {
-    if (!topMenuPanel.hidden && !topMenuPanel.contains(event.target) && !event.target.closest(".menu-btn")) {
+    if (!topMenuPanel.hidden && !topMenuController.contains(event.target)) {
         closeTopMenu();
     }
     if (profileMenuController?.isOpen?.() && !profileMenuController.contains?.(event.target)) {
@@ -30652,22 +30025,7 @@ document.addEventListener("click", (event) => {
     }
 });
 
-document.addEventListener("focusin", (event) => {
-    if (
-        isAppModalOpen()
-        && appModalPanel instanceof HTMLElement
-        && event.target instanceof Node
-        && !appModalPanel.contains(event.target)
-        && !portalMenuBar?.contains(event.target)
-        && !topMenuPanel?.contains(event.target)
-        && !isPortalOverlayDialogTarget(event.target)
-    ) {
-        focusFirstModalElement();
-    }
-});
-
 document.addEventListener("keydown", async (event) => {
-    keepModalFocusInside(event);
     if (event.key === "Escape") {
         if (isPortalOverlayDialogTarget(event.target)) {
             return;

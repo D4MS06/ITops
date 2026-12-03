@@ -1,0 +1,29 @@
+{
+  "stage": "tile-titles",
+  "baselineRevision": "fb355a2a43d80db9594dae4f04b1c9fe6b2b41dd",
+  "startedAt": "2026-12-03T07:43:00.323Z",
+  "status": "passed",
+  "fixtureServer": "loopback, GET only, no production session",
+  "captures": [
+    "itops-tile-titles-light-390.png",
+    "itops-tile-titles-light-390-compact.png",
+    "itops-tile-titles-light-390-large.png",
+    "itops-tile-titles-light-390-renomme.png",
+    "itops-tile-titles-light-1440.png",
+    "itops-tile-titles-light-1440-compact.png",
+    "itops-tile-titles-light-1440-large.png",
+    "itops-tile-titles-light-1440-renomme.png",
+    "itops-tile-titles-dark-390.png",
+    "itops-tile-titles-dark-390-compact.png",
+    "itops-tile-titles-dark-390-large.png",
+    "itops-tile-titles-dark-390-renomme.png",
+    "itops-tile-titles-dark-1440.png",
+    "itops-tile-titles-dark-1440-compact.png",
+    "itops-tile-titles-dark-1440-large.png",
+    "itops-tile-titles-dark-1440-renomme.png"
+  ],
+  "zoom": "720 CSS pixels at scale 2 for a 1440 pixel image; layout equivalent to 200 percent",
+  "scenarios": [
+    "tile-titles"
+  ]
+}

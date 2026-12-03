@@ -1,0 +1,60 @@
+exports.seed=`
+openModal('TreeView partagé',NMPSharedUi.treeView.buildSectionMarkup({id:'ergonomics',title:'Équipements',headId:'ergo-head',bodyId:'ergo-body'}),{inlineHost:'portal'});
+window.ergoRows=[{id:1,name:'A',ip:'192.0.2.1',description:'Court'},{id:2,name:'Serveur de sauvegarde du bâtiment administratif',ip:'192.0.2.110',description:'Local technique'}];
+window.ergoActions=[];
+window.ergoColumns=[{key:'name',label:'Nom',priority:'primary'},{key:'ip',label:'IP'},{key:'description',label:'Description'},{key:'actions',label:'Actions',actions:true,sortable:false,hideable:false}];
+window.ergoTree=new NMPSharedUi.treeView.SharedTreeView({headElement:document.getElementById('ergo-head'),bodyElement:document.getElementById('ergo-body'),getRows:()=>ergoRows,getColumns:()=>ergoColumns,getRowKey:row=>String(row.id),selectionEnabled:true,loadRemoteColumnPreferences:false,
+ rowActions:[{id:'edit',label:'Modifier',icon:'edit'},{id:'logs',label:'Journaux',icon:'list'}],contextActions:[{id:'edit',label:'Modifier'},{id:'ping',label:'Ping',group:'Outils réseau'},{id:'dns',label:'DNS',group:'Outils réseau'},{id:'copy',label:'Adresse IP',group:'Copier'}],onTreeAction:({actionId,rows})=>ergoActions.push({id:actionId,row:rows[0].id})});
+ergoTree.render();
+`;
+exports.check=async({scenario,evaluate:runtimeEvaluate,waitUntil,send,width,capture})=>{
+ if(scenario!=='tree-ergonomics')return;
+ const evaluate=source=>runtimeEvaluate(`(async()=>{${source}})()`);
+ await waitUntil(`!!ergoTree._autoColumnGroup && !document.querySelector('.shared-treeview-measure')`);
+ await evaluate(`window.ergoWidths=()=>Array.from(ergoTree._autoColumnGroup.children,col=>parseFloat(col.style.width));
+ if(ergoWidths().some(value=>!Number.isFinite(value)||value<=0))throw Error('Invalid widths');
+ window.ergoMeasureSignature=ergoTree._columnSizingSignature;
+ if(ergoTree.wrapElement.scrollWidth>ergoTree.wrapElement.clientWidth+2 && innerWidth>640)throw Error('Table does not fit available desktop space');
+ if(innerWidth>640 && ergoWidths()[1]<=ergoWidths()[2])throw Error('Widest content did not receive more space');
+ const actions=document.querySelector('#ergo-body tr td.shared-treeview-actions-cell');const buttons=actions.querySelectorAll('button');
+ if(buttons.length!==2 || buttons[0].getBoundingClientRect().right>buttons[1].getBoundingClientRect().left)throw Error('Actions overlap');
+ window.ergoInitialWidths=ergoWidths();`);
+ await capture('colonnes');
+ // Open at the viewport edge; the flyout must flip or clamp inside the screen.
+ await evaluate(`ergoTree._openContextActionsMenu(innerWidth-16,innerHeight-90,[ergoRows[1]]);window.ergoMenu=document.querySelector('.shared-treeview-action-menu');
+ window.ergoTools=Array.from(ergoMenu.querySelectorAll('.context-menu-summary')).find(node=>node.textContent.includes('Outils'));
+ window.ergoAnchor=ergoTools.getBoundingClientRect().toJSON();`);
+ const anchor=await runtimeEvaluate('ergoAnchor');
+ await send('Input.dispatchMouseEvent',{type:'mouseMoved',x:anchor.x+anchor.width/2,y:anchor.y+anchor.height/2});
+ await waitUntil(`ergoTools.getAttribute('aria-expanded')==='true'`);
+ const child=await runtimeEvaluate(`(()=>{const panel=ergoTools.nextElementSibling,rect=panel.getBoundingClientRect();if(rect.left<7||rect.right>innerWidth-7||rect.top<7||rect.bottom>innerHeight-7)throw Error('Flyout clipped: '+JSON.stringify({rect:rect.toJSON(),innerWidth,innerHeight,style:panel.getAttribute('style'),expanded:ergoTools.getAttribute('aria-expanded'),className:ergoTools.parentElement.className,display:getComputedStyle(panel).display,anchor:ergoTools.getBoundingClientRect().toJSON()}));if(ergoMenu.getBoundingClientRect().height>190)throw Error('Submenu enlarged root menu');if(innerWidth>640&&rect.right>ergoTools.getBoundingClientRect().left+2)throw Error('Submenu did not flip left');return rect.toJSON();})()`);
+ // Cross the shared edge and hover/click a real child with native pointer events.
+ await send('Input.dispatchMouseEvent',{type:'mouseMoved',x:child.x+Math.min(child.width/2,80),y:child.y+18});
+ await waitUntil(`!!document.querySelector('[data-tree-context-action="ping"]')?.getClientRects().length`);
+ await capture('sous-menu');
+ await evaluate(`document.querySelector('[data-tree-context-action="ping"]').click();if(ergoActions.length!==1||ergoActions[0].row!==2)throw Error('Wrong context row');
+ ergoTree._openContextActionsMenu(20,120,[ergoRows[0]]);window.ergoMenu=document.querySelector('.shared-treeview-action-menu');window.ergoTools=Array.from(ergoMenu.querySelectorAll('.context-menu-summary')).find(node=>node.textContent.includes('Outils'));ergoTools.focus();`);
+ await send('Input.dispatchKeyEvent',{type:'keyDown',key:'ArrowRight',code:'ArrowRight'});
+ await evaluate(`if(document.activeElement.dataset.treeContextAction!=='ping')throw Error('Keyboard did not enter submenu');`);
+ await send('Input.dispatchKeyEvent',{type:'keyDown',key:'ArrowDown',code:'ArrowDown'});
+ await evaluate(`if(document.activeElement.dataset.treeContextAction!=='dns')throw Error('Keyboard left child menu');`);
+ await send('Input.dispatchKeyEvent',{type:'keyDown',key:'Escape',code:'Escape'});
+ await evaluate(`if(!ergoMenu.isConnected || document.activeElement!==ergoTools || ergoTools.getAttribute('aria-expanded')!=='false')throw Error('Escape did not return to parent');
+ ergoTools.click();if(ergoTools.getAttribute('aria-expanded')!=='true')throw Error('Click cannot open submenu');NMPSharedUi.shell.closeContextMenu();
+ window.ergoMinimum=Math.max(220,Math.min(600,ergoTree.wrapElement.clientWidth-70));ergoTree.wrapElement.style.width=ergoMinimum+'px';`);
+ await waitUntil(`Math.abs(ergoTree.tableElement.getBoundingClientRect().width-ergoTree.wrapElement.clientWidth)<3 || ergoTree.wrapElement.clientWidth<300`);
+ await evaluate(`ergoTree.wrapElement.style.removeProperty('width');ergoRows=[{id:3,name:'B',ip:'192.0.2.3',description:'Court'}];ergoTree.render();`);
+ await waitUntil(`!!document.querySelector('#ergo-body tr[data-tree-row-key="3"]') && !ergoTree._columnSizingNeedsMeasure`);
+ await evaluate(`if(innerWidth>640 && ergoWidths()[1]>=ergoInitialWidths[1])throw Error('Data refresh did not resize columns');
+ ergoTree.hiddenColumnKeys.add('description');ergoTree.render();`);
+ await waitUntil(`!ergoTree._columnSizingNeedsMeasure && !ergoTree._columnSizingSignature.includes('description')`);
+ await evaluate(`if(ergoTree._autoColumnGroup.children.length!==(innerWidth>640?4:3))throw Error('Hidden/responsive columns consumed width');
+ const exported=ergoTree._visibleColumns(ergoTree._resolveColumns()).map(column=>column.key);if(!exported.includes('ip'))throw Error('Sizing changed logical export columns');
+ ergoTree.wrapElement.hidden=true;ergoRows[0].name='Équipement masqué puis réaffiché';ergoTree.render();`);
+ await evaluate(`ergoTree.wrapElement.hidden=false;`);
+ await waitUntil(`!ergoTree._columnSizingNeedsMeasure && ergoTree.tableElement.getBoundingClientRect().width>0`);
+ await capture('actualisation');
+ await evaluate(`ergoTree.destroy();if(ergoTree._columnSizingFrame || ergoTree.tableElement.hasAttribute('data-tree-auto-columns') || document.querySelector('.shared-treeview-measure'))throw Error('Sizing leaked after destroy');
+ window.ergoManual=new NMPSharedUi.treeView.SharedTreeView({headElement:document.getElementById('ergo-head'),bodyElement:document.getElementById('ergo-body'),getRows:()=>ergoRows,getColumns:()=>ergoColumns,autoSizeColumns:false,loadRemoteColumnPreferences:false});ergoManual.render();await new Promise(requestAnimationFrame);if(ergoManual.tableElement.hasAttribute('data-tree-auto-columns'))throw Error('Explicit opt out ignored');ergoManual.destroy();`);
+ return {contentWidths:true,availableSpace:true,noOverlappingActions:true,hoverFlyout:true,viewportBounds:true,keyboardAndClick:true,contextTargetPreserved:true,resizeAndDataRefresh:true,hiddenAndResponsiveColumns:true,cleanup:true};
+};

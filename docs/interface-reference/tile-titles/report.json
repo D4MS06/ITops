@@ -1,0 +1,82 @@
+[
+  {
+    "name": "itops-tile-titles-light-390",
+    "width": 390,
+    "scroll": 390,
+    "theme": "light",
+    "fields": 4,
+    "rows": 0,
+    "font": "Inter, system-ui, \"Segoe UI\", sans-serif",
+    "cssRules": 1231,
+    "titleChecks": {
+      "singleLine": true,
+      "shrinksToAvailableWidth": true,
+      "restoresCssFontSize": true,
+      "renameObserved": true,
+      "hiddenThenShown": true,
+      "fullTextPreserved": true,
+      "loadedFontMeasured": true
+    },
+    "runtimeErrors": []
+  },
+  {
+    "name": "itops-tile-titles-light-1440",
+    "width": 1440,
+    "scroll": 1440,
+    "theme": "light",
+    "fields": 4,
+    "rows": 0,
+    "font": "Inter, system-ui, \"Segoe UI\", sans-serif",
+    "cssRules": 1231,
+    "titleChecks": {
+      "singleLine": true,
+      "shrinksToAvailableWidth": true,
+      "restoresCssFontSize": true,
+      "renameObserved": true,
+      "hiddenThenShown": true,
+      "fullTextPreserved": true,
+      "loadedFontMeasured": true
+    },
+    "runtimeErrors": []
+  },
+  {
+    "name": "itops-tile-titles-dark-390",
+    "width": 390,
+    "scroll": 390,
+    "theme": "dark",
+    "fields": 4,
+    "rows": 0,
+    "font": "Inter, system-ui, \"Segoe UI\", sans-serif",
+    "cssRules": 1231,
+    "titleChecks": {
+      "singleLine": true,
+      "shrinksToAvailableWidth": true,
+      "restoresCssFontSize": true,
+      "renameObserved": true,
+      "hiddenThenShown": true,
+      "fullTextPreserved": true,
+      "loadedFontMeasured": true
+    },
+    "runtimeErrors": []
+  },
+  {
+    "name": "itops-tile-titles-dark-1440",
+    "width": 1440,
+    "scroll": 1440,
+    "theme": "dark",
+    "fields": 4,
+    "rows": 0,
+    "font": "Inter, system-ui, \"Segoe UI\", sans-serif",
+    "cssRules": 1231,
+    "titleChecks": {
+      "singleLine": true,
+      "shrinksToAvailableWidth": true,
+      "restoresCssFontSize": true,
+      "renameObserved": true,
+      "hiddenThenShown": true,
+      "fullTextPreserved": true,
+      "loadedFontMeasured": true
+    },
+    "runtimeErrors": []
+  }
+]

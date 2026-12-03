@@ -539,29 +539,19 @@
         let payload = null;
         let lastErrorMessage = "";
         for (const path of candidatePaths) {
-            const response = await fetch(path, {
-                method: "POST",
-                headers: {
-                    "Content-Type": "application/json",
-                    ...headersFactory(),
-                },
-                body,
-            });
-            if (response.ok) {
-                payload = await response.json();
-                break;
-            }
-            let detail = `${response.status} ${response.statusText}`;
             try {
-                const errorPayload = await response.json();
-                detail = errorPayload?.detail || errorPayload?.message || detail;
-            } catch (_error) {
+                payload = await window.NMPSharedApi.requestJson(path, {
+                    method: "POST", headers: headersFactory(), body, errorPresentation: "inline",
+                }, { normalizeErrorMessage: normalize });
+                break;
+            } catch (error) {
+                if (error.status === 404 || error.status === 405) {
+                    lastErrorMessage = String(error.message || "");
+                    continue;
+                }
+                error.message = normalizeImportHttpError({ status: error.status }, error.message, normalize);
+                throw error;
             }
-            if (response.status === 404 || response.status === 405) {
-                lastErrorMessage = String(detail || "");
-                continue;
-            }
-            throw new Error(normalizeImportHttpError(response, detail, normalize));
         }
         if (!payload) {
             const fallbackMessage = lastErrorMessage || "Import indisponible sur ce serveur.";
@@ -622,15 +612,11 @@
             throw new Error("Vue d'inventaire indisponible.");
         }
         const resourceCode = String(options.resourceCode || "").trim().toLowerCase();
-        const authorization = await fetch(`/exports/treeview/authorize?resource_code=${encodeURIComponent(resourceCode)}`, {
-            headers: options.headersFactory?.() || {},
-        });
-        if (!authorization.ok) {
-            const detail = await parseErrorResponse(authorization);
-            throw new Error(normalizeErrorMessage(options.normalizeErrorMessage, detail));
-        }
-        const columns = tree.getVisibleColumns().filter((column) =>
-            typeof options.includeColumn !== "function" || options.includeColumn(column));
+        await window.NMPSharedApi.requestJson(`/exports/treeview/authorize?resource_code=${encodeURIComponent(resourceCode)}`, {
+            headers: options.headersFactory?.() || {}, errorPresentation: "inline",
+        }, { normalizeErrorMessage: message => normalizeErrorMessage(options.normalizeErrorMessage, message) });
+        const columns = tree.getVisibleColumns().filter((column) => column.actions !== true && (
+            typeof options.includeColumn !== "function" || options.includeColumn(column)));
         if (!columns.length) {
             throw new Error("Aucune colonne visible a exporter.");
         }

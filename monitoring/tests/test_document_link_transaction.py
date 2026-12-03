@@ -90,4 +90,6 @@ def test_document_link_rolls_back_and_can_be_retried(monkeypatch, tmp_path):
         assert saved.status_code == 200
         assert date_value() == saved.json()["created_at"][:10]
         assert client.post(url, json=body).json()["id"] == saved.json()["id"]
-        assert len(manager.list_automation_execution_logs(service_code="audit")) == 1
+        logs = manager.list_automation_execution_logs(service_code="audit")
+        assert len(logs) == 2  # Rule execution and document provenance, neither replayed.
+        assert logs[0]["actions"][0]["file_id"] == saved.json()["id"]

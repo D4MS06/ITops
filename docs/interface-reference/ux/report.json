@@ -1,0 +1,82 @@
+[
+  {
+    "name": "itops-ux-overview-light-390",
+    "width": 390,
+    "scroll": 380,
+    "theme": "light",
+    "fields": 4,
+    "rows": 0,
+    "font": "Inter, system-ui, \"Segoe UI\", sans-serif",
+    "cssRules": 1232,
+    "uxChecks": {
+      "truthfulIndicators": true,
+      "personalVisibilityPreferences": true,
+      "legacyLayoutPreserved": true,
+      "filteredMonitoringDestination": true,
+      "tilesOnlyAtHome": true,
+      "globalNavigationStable": true,
+      "workspaceMenusVisibleOnMobile": true,
+      "homeCountersRefreshedAfterChanges": true
+    }
+  },
+  {
+    "name": "itops-ux-overview-light-1440",
+    "width": 1440,
+    "scroll": 1440,
+    "theme": "light",
+    "fields": 4,
+    "rows": 0,
+    "font": "Inter, system-ui, \"Segoe UI\", sans-serif",
+    "cssRules": 1232,
+    "uxChecks": {
+      "truthfulIndicators": true,
+      "personalVisibilityPreferences": true,
+      "legacyLayoutPreserved": true,
+      "filteredMonitoringDestination": true,
+      "tilesOnlyAtHome": true,
+      "globalNavigationStable": true,
+      "workspaceMenusVisibleOnMobile": true,
+      "homeCountersRefreshedAfterChanges": true
+    }
+  },
+  {
+    "name": "itops-ux-overview-dark-390",
+    "width": 390,
+    "scroll": 380,
+    "theme": "dark",
+    "fields": 4,
+    "rows": 0,
+    "font": "Inter, system-ui, \"Segoe UI\", sans-serif",
+    "cssRules": 1232,
+    "uxChecks": {
+      "truthfulIndicators": true,
+      "personalVisibilityPreferences": true,
+      "legacyLayoutPreserved": true,
+      "filteredMonitoringDestination": true,
+      "tilesOnlyAtHome": true,
+      "globalNavigationStable": true,
+      "workspaceMenusVisibleOnMobile": true,
+      "homeCountersRefreshedAfterChanges": true
+    }
+  },
+  {
+    "name": "itops-ux-overview-dark-1440",
+    "width": 1440,
+    "scroll": 1440,
+    "theme": "dark",
+    "fields": 4,
+    "rows": 0,
+    "font": "Inter, system-ui, \"Segoe UI\", sans-serif",
+    "cssRules": 1232,
+    "uxChecks": {
+      "truthfulIndicators": true,
+      "personalVisibilityPreferences": true,
+      "legacyLayoutPreserved": true,
+      "filteredMonitoringDestination": true,
+      "tilesOnlyAtHome": true,
+      "globalNavigationStable": true,
+      "workspaceMenusVisibleOnMobile": true,
+      "homeCountersRefreshedAfterChanges": true
+    }
+  }
+]

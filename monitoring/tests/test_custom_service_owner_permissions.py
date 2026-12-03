@@ -104,6 +104,30 @@ def test_module_listing_uses_the_same_owner_and_admin_rules_as_api_checks():
     assert not inactive["granted"] and inactive["permissions"] == []
 
 
+def test_native_services_are_technical_without_removing_administration_or_permissions():
+    class NativeConnection(_Connection):
+        def __init__(self, code='directory_services', **kwargs):
+            super().__init__(**kwargs)
+            self.module_code = code
+
+        def fetchall(self):
+            if 'FROM auth_modules m' in self.last_query:
+                return [(self.module_code, 'Services', '#directory=services', 1, 0, '', '', '', '', '')]
+            if 'FROM auth_modules' in self.last_query:
+                return [(self.module_code, 'Services', '#directory=services', 1, 46)]
+            return super().fetchall()
+
+    from monitoring.api.schemas import AdminModuleResponse, ModuleAccessResponse
+    manager = _manager(NativeConnection(admin=True))
+    visible = manager.list_subject_modules(subject='admin-user')[0]
+    assert ModuleAccessResponse(**visible).is_technical is True
+    assert visible['granted'] and visible['permissions'] == list(MODULE_ACCESS_PERMISSION_CODES)
+    assert AdminModuleResponse(**manager.list_auth_modules()[0]).is_technical is True
+    denied = _manager(NativeConnection()).list_subject_modules(subject='reader')[0]
+    assert denied['is_technical'] and not denied['granted'] and denied['permissions'] == []
+    assert not _manager(NativeConnection(code='directory_agents', admin=True)).list_subject_modules(subject='admin-user')[0]['is_technical']
+
+
 def test_sync_no_longer_grants_the_creators_whole_role_access():
     conn = _Connection()
 

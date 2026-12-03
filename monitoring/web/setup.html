@@ -4,7 +4,7 @@
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>ITops - Assistant d'installation</title>
-    <link rel="stylesheet" href="/web/app.css?v=20261014_02">
+    <link rel="stylesheet" href="/web/app.css?v=20261203_02">
 </head>
 <body data-screen="setup">
 <div class="app-shell">
@@ -21,7 +21,7 @@
                     <h2>Setup <span id="setup-version">-</span></h2>
                 </div>
                 <p class="muted">Le formulaire configure ITops et applique aussi la configuration MariaDB locale (creation base/utilisateur/mot de passe, et rotation du mot de passe root).</p>
-                <form id="setup-form" class="stack-form setup-form">
+                <form data-shared-form-controls id="setup-form" class="stack-form setup-form">
                     <label class="field">
                         <span>Token d'installation</span>
                         <input id="setup-token" name="setup_token" type="text" autocomplete="off">
@@ -103,13 +103,7 @@
                         <span>MariaDB database</span>
                         <input id="db-name" name="db_name" type="text" value="itops" required>
                     </label>
-                    <label class="field setup-toggle-field">
-                        <span>Affichage</span>
-                        <span class="setup-toggle-row">
-                            <input id="show-passwords" type="checkbox">
-                            <span>Afficher les mots de passe</span>
-                        </span>
-                    </label>
+                    <label class="field setup-toggle-field"><input id="show-passwords" type="checkbox"><span>Afficher les mots de passe</span></label>
                     <button id="setup-submit" type="submit" class="primary-btn setup-submit">Finaliser l'installation</button>
                 </form>
                 <p id="setup-info" class="muted setup-feedback" style="margin-top:8px;"></p>
@@ -118,7 +112,9 @@
         </div>
     </section>
 </div>
-<script src="/web/shared_ui.js?v=20261013_10" defer></script>
-<script src="/web/setup.js?v=20260609_1" defer></script>
+<script src="/web/shared_api.js?v=20261202_20" defer></script>
+<script src="/web/shared_icons.js?v=20261201_10" defer></script>
+<script src="/web/shared_ui.js?v=20261203_01" defer></script>
+<script src="/web/setup.js?v=20261201_10" defer></script>
 </body>
 </html>

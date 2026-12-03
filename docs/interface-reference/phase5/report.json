@@ -1,0 +1,1623 @@
+[
+  {
+    "name": "itops-login-light-390",
+    "width": 390,
+    "scroll": 390,
+    "theme": "light",
+    "fields": 4,
+    "rows": 0,
+    "font": "Inter, system-ui, \"Segoe UI\", sans-serif",
+    "cssRules": 1126,
+    "migrationChecks": {
+      "nativeFormEnhanced": true,
+      "inlineFailure": true,
+      "duplicateSubmissionPrevented": true
+    }
+  },
+  {
+    "name": "itops-login-light-768",
+    "width": 768,
+    "scroll": 768,
+    "theme": "light",
+    "fields": 4,
+    "rows": 0,
+    "font": "Inter, system-ui, \"Segoe UI\", sans-serif",
+    "cssRules": 1126,
+    "migrationChecks": {
+      "nativeFormEnhanced": true,
+      "inlineFailure": true,
+      "duplicateSubmissionPrevented": true
+    }
+  },
+  {
+    "name": "itops-login-light-1440",
+    "width": 1440,
+    "scroll": 1440,
+    "theme": "light",
+    "fields": 4,
+    "rows": 0,
+    "font": "Inter, system-ui, \"Segoe UI\", sans-serif",
+    "cssRules": 1126,
+    "migrationChecks": {
+      "nativeFormEnhanced": true,
+      "inlineFailure": true,
+      "duplicateSubmissionPrevented": true
+    }
+  },
+  {
+    "name": "itops-login-dark-390",
+    "width": 390,
+    "scroll": 390,
+    "theme": "dark",
+    "fields": 4,
+    "rows": 0,
+    "font": "Inter, system-ui, \"Segoe UI\", sans-serif",
+    "cssRules": 1126,
+    "migrationChecks": {
+      "nativeFormEnhanced": true,
+      "inlineFailure": true,
+      "duplicateSubmissionPrevented": true
+    }
+  },
+  {
+    "name": "itops-login-dark-768",
+    "width": 768,
+    "scroll": 768,
+    "theme": "dark",
+    "fields": 4,
+    "rows": 0,
+    "font": "Inter, system-ui, \"Segoe UI\", sans-serif",
+    "cssRules": 1126,
+    "migrationChecks": {
+      "nativeFormEnhanced": true,
+      "inlineFailure": true,
+      "duplicateSubmissionPrevented": true
+    }
+  },
+  {
+    "name": "itops-login-dark-1440",
+    "width": 1440,
+    "scroll": 1440,
+    "theme": "dark",
+    "fields": 4,
+    "rows": 0,
+    "font": "Inter, system-ui, \"Segoe UI\", sans-serif",
+    "cssRules": 1126,
+    "migrationChecks": {
+      "nativeFormEnhanced": true,
+      "inlineFailure": true,
+      "duplicateSubmissionPrevented": true
+    }
+  },
+  {
+    "name": "itops-portal-light-390",
+    "width": 390,
+    "scroll": 390,
+    "theme": "light",
+    "fields": 6,
+    "rows": 0,
+    "font": "Inter, system-ui, \"Segoe UI\", sans-serif",
+    "cssRules": 1126,
+    "navigationChecks": {
+      "grants": true,
+      "stableWorkspace": true,
+      "singleMount": true,
+      "mobileDrawer": true,
+      "escapeFocus": true,
+      "menuDialogReleasesWorkspace": true,
+      "resizePreservesControllerAndFocus": true
+    }
+  },
+  {
+    "name": "itops-portal-light-1440",
+    "width": 1440,
+    "scroll": 1440,
+    "theme": "light",
+    "fields": 6,
+    "rows": 0,
+    "font": "Inter, system-ui, \"Segoe UI\", sans-serif",
+    "cssRules": 1126,
+    "navigationChecks": {
+      "grants": true,
+      "stableWorkspace": true,
+      "singleMount": true,
+      "profileWithinViewport": true,
+      "historyBackForward": true,
+      "cancelledHistoryPreservesContext": true,
+      "directLink": true,
+      "noRepeatedMount": true,
+      "embeddedFrameReleased": true,
+      "lifecycleCleanup": true,
+      "asyncNavigationSerialized": true,
+      "cancellationGuard": true
+    }
+  },
+  {
+    "name": "itops-portal-dark-390",
+    "width": 390,
+    "scroll": 390,
+    "theme": "dark",
+    "fields": 6,
+    "rows": 0,
+    "font": "Inter, system-ui, \"Segoe UI\", sans-serif",
+    "cssRules": 1126,
+    "navigationChecks": {
+      "grants": true,
+      "stableWorkspace": true,
+      "singleMount": true,
+      "mobileDrawer": true,
+      "escapeFocus": true,
+      "menuDialogReleasesWorkspace": true,
+      "resizePreservesControllerAndFocus": true
+    }
+  },
+  {
+    "name": "itops-portal-dark-1440",
+    "width": 1440,
+    "scroll": 1440,
+    "theme": "dark",
+    "fields": 6,
+    "rows": 0,
+    "font": "Inter, system-ui, \"Segoe UI\", sans-serif",
+    "cssRules": 1126,
+    "navigationChecks": {
+      "grants": true,
+      "stableWorkspace": true,
+      "singleMount": true,
+      "profileWithinViewport": true,
+      "historyBackForward": true,
+      "cancelledHistoryPreservesContext": true,
+      "directLink": true,
+      "noRepeatedMount": true,
+      "embeddedFrameReleased": true,
+      "lifecycleCleanup": true,
+      "asyncNavigationSerialized": true,
+      "cancellationGuard": true
+    }
+  },
+  {
+    "name": "itops-inventory-light-390",
+    "width": 390,
+    "scroll": 380,
+    "theme": "light",
+    "fields": 23,
+    "rows": 12,
+    "font": "Inter, system-ui, \"Segoe UI\", sans-serif",
+    "cssRules": 1126,
+    "inventoryContextPreserved": true,
+    "treeChecks": {
+      "sharedRowActions": true,
+      "keyboardSort": true,
+      "filteredActionIdentity": true,
+      "selectionPreserved": true,
+      "domainFilters": true,
+      "batchToolbar": true,
+      "columnPicker": true,
+      "columnVisibilityAndOrder": true,
+      "exportProjection": true,
+      "responsive": true,
+      "destroyRemount": true
+    }
+  },
+  {
+    "name": "itops-inventory-light-1440",
+    "width": 1440,
+    "scroll": 1430,
+    "theme": "light",
+    "fields": 23,
+    "rows": 12,
+    "font": "Inter, system-ui, \"Segoe UI\", sans-serif",
+    "cssRules": 1126,
+    "inventoryContextPreserved": true,
+    "treeChecks": {
+      "sharedRowActions": true,
+      "keyboardSort": true,
+      "filteredActionIdentity": true,
+      "selectionPreserved": true,
+      "domainFilters": true,
+      "batchToolbar": true,
+      "columnPicker": true,
+      "columnVisibilityAndOrder": true,
+      "exportProjection": true,
+      "responsive": false,
+      "destroyRemount": true
+    }
+  },
+  {
+    "name": "itops-inventory-dark-390",
+    "width": 390,
+    "scroll": 380,
+    "theme": "dark",
+    "fields": 23,
+    "rows": 12,
+    "font": "Inter, system-ui, \"Segoe UI\", sans-serif",
+    "cssRules": 1126,
+    "inventoryContextPreserved": true,
+    "treeChecks": {
+      "sharedRowActions": true,
+      "keyboardSort": true,
+      "filteredActionIdentity": true,
+      "selectionPreserved": true,
+      "domainFilters": true,
+      "batchToolbar": true,
+      "columnPicker": true,
+      "columnVisibilityAndOrder": true,
+      "exportProjection": true,
+      "responsive": true,
+      "destroyRemount": true
+    }
+  },
+  {
+    "name": "itops-inventory-dark-1440",
+    "width": 1440,
+    "scroll": 1430,
+    "theme": "dark",
+    "fields": 23,
+    "rows": 12,
+    "font": "Inter, system-ui, \"Segoe UI\", sans-serif",
+    "cssRules": 1126,
+    "inventoryContextPreserved": true,
+    "treeChecks": {
+      "sharedRowActions": true,
+      "keyboardSort": true,
+      "filteredActionIdentity": true,
+      "selectionPreserved": true,
+      "domainFilters": true,
+      "batchToolbar": true,
+      "columnPicker": true,
+      "columnVisibilityAndOrder": true,
+      "exportProjection": true,
+      "responsive": false,
+      "destroyRemount": true
+    }
+  },
+  {
+    "name": "itops-controls-light-390",
+    "width": 390,
+    "scroll": 390,
+    "theme": "light",
+    "fields": 9,
+    "rows": 0,
+    "font": "Inter, system-ui, \"Segoe UI\", sans-serif",
+    "cssRules": 1126
+  },
+  {
+    "name": "itops-controls-light-1440",
+    "width": 1440,
+    "scroll": 1440,
+    "theme": "light",
+    "fields": 9,
+    "rows": 0,
+    "font": "Inter, system-ui, \"Segoe UI\", sans-serif",
+    "cssRules": 1126,
+    "checks": {
+      "overridePreserved": true,
+      "overrideCleared": true,
+      "darkFallback": true,
+      "interLoaded": true,
+      "configuredPreferencePreserved": true,
+      "disabledAction": true,
+      "contrast": {
+        "primary": 6.35142745769847,
+        "input": 17.284276169330184,
+        "error": 5.737189470698054
+      },
+      "keyboardTraversal": true
+    }
+  },
+  {
+    "name": "itops-controls-dark-390",
+    "width": 390,
+    "scroll": 390,
+    "theme": "dark",
+    "fields": 9,
+    "rows": 0,
+    "font": "Inter, system-ui, \"Segoe UI\", sans-serif",
+    "cssRules": 1126
+  },
+  {
+    "name": "itops-controls-dark-1440",
+    "width": 1440,
+    "scroll": 1440,
+    "theme": "dark",
+    "fields": 9,
+    "rows": 0,
+    "font": "Inter, system-ui, \"Segoe UI\", sans-serif",
+    "cssRules": 1126,
+    "checks": {
+      "overridePreserved": true,
+      "overrideCleared": true,
+      "darkFallback": true,
+      "interLoaded": true,
+      "configuredPreferencePreserved": true,
+      "disabledAction": true,
+      "contrast": {
+        "primary": 7.8993849535305705,
+        "input": 13.225186002280894,
+        "error": 7.628667355855768
+      },
+      "keyboardTraversal": true
+    }
+  },
+  {
+    "name": "itops-child-light-390",
+    "width": 390,
+    "scroll": 390,
+    "theme": "light",
+    "fields": 10,
+    "rows": 0,
+    "font": "Inter, system-ui, \"Segoe UI\", sans-serif",
+    "cssRules": 1126,
+    "childClosesWithoutParent": true
+  },
+  {
+    "name": "itops-child-light-1440",
+    "width": 1440,
+    "scroll": 1440,
+    "theme": "light",
+    "fields": 10,
+    "rows": 0,
+    "font": "Inter, system-ui, \"Segoe UI\", sans-serif",
+    "cssRules": 1126,
+    "childClosesWithoutParent": true
+  },
+  {
+    "name": "itops-child-dark-390",
+    "width": 390,
+    "scroll": 390,
+    "theme": "dark",
+    "fields": 10,
+    "rows": 0,
+    "font": "Inter, system-ui, \"Segoe UI\", sans-serif",
+    "cssRules": 1126,
+    "childClosesWithoutParent": true
+  },
+  {
+    "name": "itops-child-dark-1440",
+    "width": 1440,
+    "scroll": 1440,
+    "theme": "dark",
+    "fields": 10,
+    "rows": 0,
+    "font": "Inter, system-ui, \"Segoe UI\", sans-serif",
+    "cssRules": 1126,
+    "childClosesWithoutParent": true
+  },
+  {
+    "name": "itops-network-light-390",
+    "width": 390,
+    "scroll": 380,
+    "theme": "light",
+    "fields": 24,
+    "rows": 12,
+    "font": "Inter, system-ui, \"Segoe UI\", sans-serif",
+    "cssRules": 1126,
+    "treeChecks": {
+      "sharedRowActions": true,
+      "keyboardSort": true,
+      "filteredActionIdentity": true,
+      "selectionPreserved": true,
+      "domainFilters": true,
+      "batchToolbar": true,
+      "columnPicker": true,
+      "columnVisibilityAndOrder": true,
+      "exportProjection": true,
+      "responsive": true,
+      "destroyRemount": true
+    }
+  },
+  {
+    "name": "itops-network-light-1440",
+    "width": 1440,
+    "scroll": 1430,
+    "theme": "light",
+    "fields": 24,
+    "rows": 12,
+    "font": "Inter, system-ui, \"Segoe UI\", sans-serif",
+    "cssRules": 1126,
+    "treeChecks": {
+      "sharedRowActions": true,
+      "keyboardSort": true,
+      "filteredActionIdentity": true,
+      "selectionPreserved": true,
+      "domainFilters": true,
+      "batchToolbar": true,
+      "columnPicker": true,
+      "columnVisibilityAndOrder": true,
+      "exportProjection": true,
+      "responsive": false,
+      "destroyRemount": true
+    }
+  },
+  {
+    "name": "itops-network-dark-390",
+    "width": 390,
+    "scroll": 380,
+    "theme": "dark",
+    "fields": 24,
+    "rows": 12,
+    "font": "Inter, system-ui, \"Segoe UI\", sans-serif",
+    "cssRules": 1126,
+    "treeChecks": {
+      "sharedRowActions": true,
+      "keyboardSort": true,
+      "filteredActionIdentity": true,
+      "selectionPreserved": true,
+      "domainFilters": true,
+      "batchToolbar": true,
+      "columnPicker": true,
+      "columnVisibilityAndOrder": true,
+      "exportProjection": true,
+      "responsive": true,
+      "destroyRemount": true
+    }
+  },
+  {
+    "name": "itops-network-dark-1440",
+    "width": 1440,
+    "scroll": 1430,
+    "theme": "dark",
+    "fields": 24,
+    "rows": 12,
+    "font": "Inter, system-ui, \"Segoe UI\", sans-serif",
+    "cssRules": 1126,
+    "treeChecks": {
+      "sharedRowActions": true,
+      "keyboardSort": true,
+      "filteredActionIdentity": true,
+      "selectionPreserved": true,
+      "domainFilters": true,
+      "batchToolbar": true,
+      "columnPicker": true,
+      "columnVisibilityAndOrder": true,
+      "exportProjection": true,
+      "responsive": false,
+      "destroyRemount": true
+    }
+  },
+  {
+    "name": "itops-editor-light-390",
+    "width": 390,
+    "scroll": 390,
+    "theme": "light",
+    "fields": 9,
+    "rows": 0,
+    "font": "Inter, system-ui, \"Segoe UI\", sans-serif",
+    "cssRules": 1126
+  },
+  {
+    "name": "itops-editor-light-1440",
+    "width": 1440,
+    "scroll": 1440,
+    "theme": "light",
+    "fields": 9,
+    "rows": 0,
+    "font": "Inter, system-ui, \"Segoe UI\", sans-serif",
+    "cssRules": 1126
+  },
+  {
+    "name": "itops-editor-dark-390",
+    "width": 390,
+    "scroll": 390,
+    "theme": "dark",
+    "fields": 9,
+    "rows": 0,
+    "font": "Inter, system-ui, \"Segoe UI\", sans-serif",
+    "cssRules": 1126
+  },
+  {
+    "name": "itops-editor-dark-1440",
+    "width": 1440,
+    "scroll": 1440,
+    "theme": "dark",
+    "fields": 9,
+    "rows": 0,
+    "font": "Inter, system-ui, \"Segoe UI\", sans-serif",
+    "cssRules": 1126
+  },
+  {
+    "name": "itops-monitoring-light-390",
+    "width": 390,
+    "scroll": 390,
+    "theme": "light",
+    "fields": 9,
+    "rows": 1,
+    "font": "Inter, system-ui, \"Segoe UI\", sans-serif",
+    "cssRules": 1126
+  },
+  {
+    "name": "itops-monitoring-light-1440",
+    "width": 1440,
+    "scroll": 1440,
+    "theme": "light",
+    "fields": 9,
+    "rows": 1,
+    "font": "Inter, system-ui, \"Segoe UI\", sans-serif",
+    "cssRules": 1126
+  },
+  {
+    "name": "itops-monitoring-dark-390",
+    "width": 390,
+    "scroll": 390,
+    "theme": "dark",
+    "fields": 9,
+    "rows": 1,
+    "font": "Inter, system-ui, \"Segoe UI\", sans-serif",
+    "cssRules": 1126
+  },
+  {
+    "name": "itops-monitoring-dark-1440",
+    "width": 1440,
+    "scroll": 1440,
+    "theme": "dark",
+    "fields": 9,
+    "rows": 1,
+    "font": "Inter, system-ui, \"Segoe UI\", sans-serif",
+    "cssRules": 1126
+  },
+  {
+    "name": "itops-empty-light-390",
+    "width": 390,
+    "scroll": 380,
+    "theme": "light",
+    "fields": 9,
+    "rows": 1,
+    "font": "Inter, system-ui, \"Segoe UI\", sans-serif",
+    "cssRules": 1126
+  },
+  {
+    "name": "itops-empty-light-1440",
+    "width": 1440,
+    "scroll": 1430,
+    "theme": "light",
+    "fields": 9,
+    "rows": 1,
+    "font": "Inter, system-ui, \"Segoe UI\", sans-serif",
+    "cssRules": 1126
+  },
+  {
+    "name": "itops-empty-dark-390",
+    "width": 390,
+    "scroll": 380,
+    "theme": "dark",
+    "fields": 9,
+    "rows": 1,
+    "font": "Inter, system-ui, \"Segoe UI\", sans-serif",
+    "cssRules": 1126
+  },
+  {
+    "name": "itops-empty-dark-1440",
+    "width": 1440,
+    "scroll": 1430,
+    "theme": "dark",
+    "fields": 9,
+    "rows": 1,
+    "font": "Inter, system-ui, \"Segoe UI\", sans-serif",
+    "cssRules": 1126
+  },
+  {
+    "name": "itops-setup-light-390",
+    "width": 390,
+    "scroll": 380,
+    "theme": "light",
+    "fields": 15,
+    "rows": 0,
+    "font": "Inter, system-ui, \"Segoe UI\", sans-serif",
+    "cssRules": 1126,
+    "migrationChecks": {
+      "nativeFormEnhanced": true,
+      "inlineFailure": true,
+      "duplicateSubmissionPrevented": true
+    }
+  },
+  {
+    "name": "itops-setup-light-1440",
+    "width": 1440,
+    "scroll": 1430,
+    "theme": "light",
+    "fields": 15,
+    "rows": 0,
+    "font": "Inter, system-ui, \"Segoe UI\", sans-serif",
+    "cssRules": 1126,
+    "migrationChecks": {
+      "nativeFormEnhanced": true,
+      "inlineFailure": true,
+      "duplicateSubmissionPrevented": true
+    }
+  },
+  {
+    "name": "itops-setup-dark-390",
+    "width": 390,
+    "scroll": 380,
+    "theme": "dark",
+    "fields": 15,
+    "rows": 0,
+    "font": "Inter, system-ui, \"Segoe UI\", sans-serif",
+    "cssRules": 1126,
+    "migrationChecks": {
+      "nativeFormEnhanced": true,
+      "inlineFailure": true,
+      "duplicateSubmissionPrevented": true
+    }
+  },
+  {
+    "name": "itops-setup-dark-1440",
+    "width": 1440,
+    "scroll": 1430,
+    "theme": "dark",
+    "fields": 15,
+    "rows": 0,
+    "font": "Inter, system-ui, \"Segoe UI\", sans-serif",
+    "cssRules": 1126,
+    "migrationChecks": {
+      "nativeFormEnhanced": true,
+      "inlineFailure": true,
+      "duplicateSubmissionPrevented": true
+    }
+  },
+  {
+    "name": "itops-portal-sidebar-left-light-390",
+    "width": 390,
+    "scroll": 390,
+    "theme": "light",
+    "fields": 6,
+    "rows": 0,
+    "font": "Inter, system-ui, \"Segoe UI\", sans-serif",
+    "cssRules": 1126,
+    "layoutPreference": "sidebar-left"
+  },
+  {
+    "name": "itops-portal-sidebar-left-light-1440",
+    "width": 1440,
+    "scroll": 1440,
+    "theme": "light",
+    "fields": 6,
+    "rows": 0,
+    "font": "Inter, system-ui, \"Segoe UI\", sans-serif",
+    "cssRules": 1126,
+    "layoutPreference": "sidebar-left"
+  },
+  {
+    "name": "itops-portal-sidebar-left-dark-390",
+    "width": 390,
+    "scroll": 390,
+    "theme": "dark",
+    "fields": 6,
+    "rows": 0,
+    "font": "Inter, system-ui, \"Segoe UI\", sans-serif",
+    "cssRules": 1126,
+    "layoutPreference": "sidebar-left"
+  },
+  {
+    "name": "itops-portal-sidebar-left-dark-1440",
+    "width": 1440,
+    "scroll": 1440,
+    "theme": "dark",
+    "fields": 6,
+    "rows": 0,
+    "font": "Inter, system-ui, \"Segoe UI\", sans-serif",
+    "cssRules": 1126,
+    "layoutPreference": "sidebar-left"
+  },
+  {
+    "name": "itops-portal-sidebar-right-light-390",
+    "width": 390,
+    "scroll": 390,
+    "theme": "light",
+    "fields": 6,
+    "rows": 0,
+    "font": "Inter, system-ui, \"Segoe UI\", sans-serif",
+    "cssRules": 1126,
+    "layoutPreference": "sidebar-right"
+  },
+  {
+    "name": "itops-portal-sidebar-right-light-1440",
+    "width": 1440,
+    "scroll": 1440,
+    "theme": "light",
+    "fields": 6,
+    "rows": 0,
+    "font": "Inter, system-ui, \"Segoe UI\", sans-serif",
+    "cssRules": 1126,
+    "layoutPreference": "sidebar-right"
+  },
+  {
+    "name": "itops-portal-sidebar-right-dark-390",
+    "width": 390,
+    "scroll": 390,
+    "theme": "dark",
+    "fields": 6,
+    "rows": 0,
+    "font": "Inter, system-ui, \"Segoe UI\", sans-serif",
+    "cssRules": 1126,
+    "layoutPreference": "sidebar-right"
+  },
+  {
+    "name": "itops-portal-sidebar-right-dark-1440",
+    "width": 1440,
+    "scroll": 1440,
+    "theme": "dark",
+    "fields": 6,
+    "rows": 0,
+    "font": "Inter, system-ui, \"Segoe UI\", sans-serif",
+    "cssRules": 1126,
+    "layoutPreference": "sidebar-right"
+  },
+  {
+    "name": "itops-portal-buttons-light-390",
+    "width": 390,
+    "scroll": 390,
+    "theme": "light",
+    "fields": 6,
+    "rows": 0,
+    "font": "Inter, system-ui, \"Segoe UI\", sans-serif",
+    "cssRules": 1126,
+    "layoutPreference": "sidebar-left"
+  },
+  {
+    "name": "itops-portal-buttons-light-1440",
+    "width": 1440,
+    "scroll": 1440,
+    "theme": "light",
+    "fields": 6,
+    "rows": 0,
+    "font": "Inter, system-ui, \"Segoe UI\", sans-serif",
+    "cssRules": 1126,
+    "layoutPreference": "sidebar-left"
+  },
+  {
+    "name": "itops-portal-buttons-dark-390",
+    "width": 390,
+    "scroll": 390,
+    "theme": "dark",
+    "fields": 6,
+    "rows": 0,
+    "font": "Inter, system-ui, \"Segoe UI\", sans-serif",
+    "cssRules": 1126,
+    "layoutPreference": "sidebar-left"
+  },
+  {
+    "name": "itops-portal-buttons-dark-1440",
+    "width": 1440,
+    "scroll": 1440,
+    "theme": "dark",
+    "fields": 6,
+    "rows": 0,
+    "font": "Inter, system-ui, \"Segoe UI\", sans-serif",
+    "cssRules": 1126,
+    "layoutPreference": "sidebar-left"
+  },
+  {
+    "name": "itops-embedded-light-390",
+    "width": 390,
+    "scroll": 390,
+    "theme": "light",
+    "fields": 13,
+    "rows": 1,
+    "font": "Inter, system-ui, \"Segoe UI\", sans-serif",
+    "cssRules": 1126,
+    "embeddedShellSuppressed": true
+  },
+  {
+    "name": "itops-embedded-light-1440",
+    "width": 1440,
+    "scroll": 1440,
+    "theme": "light",
+    "fields": 13,
+    "rows": 1,
+    "font": "Inter, system-ui, \"Segoe UI\", sans-serif",
+    "cssRules": 1126,
+    "embeddedShellSuppressed": true
+  },
+  {
+    "name": "itops-embedded-dark-390",
+    "width": 390,
+    "scroll": 390,
+    "theme": "dark",
+    "fields": 13,
+    "rows": 1,
+    "font": "Inter, system-ui, \"Segoe UI\", sans-serif",
+    "cssRules": 1126,
+    "embeddedShellSuppressed": true
+  },
+  {
+    "name": "itops-embedded-dark-1440",
+    "width": 1440,
+    "scroll": 1440,
+    "theme": "dark",
+    "fields": 13,
+    "rows": 1,
+    "font": "Inter, system-ui, \"Segoe UI\", sans-serif",
+    "cssRules": 1126,
+    "embeddedShellSuppressed": true
+  },
+  {
+    "name": "itops-device-form-light-390",
+    "width": 390,
+    "scroll": 380,
+    "theme": "light",
+    "fields": 13,
+    "rows": 1,
+    "font": "Inter, system-ui, \"Segoe UI\", sans-serif",
+    "cssRules": 1126,
+    "formChecks": {
+      "inlineFailure": true,
+      "draftPreserved": true,
+      "duplicateSubmissionPrevented": true,
+      "successClosesForm": true,
+      "accessInlineFailure": true,
+      "accessBusyEscapeBlocked": true,
+      "accessContextRestored": true
+    }
+  },
+  {
+    "name": "itops-device-form-light-1440",
+    "width": 1440,
+    "scroll": 1430,
+    "theme": "light",
+    "fields": 13,
+    "rows": 1,
+    "font": "Inter, system-ui, \"Segoe UI\", sans-serif",
+    "cssRules": 1126,
+    "formChecks": {
+      "inlineFailure": true,
+      "draftPreserved": true,
+      "duplicateSubmissionPrevented": true,
+      "successClosesForm": true,
+      "accessInlineFailure": true,
+      "accessBusyEscapeBlocked": true,
+      "accessContextRestored": true
+    }
+  },
+  {
+    "name": "itops-device-form-dark-390",
+    "width": 390,
+    "scroll": 380,
+    "theme": "dark",
+    "fields": 13,
+    "rows": 1,
+    "font": "Inter, system-ui, \"Segoe UI\", sans-serif",
+    "cssRules": 1126,
+    "formChecks": {
+      "inlineFailure": true,
+      "draftPreserved": true,
+      "duplicateSubmissionPrevented": true,
+      "successClosesForm": true,
+      "accessInlineFailure": true,
+      "accessBusyEscapeBlocked": true,
+      "accessContextRestored": true
+    }
+  },
+  {
+    "name": "itops-device-form-dark-1440",
+    "width": 1440,
+    "scroll": 1430,
+    "theme": "dark",
+    "fields": 13,
+    "rows": 1,
+    "font": "Inter, system-ui, \"Segoe UI\", sans-serif",
+    "cssRules": 1126,
+    "formChecks": {
+      "inlineFailure": true,
+      "draftPreserved": true,
+      "duplicateSubmissionPrevented": true,
+      "successClosesForm": true,
+      "accessInlineFailure": true,
+      "accessBusyEscapeBlocked": true,
+      "accessContextRestored": true
+    }
+  },
+  {
+    "name": "itops-admin-form-light-390",
+    "width": 390,
+    "scroll": 390,
+    "theme": "light",
+    "fields": 11,
+    "rows": 0,
+    "font": "Inter, system-ui, \"Segoe UI\", sans-serif",
+    "cssRules": 1126,
+    "formChecks": {
+      "inlineFailure": true,
+      "draftPreserved": true,
+      "duplicateSubmissionPrevented": true,
+      "successClosesForm": true,
+      "userInventoryContextRestored": true
+    }
+  },
+  {
+    "name": "itops-admin-form-light-1440",
+    "width": 1440,
+    "scroll": 1440,
+    "theme": "light",
+    "fields": 11,
+    "rows": 0,
+    "font": "Inter, system-ui, \"Segoe UI\", sans-serif",
+    "cssRules": 1126,
+    "formChecks": {
+      "inlineFailure": true,
+      "draftPreserved": true,
+      "duplicateSubmissionPrevented": true,
+      "successClosesForm": true,
+      "userInventoryContextRestored": true
+    }
+  },
+  {
+    "name": "itops-admin-form-dark-390",
+    "width": 390,
+    "scroll": 390,
+    "theme": "dark",
+    "fields": 11,
+    "rows": 0,
+    "font": "Inter, system-ui, \"Segoe UI\", sans-serif",
+    "cssRules": 1126,
+    "formChecks": {
+      "inlineFailure": true,
+      "draftPreserved": true,
+      "duplicateSubmissionPrevented": true,
+      "successClosesForm": true,
+      "userInventoryContextRestored": true
+    }
+  },
+  {
+    "name": "itops-admin-form-dark-1440",
+    "width": 1440,
+    "scroll": 1440,
+    "theme": "dark",
+    "fields": 11,
+    "rows": 0,
+    "font": "Inter, system-ui, \"Segoe UI\", sans-serif",
+    "cssRules": 1126,
+    "formChecks": {
+      "inlineFailure": true,
+      "draftPreserved": true,
+      "duplicateSubmissionPrevented": true,
+      "successClosesForm": true,
+      "userInventoryContextRestored": true
+    }
+  },
+  {
+    "name": "itops-form-states-light-390",
+    "width": 390,
+    "scroll": 390,
+    "theme": "light",
+    "fields": 12,
+    "rows": 0,
+    "font": "Inter, system-ui, \"Segoe UI\", sans-serif",
+    "cssRules": 1126,
+    "formChecks": {
+      "nestedEscapeClosesOnlyTop": true,
+      "parentFocusRestored": true,
+      "confirmationKeyboard": true,
+      "readonlyFormDataPreserved": true,
+      "bodyScrollRestored": true
+    },
+    "migrationChecks": {
+      "nativeControlIdentity": true,
+      "formDataPreserved": true,
+      "domainBindingsPreserved": true,
+      "ariaHelpPreserved": true
+    }
+  },
+  {
+    "name": "itops-form-states-light-1440",
+    "width": 1440,
+    "scroll": 1440,
+    "theme": "light",
+    "fields": 12,
+    "rows": 0,
+    "font": "Inter, system-ui, \"Segoe UI\", sans-serif",
+    "cssRules": 1126,
+    "formChecks": {
+      "nestedEscapeClosesOnlyTop": true,
+      "parentFocusRestored": true,
+      "confirmationKeyboard": true,
+      "readonlyFormDataPreserved": true,
+      "bodyScrollRestored": true
+    },
+    "migrationChecks": {
+      "nativeControlIdentity": true,
+      "formDataPreserved": true,
+      "domainBindingsPreserved": true,
+      "ariaHelpPreserved": true
+    }
+  },
+  {
+    "name": "itops-form-states-dark-390",
+    "width": 390,
+    "scroll": 390,
+    "theme": "dark",
+    "fields": 12,
+    "rows": 0,
+    "font": "Inter, system-ui, \"Segoe UI\", sans-serif",
+    "cssRules": 1126,
+    "formChecks": {
+      "nestedEscapeClosesOnlyTop": true,
+      "parentFocusRestored": true,
+      "confirmationKeyboard": true,
+      "readonlyFormDataPreserved": true,
+      "bodyScrollRestored": true
+    },
+    "migrationChecks": {
+      "nativeControlIdentity": true,
+      "formDataPreserved": true,
+      "domainBindingsPreserved": true,
+      "ariaHelpPreserved": true
+    }
+  },
+  {
+    "name": "itops-form-states-dark-1440",
+    "width": 1440,
+    "scroll": 1440,
+    "theme": "dark",
+    "fields": 12,
+    "rows": 0,
+    "font": "Inter, system-ui, \"Segoe UI\", sans-serif",
+    "cssRules": 1126,
+    "formChecks": {
+      "nestedEscapeClosesOnlyTop": true,
+      "parentFocusRestored": true,
+      "confirmationKeyboard": true,
+      "readonlyFormDataPreserved": true,
+      "bodyScrollRestored": true
+    },
+    "migrationChecks": {
+      "nativeControlIdentity": true,
+      "formDataPreserved": true,
+      "domainBindingsPreserved": true,
+      "ariaHelpPreserved": true
+    }
+  },
+  {
+    "name": "itops-consumers-light-390",
+    "width": 390,
+    "scroll": 390,
+    "theme": "light",
+    "fields": 6,
+    "rows": 0,
+    "font": "Inter, system-ui, \"Segoe UI\", sans-serif",
+    "cssRules": 1126,
+    "migrationChecks": {
+      "consumers": [
+        "roles",
+        "users",
+        "modules",
+        "lists",
+        "list-values",
+        "tasks",
+        "templates",
+        "notes",
+        "directories",
+        "remote-storage",
+        "files",
+        "agents",
+        "followups"
+      ],
+      "sharedActions": true,
+      "stableKeys": true
+    }
+  },
+  {
+    "name": "itops-consumers-light-1440",
+    "width": 1440,
+    "scroll": 1440,
+    "theme": "light",
+    "fields": 6,
+    "rows": 0,
+    "font": "Inter, system-ui, \"Segoe UI\", sans-serif",
+    "cssRules": 1126,
+    "migrationChecks": {
+      "consumers": [
+        "roles",
+        "users",
+        "modules",
+        "lists",
+        "list-values",
+        "tasks",
+        "templates",
+        "notes",
+        "directories",
+        "remote-storage",
+        "files",
+        "agents",
+        "followups"
+      ],
+      "sharedActions": true,
+      "stableKeys": true
+    }
+  },
+  {
+    "name": "itops-consumers-dark-390",
+    "width": 390,
+    "scroll": 390,
+    "theme": "dark",
+    "fields": 6,
+    "rows": 0,
+    "font": "Inter, system-ui, \"Segoe UI\", sans-serif",
+    "cssRules": 1126,
+    "migrationChecks": {
+      "consumers": [
+        "roles",
+        "users",
+        "modules",
+        "lists",
+        "list-values",
+        "tasks",
+        "templates",
+        "notes",
+        "directories",
+        "remote-storage",
+        "files",
+        "agents",
+        "followups"
+      ],
+      "sharedActions": true,
+      "stableKeys": true
+    }
+  },
+  {
+    "name": "itops-consumers-dark-1440",
+    "width": 1440,
+    "scroll": 1440,
+    "theme": "dark",
+    "fields": 6,
+    "rows": 0,
+    "font": "Inter, system-ui, \"Segoe UI\", sans-serif",
+    "cssRules": 1126,
+    "migrationChecks": {
+      "consumers": [
+        "roles",
+        "users",
+        "modules",
+        "lists",
+        "list-values",
+        "tasks",
+        "templates",
+        "notes",
+        "directories",
+        "remote-storage",
+        "files",
+        "agents",
+        "followups"
+      ],
+      "sharedActions": true,
+      "stableKeys": true
+    }
+  },
+  {
+    "name": "itops-runtime-consumers-light-390",
+    "width": 390,
+    "scroll": 380,
+    "theme": "light",
+    "fields": 24,
+    "rows": 12,
+    "font": "Inter, system-ui, \"Segoe UI\", sans-serif",
+    "cssRules": 1126,
+    "migrationChecks": {
+      "consumers": [
+        "types",
+        "config-files"
+      ],
+      "sharedActions": true,
+      "stableKeys": true
+    }
+  },
+  {
+    "name": "itops-runtime-consumers-light-1440",
+    "width": 1440,
+    "scroll": 1430,
+    "theme": "light",
+    "fields": 24,
+    "rows": 12,
+    "font": "Inter, system-ui, \"Segoe UI\", sans-serif",
+    "cssRules": 1126,
+    "migrationChecks": {
+      "consumers": [
+        "types",
+        "config-files"
+      ],
+      "sharedActions": true,
+      "stableKeys": true
+    }
+  },
+  {
+    "name": "itops-runtime-consumers-dark-390",
+    "width": 390,
+    "scroll": 380,
+    "theme": "dark",
+    "fields": 24,
+    "rows": 12,
+    "font": "Inter, system-ui, \"Segoe UI\", sans-serif",
+    "cssRules": 1126,
+    "migrationChecks": {
+      "consumers": [
+        "types",
+        "config-files"
+      ],
+      "sharedActions": true,
+      "stableKeys": true
+    }
+  },
+  {
+    "name": "itops-runtime-consumers-dark-1440",
+    "width": 1440,
+    "scroll": 1430,
+    "theme": "dark",
+    "fields": 24,
+    "rows": 12,
+    "font": "Inter, system-ui, \"Segoe UI\", sans-serif",
+    "cssRules": 1126,
+    "migrationChecks": {
+      "consumers": [
+        "types",
+        "config-files"
+      ],
+      "sharedActions": true,
+      "stableKeys": true
+    }
+  },
+  {
+    "name": "itops-role-permissions-light-390",
+    "width": 390,
+    "scroll": 380,
+    "theme": "light",
+    "fields": 24,
+    "rows": 0,
+    "font": "Inter, system-ui, \"Segoe UI\", sans-serif",
+    "cssRules": 1126,
+    "migrationChecks": {
+      "readerPreserved": true,
+      "templatePreserved": true,
+      "customModuleRightsPreserved": true
+    }
+  },
+  {
+    "name": "itops-role-permissions-light-1440",
+    "width": 1440,
+    "scroll": 1440,
+    "theme": "light",
+    "fields": 24,
+    "rows": 0,
+    "font": "Inter, system-ui, \"Segoe UI\", sans-serif",
+    "cssRules": 1126,
+    "migrationChecks": {
+      "readerPreserved": true,
+      "templatePreserved": true,
+      "customModuleRightsPreserved": true
+    }
+  },
+  {
+    "name": "itops-role-permissions-dark-390",
+    "width": 390,
+    "scroll": 380,
+    "theme": "dark",
+    "fields": 24,
+    "rows": 0,
+    "font": "Inter, system-ui, \"Segoe UI\", sans-serif",
+    "cssRules": 1126,
+    "migrationChecks": {
+      "readerPreserved": true,
+      "templatePreserved": true,
+      "customModuleRightsPreserved": true
+    }
+  },
+  {
+    "name": "itops-role-permissions-dark-1440",
+    "width": 1440,
+    "scroll": 1440,
+    "theme": "dark",
+    "fields": 24,
+    "rows": 0,
+    "font": "Inter, system-ui, \"Segoe UI\", sans-serif",
+    "cssRules": 1126,
+    "migrationChecks": {
+      "readerPreserved": true,
+      "templatePreserved": true,
+      "customModuleRightsPreserved": true
+    }
+  },
+  {
+    "name": "itops-conditional-record-light-390",
+    "width": 390,
+    "scroll": 380,
+    "theme": "light",
+    "fields": 8,
+    "rows": 0,
+    "font": "Inter, system-ui, \"Segoe UI\", sans-serif",
+    "cssRules": 1126,
+    "migrationChecks": {
+      "sharedFields": true,
+      "domainControlPreserved": true,
+      "conditionalRefresh": true,
+      "draftPreserved": true,
+      "readerReadOnly": true
+    }
+  },
+  {
+    "name": "itops-conditional-record-light-1440",
+    "width": 1440,
+    "scroll": 1440,
+    "theme": "light",
+    "fields": 8,
+    "rows": 0,
+    "font": "Inter, system-ui, \"Segoe UI\", sans-serif",
+    "cssRules": 1126,
+    "migrationChecks": {
+      "sharedFields": true,
+      "domainControlPreserved": true,
+      "conditionalRefresh": true,
+      "draftPreserved": true,
+      "readerReadOnly": true
+    }
+  },
+  {
+    "name": "itops-conditional-record-dark-390",
+    "width": 390,
+    "scroll": 380,
+    "theme": "dark",
+    "fields": 8,
+    "rows": 0,
+    "font": "Inter, system-ui, \"Segoe UI\", sans-serif",
+    "cssRules": 1126,
+    "migrationChecks": {
+      "sharedFields": true,
+      "domainControlPreserved": true,
+      "conditionalRefresh": true,
+      "draftPreserved": true,
+      "readerReadOnly": true
+    }
+  },
+  {
+    "name": "itops-conditional-record-dark-1440",
+    "width": 1440,
+    "scroll": 1440,
+    "theme": "dark",
+    "fields": 8,
+    "rows": 0,
+    "font": "Inter, system-ui, \"Segoe UI\", sans-serif",
+    "cssRules": 1126,
+    "migrationChecks": {
+      "sharedFields": true,
+      "domainControlPreserved": true,
+      "conditionalRefresh": true,
+      "draftPreserved": true,
+      "readerReadOnly": true
+    }
+  },
+  {
+    "name": "itops-monitoring-consumer-light-390",
+    "width": 390,
+    "scroll": 380,
+    "theme": "light",
+    "fields": 9,
+    "rows": 2,
+    "font": "Inter, system-ui, \"Segoe UI\", sans-serif",
+    "cssRules": 1126,
+    "migrationChecks": {
+      "filteredDeviceIdentity": true,
+      "sharedContextMenu": true,
+      "destroyed": true
+    }
+  },
+  {
+    "name": "itops-monitoring-consumer-light-1440",
+    "width": 1440,
+    "scroll": 1440,
+    "theme": "light",
+    "fields": 9,
+    "rows": 2,
+    "font": "Inter, system-ui, \"Segoe UI\", sans-serif",
+    "cssRules": 1126,
+    "migrationChecks": {
+      "filteredDeviceIdentity": true,
+      "sharedContextMenu": true,
+      "destroyed": true
+    }
+  },
+  {
+    "name": "itops-monitoring-consumer-dark-390",
+    "width": 390,
+    "scroll": 380,
+    "theme": "dark",
+    "fields": 9,
+    "rows": 2,
+    "font": "Inter, system-ui, \"Segoe UI\", sans-serif",
+    "cssRules": 1126,
+    "migrationChecks": {
+      "filteredDeviceIdentity": true,
+      "sharedContextMenu": true,
+      "destroyed": true
+    }
+  },
+  {
+    "name": "itops-monitoring-consumer-dark-1440",
+    "width": 1440,
+    "scroll": 1440,
+    "theme": "dark",
+    "fields": 9,
+    "rows": 2,
+    "font": "Inter, system-ui, \"Segoe UI\", sans-serif",
+    "cssRules": 1126,
+    "migrationChecks": {
+      "filteredDeviceIdentity": true,
+      "sharedContextMenu": true,
+      "destroyed": true
+    }
+  },
+  {
+    "name": "itops-help-relations-light-390",
+    "width": 390,
+    "scroll": 380,
+    "theme": "light",
+    "fields": 0,
+    "rows": 4,
+    "font": "Inter, system-ui, \"Segoe UI\", sans-serif",
+    "cssRules": 1126
+  },
+  {
+    "name": "itops-help-relations-light-1440",
+    "width": 1440,
+    "scroll": 1430,
+    "theme": "light",
+    "fields": 0,
+    "rows": 4,
+    "font": "Inter, system-ui, \"Segoe UI\", sans-serif",
+    "cssRules": 1126
+  },
+  {
+    "name": "itops-help-relations-dark-390",
+    "width": 390,
+    "scroll": 380,
+    "theme": "dark",
+    "fields": 0,
+    "rows": 4,
+    "font": "Inter, system-ui, \"Segoe UI\", sans-serif",
+    "cssRules": 1126
+  },
+  {
+    "name": "itops-help-relations-dark-1440",
+    "width": 1440,
+    "scroll": 1430,
+    "theme": "dark",
+    "fields": 0,
+    "rows": 4,
+    "font": "Inter, system-ui, \"Segoe UI\", sans-serif",
+    "cssRules": 1126
+  },
+  {
+    "name": "itops-document-consumers-light-390",
+    "width": 390,
+    "scroll": 380,
+    "theme": "light",
+    "fields": 6,
+    "rows": 2,
+    "font": "Inter, system-ui, \"Segoe UI\", sans-serif",
+    "cssRules": 1126,
+    "migrationChecks": {
+      "sourceOwnershipPreserved": true,
+      "sharedDownloadAction": true
+    }
+  },
+  {
+    "name": "itops-document-consumers-light-1440",
+    "width": 1440,
+    "scroll": 1440,
+    "theme": "light",
+    "fields": 6,
+    "rows": 2,
+    "font": "Inter, system-ui, \"Segoe UI\", sans-serif",
+    "cssRules": 1126,
+    "migrationChecks": {
+      "sourceOwnershipPreserved": true,
+      "sharedDownloadAction": true
+    }
+  },
+  {
+    "name": "itops-document-consumers-dark-390",
+    "width": 390,
+    "scroll": 380,
+    "theme": "dark",
+    "fields": 6,
+    "rows": 2,
+    "font": "Inter, system-ui, \"Segoe UI\", sans-serif",
+    "cssRules": 1126,
+    "migrationChecks": {
+      "sourceOwnershipPreserved": true,
+      "sharedDownloadAction": true
+    }
+  },
+  {
+    "name": "itops-document-consumers-dark-1440",
+    "width": 1440,
+    "scroll": 1440,
+    "theme": "dark",
+    "fields": 6,
+    "rows": 2,
+    "font": "Inter, system-ui, \"Segoe UI\", sans-serif",
+    "cssRules": 1126,
+    "migrationChecks": {
+      "sourceOwnershipPreserved": true,
+      "sharedDownloadAction": true
+    }
+  },
+  {
+    "name": "ctm-login-light-390",
+    "width": 390,
+    "scroll": 390,
+    "fields": 2,
+    "rows": 0,
+    "font": "Inter, system-ui, -apple-system, \"Segoe UI\", Roboto, sans-serif",
+    "cssRules": 304
+  },
+  {
+    "name": "ctm-login-light-768",
+    "width": 768,
+    "scroll": 768,
+    "fields": 2,
+    "rows": 0,
+    "font": "Inter, system-ui, -apple-system, \"Segoe UI\", Roboto, sans-serif",
+    "cssRules": 304
+  },
+  {
+    "name": "ctm-login-light-1440",
+    "width": 1440,
+    "scroll": 1440,
+    "fields": 2,
+    "rows": 0,
+    "font": "Inter, system-ui, -apple-system, \"Segoe UI\", Roboto, sans-serif",
+    "cssRules": 304
+  },
+  {
+    "name": "ctm-portal-light-390",
+    "width": 390,
+    "scroll": 375,
+    "fields": 2,
+    "rows": 0,
+    "font": "Inter, system-ui, -apple-system, \"Segoe UI\", Roboto, sans-serif",
+    "cssRules": 304
+  },
+  {
+    "name": "ctm-portal-light-1440",
+    "width": 1440,
+    "scroll": 1440,
+    "fields": 2,
+    "rows": 0,
+    "font": "Inter, system-ui, -apple-system, \"Segoe UI\", Roboto, sans-serif",
+    "cssRules": 304
+  },
+  {
+    "name": "ctm-inventory-light-390",
+    "width": 390,
+    "scroll": 375,
+    "fields": 3,
+    "rows": 1,
+    "font": "Inter, system-ui, -apple-system, \"Segoe UI\", Roboto, sans-serif",
+    "cssRules": 304
+  },
+  {
+    "name": "ctm-inventory-light-1440",
+    "width": 1440,
+    "scroll": 1440,
+    "fields": 3,
+    "rows": 1,
+    "font": "Inter, system-ui, -apple-system, \"Segoe UI\", Roboto, sans-serif",
+    "cssRules": 304
+  },
+  {
+    "name": "ctm-form-light-390",
+    "width": 390,
+    "scroll": 375,
+    "fields": 3,
+    "rows": 0,
+    "font": "Inter, system-ui, -apple-system, \"Segoe UI\", Roboto, sans-serif",
+    "cssRules": 304
+  },
+  {
+    "name": "ctm-form-light-1440",
+    "width": 1440,
+    "scroll": 1440,
+    "fields": 3,
+    "rows": 0,
+    "font": "Inter, system-ui, -apple-system, \"Segoe UI\", Roboto, sans-serif",
+    "cssRules": 304
+  }
+]
