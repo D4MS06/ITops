@@ -1,4 +1,25 @@
 /* Rendering and interaction fixtures for the real shared form consumers. */
+exports.monitoringDevice = `
+ window.monitoringEditReference={mode:'reject',writes:0,refreshes:0,events:0,device:{id:'camera-demo',device_type:'camera',name:'Camera de demonstration',ip:'192.0.2.10:25000',description:'Avant modification',notify:true,version_token:'v1'}};
+ openModal('Monitoring','<section data-shared-surface="workspace"><p>Inventaire de demonstration</p></section>',{inlineHost:'portal'});
+ nativeMonitoringModule={refresh:async()=>{monitoringEditReference.refreshes++;}};
+ window.addEventListener('nmp:device-mutated',()=>monitoringEditReference.events++);
+ requestJson=async(path,options={})=>{
+  if(path==='/device-types/camera/schema')return {fields:[{field_key:'name'},{field_key:'ip'},{field_key:'description'},{field_key:'notify'}],actions:[]};
+  if(path.endsWith('/access-credentials'))return {items:[],can_manage:false,can_reveal:false};
+  if(path==='/devices/camera/camera-demo'){
+   if(options.method==='PUT'){
+    monitoringEditReference.writes++;
+    if(monitoringEditReference.mode==='reject')throw Object.assign(Error('Modification refusee pour la recette.'),{status:422,fieldErrors:{name:'Valeur refusee'}});
+    const values=JSON.parse(options.body);if(values.version_token!=='v1')throw Error('Version perdue');
+    monitoringEditReference.device={...monitoringEditReference.device,...values,version_token:'v2'};
+   }
+   return monitoringEditReference.device;
+  }
+  throw Error('Appel inattendu : '+path);
+ };
+ await openNativeMonitoringDeviceEditor(monitoringEditReference.device);
+`;
 exports.device = `
  window.formReference={mode:'reject',writes:0,accessWrites:0,saved:0,resolve:null};
  const device={id:'demo',device_type:'computer',name:'Poste de démonstration',ip:'192.0.2.10',device_subtype:'linux',notify:true};
@@ -37,6 +58,15 @@ exports.states = `
 `;
 
 exports.check = async ({scenario,evaluate,send,waitUntil,capture}) => {
+ if(scenario==='monitoring-device-edit') {
+  await evaluate(`window.monitoringEditForm=document.getElementById('shared-monitoring-device-editor-form');monitoringEditForm.elements.name.value='Camera modifiee';monitoringEditForm.elements.description.value='Description modifiee';monitoringEditForm.requestSubmit();`);
+  await waitUntil(`!monitoringEditForm.dataset.sharedFormBusy&&monitoringEditForm.querySelector('[data-feedback-kind="error"]')`);
+  await evaluate(`if(monitoringEditForm.elements.name.value!=='Camera modifiee'||monitoringEditReference.events||monitoringEditReference.refreshes)throw Error('Failure lost the draft or published a mutation');monitoringEditReference.mode='success';monitoringEditForm.requestSubmit();monitoringEditForm.requestSubmit();`);
+  await waitUntil(`!document.getElementById('shared-monitoring-device-editor-form')`);
+  await evaluate(`if(monitoringEditReference.writes!==2||monitoringEditReference.refreshes!==1||monitoringEditReference.events!==1)throw Error('Duplicate save or missed shared refresh');const saved=getMonitoringDeviceRepository().get('camera','camera-demo');if(saved.name!=='Camera modifiee'||saved.description!=='Description modifiee'||saved.ip!=='192.0.2.10:25000'||saved.version_token!=='v2')throw Error('Shared repository did not retain saved device');const toast=document.getElementById('app-save-feedback-toast');if(toast.hidden||toast.dataset.kind!=='success'||!toast.textContent.includes('mis à jour'))throw Error('Missing success notification');if(appModal.dataset.presentation!=='workspace')throw Error('Monitoring context lost');`);
+  await capture('saved');
+  return {realMonitoringAdapter:true,sharedControllerRepositoryAndWorkflow:true,apiErrorPreservesDraft:true,singleSaveAfterRetry:true,mutationEventAndRefresh:true,successNotification:true,editorClosedOnSuccess:true};
+ }
  const key = async name=>{await send('Input.dispatchKeyEvent',{type:'keyDown',key:name,code:name,windowsVirtualKeyCode:name==='Escape'?27:9});await send('Input.dispatchKeyEvent',{type:'keyUp',key:name,code:name,windowsVirtualKeyCode:name==='Escape'?27:9});};
  if(scenario==='form-states') {
   await evaluate(`(async()=>{

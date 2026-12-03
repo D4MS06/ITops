@@ -813,6 +813,11 @@ select {
     margin-left: 0.4em;
 }
 
+.ui-action-btn-icon > .shared-icon {
+    width: 18px;
+    height: 18px;
+}
+
 .ui-action-btn-label {
     display: inline;
 }
@@ -5145,9 +5150,12 @@ html.network-equipment-embedded #detail-panel > .runtime-strip {
     .shared-overview-entity-tabs { gap: 2px; }
     .shared-overview-entity-tabs .toolbar-btn { padding: 8px; font-size: .76rem; }
 }
+.shared-workspace-header-slot { display: flex; flex: 1 1 0; min-width: 0; }
 .shared-workspace-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-left: auto; }
 .app-modal-head:has(.shared-workspace-actions:not([hidden])) { flex-wrap: wrap; }
 @media (max-width: 640px) {
+    .app-modal-head:has(> .shared-workspace-header-slot) { flex-wrap: wrap; }
+    .shared-workspace-header-slot { flex-basis: 100%; order: 2; }
     .app-modal-head:has(.shared-workspace-actions:not([hidden])) > h2 { flex: 1; }
     .shared-workspace-actions { flex-basis: 100%; order: 2; margin-left: 0; }
     .shared-workspace-actions .ui-action-btn-label { display: none; }

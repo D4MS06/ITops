@@ -17,7 +17,9 @@ exports.monitoring = `
 openModal('Monitoring','<div id="migration-monitoring"></div>',{inlineHost:'portal'});
 window.migrationSnapshot={summary:{running_any:false},types:[{type_code:'computer',label:'Ordinateurs',monitoring_enabled:true,config_backups_enabled:true,total:2,online:1,offline:1}],devices:{computer:[{id:1,name:'Poste 01',ip:'192.0.2.1',status:'online',notify:true},{id:2,name:'Poste 02',ip:'192.0.2.2',status:'offline',notify:false}]}};
 window.migrationMonitorActions=[];
-window.migrationMonitor=NMPMonitoringModule.create({root:document.getElementById('migration-monitoring'),requestJson:async()=>migrationSnapshot,loadTypeSchema:async()=>({fields:[],actions:[]}),getDeviceActions:nativeMonitoringDeviceActions,onDeviceAction:(action,row)=>migrationMonitorActions.push({action,id:row.id})});
+window.migrationRemoteSchema={fields:[],actions:[{action_key:'remote_desktop',label:'Remote Desktop',target_kind:'builtin',target_value:'remote_desktop',os_scope:'windows'}]};
+migrationSnapshot.devices.computer[0].device_subtype='windows';migrationSnapshot.devices.computer[0].action_double_click='remote_desktop';
+window.migrationMonitor=NMPMonitoringModule.create({root:document.getElementById('migration-monitoring'),statusTarget:modalController.createWorkspaceHeaderSlot(),requestJson:async()=>migrationSnapshot,loadTypeSchema:async()=>migrationRemoteSchema,getDeviceActions:nativeMonitoringDeviceActions,onDeviceAction:(action,row)=>migrationMonitorActions.push({action,id:row.id})});
 await migrationMonitor.mount();
 `;
 
@@ -134,6 +136,11 @@ exports.check = async ({scenario,width,evaluate,send,waitUntil,capture}) => {
   return {sharedFields:true,domainControlPreserved:true,conditionalRefresh:true,draftPreserved:true,readerReadOnly:true};
  }
  if(scenario==='monitoring-consumer'){
+  await waitUntil(`!!document.querySelector('[data-tree-action="remote:remote_desktop"] svg[data-icon="screen"]')`);
+  await evaluate(`const button=document.querySelector('[data-tree-action="remote:remote_desktop"]');if(!button.getAttribute('aria-label').includes('Remote Desktop'))throw Error('Missing remote action label');button.click();`);
+  await waitUntil(`migrationMonitorActions.length===1`);
+  await evaluate(`if(migrationMonitorActions[0].action!=='remote:remote_desktop'||migrationMonitorActions[0].id!==1)throw Error('Remote action targets another device');migrationMonitorActions.length=0;const actions=nativeMonitoringDeviceActions({id:'missing',device_type:'computer',device_subtype:'windows',ip:'',action_double_click:'remote_desktop'},{schema:migrationRemoteSchema});if(actions.some(action=>action.rowAction))throw Error('Unavailable remote action visible');`);
+  await capture('remote-action');
   await evaluate(`(()=>{const search=document.querySelector('[data-monitoring-filter="query"]');search.value='02';search.dispatchEvent(new Event('input',{bubbles:true}));})()`);
   await waitUntil(`document.querySelectorAll('#monitoring-native-tree-body tr[data-tree-row-key]').length===1`);
   await evaluate(`document.querySelector('#monitoring-native-tree-body [data-tree-action="logs"]').click()`);
@@ -145,6 +152,7 @@ exports.check = async ({scenario,width,evaluate,send,waitUntil,capture}) => {
   await send('Input.dispatchKeyEvent',{type:'keyDown',key:'Escape',code:'Escape'});
   await send('Input.dispatchKeyEvent',{type:'keyUp',key:'Escape',code:'Escape'});
   await evaluate(`migrationMonitor.destroy();if(document.querySelector('.shared-treeview-view-tools'))throw Error('Monitoring tree lifecycle leaked');`);
+  await evaluate(`openModal('Remplacement','<section data-shared-surface="workspace"></section>',{inlineHost:'portal'});if(appModalPanel.querySelector('[data-shared-workspace-header]'))throw Error('Previous module header retained');`);
   return {filteredDeviceIdentity:true,sharedContextMenu:true,destroyed:true};
  }
  if(scenario==='setup'||scenario==='login'){

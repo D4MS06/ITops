@@ -1301,7 +1301,7 @@ async function submitSharedFeedbackNote(form) {
         if (feedback) feedback.textContent = "Publication de la note…";
         await requestJson("/feedback-notes", { method: "POST", body: JSON.stringify({ category: String(form.querySelector('[name="category"]')?.value || "amelioration"), content: String(form.querySelector('[name="content"]')?.value || ""), context: String(form.querySelector('[name="context"]')?.value || ""), ui_theme: String(form.querySelector('[name="ui_theme"]')?.value || activeFeedbackUiTheme()) }) });
         closeModal();
-        showToast("Note partagée publiée.", "success");
+        showAppSaveFeedback({message:"Note partagée publiée."});
     } catch (error) {
         if (feedback) feedback.textContent = normalizeErrorMessage(error?.message || "Publication impossible.");
     }
@@ -1842,7 +1842,7 @@ async function openNativeMonitoringDeviceCreateFromScan(row) {
         },
         onSaved: async () => {
             nativeMonitoringModule?.refresh?.().catch(() => {});
-            showToast("Équipement ajouté.", "success");
+            showAppSaveFeedback({message:"Équipement ajouté."});
         },
     });
 }
@@ -1915,7 +1915,7 @@ function executeNativeMonitoringRemoteAction(device, status) {
     const remote = window.NMPRemoteActions;
     if (status.builtin === "remote_desktop") {
         downloadMonitoringRemoteDesktopShortcut(device);
-        showToast("Raccourci Remote Desktop téléchargé.", "success");
+        showAppSaveFeedback({message:"Raccourci Remote Desktop téléchargé."});
         return;
     }
     const url = status.builtin === "web" && remote?.shouldUseSwitchWebProxy(device)
@@ -1929,13 +1929,11 @@ async function runNativeMonitoringRemoteAction(device, preferredActionKey = "") 
     const remote = window.NMPRemoteActions;
     const resolved = await monitoringRemoteActionsForDevice(device, preferredActionKey);
     let selected = resolved.selected;
-    let status = resolved.status;
-    if (!preferredActionKey && (!selected || !status.ok)) {
-        selected = resolved.actions.find((action) => remote?.webStatus(device, action).ok) || null;
-        status = remote?.webStatus(device, selected) || status;
+    if (!preferredActionKey && !remote?.canRunActionForDevice(device, selected)) {
+        selected = resolved.actions.find((action) => remote?.canRunActionForDevice(device, action)) || null;
     }
-    if (!selected || !status?.ok) throw new Error(status?.message || "Aucune action de contrôle à distance n'est configurée pour cet équipement.");
-    executeNativeMonitoringRemoteAction(device, status);
+    if (!selected) throw new Error(resolved.status?.message || "Aucune action de contrôle à distance n'est configurée pour cet équipement.");
+    return runNativeMonitoringRemoteActionFromEditor(device, selected.action_key, {actions:resolved.actions});
 }
 
 function runNativeMonitoringRemoteActionFromEditor(device, actionKey, schema) {
@@ -1958,7 +1956,7 @@ async function openNativeMonitoringDeviceDoubleClick(device) {
     try {
         await runNativeMonitoringRemoteAction(device);
     } catch (error) {
-        showToast(normalizeErrorMessage(error?.message), "error");
+        showAppSaveFeedback({message:normalizeErrorMessage(error?.message),kind:"error"});
     }
 }
 
@@ -1966,7 +1964,9 @@ function nativeMonitoringDeviceActions(device, {schema,configBackupsEnabled=fals
     if (!device) return [];
     const current = monitoringDeviceRepository?.get(device.device_type,device.id) || device;
     const remote = window.NMPRemoteActions;
-    const remoteActions = remote?.actionsForDevice(schema || monitoringDeviceRepository?.getSchema(current.device_type),current) || [];
+    const deviceSchema = schema || monitoringDeviceRepository?.getSchema(current.device_type);
+    const remoteActions = remote?.actionsForDevice(deviceSchema,current) || [];
+    const defaultRemote = remote?.runnableDefaultActionForDevice(deviceSchema,current);
     const configEnabled = Boolean(configBackupsEnabled), hasConfig=Boolean(current.has_saved_config);
     return [
         {id:"edit",icon:"edit",label:"Modifier dans Equipements reseau"},
@@ -1976,7 +1976,7 @@ function nativeMonitoringDeviceActions(device, {schema,configBackupsEnabled=fals
         {id:"config-import",label:"Importer un fichier",group:'Configuration',visible:configEnabled},
         {id:"config-manage",label:"Gérer les fichiers",group:'Configuration',visible:configEnabled,disabled:!hasConfig},
         {id:"copy-name",label:"Le nom",group:'Copier'},{id:"copy-ip",label:"L’adresse IP",group:'Copier'},
-        ...remoteActions.map(action=>({id:'remote:'+action.action_key,label:action.label||remote.actionLabel(action.action_key),group:'Prise en main',disabled:!remote.webStatus(current,action).ok})),
+        ...remoteActions.map(action=>({id:'remote:'+action.action_key,icon:'screen',rowAction:action.action_key===defaultRemote?.action_key,label:action.label||remote.actionLabel(action.action_key),title:`Prise en main avec ${action.label||remote.actionLabel(action.action_key)}`,group:'Prise en main',disabled:!remote.canRunActionForDevice(current,action)})),
         ...Object.entries(MONITORING_NETWORK_TOOLS).map(([key,tool])=>({id:'tool:'+key,label:tool.label,group:'Outils réseau'})),
     ];
 }
@@ -2098,7 +2098,7 @@ async function openNativeMonitoringDeviceEditor(device) {
             present: ({ title, bodyMarkup, width }) => openMonitoringToolModal(title, bodyMarkup, { width }),
             onSaved: async () => {
                 nativeMonitoringModule?.refresh?.().catch(() => {});
-                showToast("Équipement mis à jour.", "success");
+                showAppSaveFeedback({message:"Équipement mis à jour."});
             },
         });
     } finally {
@@ -2123,7 +2123,7 @@ async function handleNativeMonitoringDeviceContextAction(action, device) {
     if (normalized === "copy-name" || normalized === "copy-ip") {
         const value = normalized === "copy-name" ? device.name : device.ip;
         await navigator.clipboard.writeText(String(value || ""));
-        showToast(`${normalized === "copy-name" ? "Nom" : "IP"} copié.`, "success");
+        showAppSaveFeedback({message:`${normalized === "copy-name" ? "Nom" : "IP"} copié.`});
         return;
     }
     if (normalized === "config-download") {
@@ -2148,7 +2148,7 @@ async function handleNativeMonitoringDeviceContextAction(action, device) {
         const imported = await window.NMPDeviceConfigFiles.importFromPicker({ device, requestJson });
         if (imported) {
             await nativeMonitoringModule?.refresh?.();
-            showToast("Fichier de configuration importé.", "success");
+            showAppSaveFeedback({message:"Fichier de configuration importé."});
         }
         return;
     }
@@ -2176,7 +2176,7 @@ async function handleNativeMonitoringDeviceContextAction(action, device) {
             notify: !Boolean(current.notify),
         }, { showGlobalLoading: false });
         await nativeMonitoringModule?.refresh?.();
-        showToast(`Alertes changement ${current.notify ? "désactivées" : "activées"}.`, "success");
+        showAppSaveFeedback({message:`Alertes changement ${current.notify ? "désactivées" : "activées"}.`});
     }
 }
 
@@ -8971,7 +8971,7 @@ function buildDatabaseImportModalMarkup() {
                     <input name="database_import_confirm" type="checkbox" required>
                     <span>Je confirme vouloir importer cette sauvegarde dans la base actuelle.</span>
                 </label>
-                <p id="modal-database-import-feedback" class="muted inventory-feedback"></p>
+                ${window.NMPSharedUi.formControls.createFeedbackMarkup({id:"modal-database-import-feedback",data:{feedback:"true"}})}
             </section>
             ${createModalActionsMarkup({
                 buttons: [{ preset: "cancel" }, { label: "Importer", type: "submit", className: "danger-btn" }],
@@ -8987,10 +8987,8 @@ function openDatabaseImportModal() {
 }
 
 async function submitDatabaseImportForm(form) {
-    const feedback = document.getElementById("modal-database-import-feedback");
-    if (feedback) {
-        feedback.textContent = "";
-    }
+    const feedback = form.querySelector("#modal-database-import-feedback");
+    const setFeedback = window.NMPSharedUi.formControls.setFeedbackState;
     const fileInput = form.querySelector('input[name="database_backup_file"]');
     const file = fileInput?.files && fileInput.files[0] ? fileInput.files[0] : null;
     if (!file) {
@@ -9004,26 +9002,29 @@ async function submitDatabaseImportForm(form) {
     if (typeof readAsBase64 !== "function") {
         throw new Error("Module d'import indisponible.");
     }
-    if (feedback) {
-        feedback.textContent = "Lecture du fichier...";
-    }
-    const contentBase64 = String(await readAsBase64(file));
-    if (feedback) {
-        feedback.textContent = "Import en cours...";
-    }
     const isAgentRelationsRecovery = String(file.name || "").toLowerCase().endsWith(".json");
-    const response = await requestJson(isAgentRelationsRecovery ? "/admin/database/recovery/agent-relations" : "/admin/database/import", {
-        method: "POST",
-        body: JSON.stringify({
-            filename: String(file.name || "backup.sql"),
-            content_base64: contentBase64,
-            confirm_replace: !isAgentRelationsRecovery,
-            confirm_import: isAgentRelationsRecovery,
-            backup_password: String(form.querySelector('[name="database_backup_password"]')?.value || ""),
-        }),
-    });
-    if (feedback) {
-        feedback.textContent = response?.message || "Base importee.";
+    const endLoading = beginGlobalDataLoading("Lecture du fichier de sauvegarde…");
+    try {
+        setFeedback(feedback, {kind:"loading",message:"Lecture du fichier de sauvegarde…"});
+        const contentBase64 = String(await readAsBase64(file));
+        const message = isAgentRelationsRecovery ? "Récupération des relations en cours…" : "Restauration de la base de données en cours…";
+        setFeedback(feedback, {kind:"loading",message});
+        setGlobalDataLoading(true, message);
+        const response = await requestJson(isAgentRelationsRecovery ? "/admin/database/recovery/agent-relations" : "/admin/database/import", {
+            method: "POST",
+            showGlobalLoading: false,
+            body: JSON.stringify({
+                filename: String(file.name || "backup.sql"),
+                content_base64: contentBase64,
+                confirm_replace: !isAgentRelationsRecovery,
+                confirm_import: isAgentRelationsRecovery,
+                backup_password: String(form.querySelector('[name="database_backup_password"]')?.value || ""),
+            }),
+        });
+        showAppSaveFeedback({message: "Import effectué avec succès.",durationMs:6000});
+        return response;
+    } finally {
+        endLoading();
     }
 }
 
@@ -9353,7 +9354,7 @@ function openMonitoringModuleFromPortal(moduleRow = null, options = {}) {
     let endLoading = null;
     nativeMonitoringModule = create({
         root,
-        statusTarget: appModalTitle?.parentElement,
+        statusTarget: modalController.createWorkspaceHeaderSlot(),
         requestJson,
         websocketToken: state.token,
         onSnapshot: (snapshot) => getMonitoringDeviceRepository().syncRuntimeSnapshot(snapshot),
@@ -27174,7 +27175,7 @@ portalSyncBadges?.addEventListener("click", async (event) => {
 });
 
 sharedFeedbackButton?.addEventListener("click", () => {
-    openSharedFeedbackNotes().catch((error) => showToast(normalizeErrorMessage(error?.message || "Ouverture des notes impossible."), "error"));
+    openSharedFeedbackNotes().catch((error) => showAppSaveFeedback({message:normalizeErrorMessage(error?.message || "Ouverture des notes impossible."),kind:"error"}));
 });
 
 portalMenuButtons.forEach((button) => {
@@ -28960,14 +28961,16 @@ appModalBody.addEventListener("submit", async (event) => {
         return;
     }
     if (form.id === "modal-database-import-form") {
-        const feedback = document.getElementById("modal-database-import-feedback");
-        try {
-            await submitDatabaseImportForm(form);
-        } catch (error) {
-            if (feedback) {
-                feedback.textContent = normalizeErrorMessage(error.message);
-            }
-        }
+        const submissionOptions = {
+            feedback:form.querySelector("#modal-database-import-feedback"),
+            loadingMessage:"Préparation de l’import…",
+            normalizeErrorMessage,
+            onError:error=>showAppSaveFeedback({kind:"error",message:normalizeErrorMessage(error.message),durationMs:6000}),
+        };
+        await window.NMPSharedUi.formControls.runSubmission(form, async () => {
+            const response = await submitDatabaseImportForm(form);
+            submissionOptions.successMessage = `Import effectué avec succès. ${response?.message || "Rechargez l’application pour afficher les données importées."}`;
+        }, submissionOptions);
         return;
     }
     if (form.id === "modal-storage-target-form") {

@@ -614,11 +614,10 @@ function monitoringSchemaTypeForFilter(typeCode = currentMonitoringTreeFilters()
 
 async function ensureMonitoringFilterSchema(typeCode = currentMonitoringTreeFilters().typeCode) {
     const schemaType = monitoringSchemaTypeForFilter(typeCode);
-    if (!schemaType) {
-        return null;
-    }
+    const schemaTypes = schemaType ? [schemaType] : Object.keys(state.snapshot?.devices || {});
     try {
-        return await ensureDeviceTypeSchema(schemaType);
+        const schemas = await Promise.all(schemaTypes.map(type=>ensureDeviceTypeSchema(type)));
+        return schemaType ? schemas[0] : null;
     } catch (error) {
         if (inventoryFeedback instanceof HTMLElement) {
             inventoryFeedback.textContent = normalizeErrorMessage(error.message);
@@ -1101,6 +1100,7 @@ class SupervisionDevicesTreeView extends (window.NMPSharedUi?.treeView?.SharedTr
             }),
             rowActions: ([row]) => [
                 ...(hasStoredDevicePassword(row)?[{id:"device:reveal-password",iconHtml:"&#128065;",title:"Afficher le mot de passe stocke"}]:[]),
+                ...networkEquipmentRowActions(row).filter(action=>action.id==="device:remote-default"),
                 {id:"device:open-inventory-edit",icon:"edit",title:"Modifier dans Equipements reseau"},
             ],
             contextActions: rows => supervisionTreeContextActions(rows),
@@ -1173,7 +1173,7 @@ function networkEquipmentRowActions(device) {
     const remote = configuredDefaultRemoteActionForTree(device);
     return [
         ...(hasStoredDevicePassword(device) ? [{ id: "device:reveal-password", iconHtml: "&#128065;", title: "Afficher le mot de passe stocke" }] : []),
-        ...(remote ? [{ id: "device:remote-default", icon: "open", title: `Prise en main avec ${remote.label || remote.action_key}` }] : []),
+        ...(remote ? [{ id: "device:remote-default", icon: "screen", title: `Prise en main avec ${remote.label || remote.action_key}` }] : []),
         { id: "device:edit", icon: "edit", title: "Modifier" },
         { id: "device:delete", icon: "delete", title: "Supprimer", danger: true },
     ];
@@ -2247,7 +2247,7 @@ function defaultRemoteActionButtonMarkup(device) {
     if (!action) return "";
     const label = String(action.label || window.NMPRemoteActions?.actionLabel(action.action_key) || action.action_key);
     return createIconActionButtonMarkup({
-        icon: "open", title: `Prise en main à distance avec ${label}`,
+        icon: "screen", title: `Prise en main à distance avec ${label}`,
         ariaLabel: `Se connecter à ${device.name || device.ip} avec ${label}`,
         data: { row_action: "remote_default", remote_action_key: action.action_key },
     });
@@ -2255,11 +2255,7 @@ function defaultRemoteActionButtonMarkup(device) {
 
 function configuredDefaultRemoteActionForTree(device) {
     const schema = state.deviceSchemas[device.device_type];
-    const action = schema && window.NMPRemoteActions?.configuredDefaultActionForDevice(schema, device);
-    if (!action) return null;
-    const status = remoteActionWebStatus(device, action);
-    const available = status.ok || (status.builtin === "ssh" && Boolean(builtinActionUrl(device, "ssh")));
-    return available ? action : null;
+    return schema && window.NMPRemoteActions?.runnableDefaultActionForDevice(schema, device) || null;
 }
 
 async function runConfiguredDefaultRemoteAction(device) {
@@ -8146,6 +8142,10 @@ function scheduleTypeMetadataRefreshFromSnapshot(snapshot) {
 async function refreshSnapshot() {
     const snapshot = await requestJson("/monitoring/snapshot");
     renderSnapshot(snapshot);
+    if (state.currentSection === "supervision") {
+        await ensureMonitoringFilterSchema();
+        if (state.snapshot === snapshot) renderDevices(snapshot);
+    }
     scheduleTypeMetadataRefreshFromSnapshot(snapshot);
 }
 

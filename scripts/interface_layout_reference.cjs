@@ -6,7 +6,9 @@ exports.check=async({scenario,width,evaluate,capture})=>{
  if(scenario==='monitoring-consumer') {
   await evaluate(`for(const cell of document.querySelectorAll('#monitoring-native-tree-body .shared-treeview-actions-cell')){
    const buttons=[...cell.querySelectorAll('button')];
-   if(buttons.length!==2||cell.querySelector('.ui-action-btn-label'))throw Error('Monitoring actions are not icon-only');
+   const hasRemote=Boolean(cell.querySelector('[data-tree-action^="remote:"]'));
+   if(buttons.length!==(hasRemote?3:2)||cell.querySelector('.ui-action-btn-label'))throw Error('Monitoring actions are not icon-only');
+   if(hasRemote&&!buttons[0].dataset.treeAction.startsWith('remote:'))throw Error('Remote action must come first');
    let previous=null;const c=cell.getBoundingClientRect();
    for(const button of buttons){const r=button.getBoundingClientRect();if(!button.getAttribute('aria-label')||r.left<c.left||r.right>c.right||previous&&r.left<previous.right&&r.top<previous.bottom)throw Error('Monitoring actions overlap or overflow');previous=r;}
   }`);

@@ -17,6 +17,19 @@ test('Inter catalog and legacy aliases share one glyph without rewriting saved k
  assert.equal(icons.moduleIdentity({code:'__proto__'}).icon,'grid');
 });
 
+test('shared icon action buttons resolve catalogue icons and the open action',()=>{
+ const {ui}=api();
+ const tree=Object.assign(Object.create(ui.treeView.SharedTreeView.prototype),{getRowKey:row=>row.id,rowActions:[{id:'remote',icon:'monitor',title:'Prise en main avec Remote Desktop'}]});
+ const markup=tree.renderRowActions({id:'demo'},0);
+ assert.match(markup,/data-icon="monitor"/);
+ assert.match(markup,/aria-label="Prise en main avec Remote Desktop"/);
+ assert.match(markup,/data-tree-action="remote"/);
+ assert.match(ui.createIconActionButtonMarkup({icon:'open',title:'Consulter'}),/data-icon="out"/);
+ assert.match(ui.createIconActionButtonMarkup({icon:'screen',title:'Prise en main'}),/data-icon="screen"/);
+ assert.notEqual(api().icons.markup('screen'),api().icons.markup('monitor'));
+ assert.match(ui.createIconActionButtonMarkup({icon:'monitor',iconHtml:'<span>Personnalise</span>',title:'Action'}),/Personnalise/);
+});
+
 test('configured module identity overrides defaults and rejects unsafe styles',()=>{
  const {icons}=api();
  const identity=icons.moduleIdentity({code:'utilisateurs',icon:'copier',color:'#AB12CD'});

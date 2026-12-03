@@ -136,7 +136,7 @@
             const pending=Promise.resolve().then(()=>loadTypeSchema(typeCode)).then(schema=>{
                 if(state.destroyed)return;
                 state.typeSchemas.set(typeCode,schema);
-                if(state.filter===typeCode)render();
+                if(state.filter===typeCode || state.filter==='global')render();
             }).catch(error=>{if(!state.destroyed)showRefreshError(error);}).finally(()=>state.schemaRequests.delete(typeCode));
             state.schemaRequests.set(typeCode,pending);
             return pending;
@@ -182,7 +182,7 @@
                 strip = document.createElement("section");
                 strip.id = "portal-monitoring-status-strip";
                 strip.className = "monitoring-status-strip portal-monitoring-status-strip";
-                statusTarget.querySelector("h2")?.insertAdjacentElement("afterend", strip);
+                statusTarget.append(strip);
             }
             strip.innerHTML = `
                 <button class="monitoring-summary-toggle is-${visualState}" type="button" data-monitoring-action="toggle-global">
@@ -319,7 +319,16 @@
                     emptyMessage: "Aucun équipement ne correspond aux filtres.",
                     onRowDoubleClick: (device) => onDeviceDoubleClick(device),
                     contextActions: ([device]) => getDeviceActions(device,{schema:state.typeSchemas.get(device.device_type),configBackupsEnabled:configBackupsEnabledForType(device.device_type)}),
-                    rowActions: ([device]) => getDeviceActions(device,{configBackupsEnabled:configBackupsEnabledForType(device.device_type)}).filter(action=>["edit","logs"].includes(action.id)),
+                    rowActions: ([device]) => {
+                        const actions = getDeviceActions(device, {
+                            schema: state.typeSchemas.get(device.device_type),
+                            configBackupsEnabled: configBackupsEnabledForType(device.device_type),
+                        });
+                        return [
+                            ...actions.filter(action => action.rowAction),
+                            ...actions.filter(action => action.rowAction == null && ["edit", "logs"].includes(action.id)),
+                        ];
+                    },
                     onTreeAction: ({actionId,rows}) => onDeviceAction(actionId,rows[0]),
                     onRowContextMenu: options.getDeviceActions ? null : ({event,row}) => onDeviceContext({event,device:row,configBackupsEnabled:configBackupsEnabledForType(row.device_type)}),
                     prepareContext: async ({rows:[row]}) => {
@@ -330,7 +339,8 @@
                 state.tree.render();
                 if(focused)root.querySelector(`[data-monitoring-filter="${focused}"]`)?.focus();
             }
-            ensureTypeSchema(state.filter);
+            const visibleTypes = state.filter==='global' ? Object.keys(state.snapshot?.devices || {}) : [state.filter];
+            visibleTypes.forEach(typeCode=>ensureTypeSchema(typeCode));
             renderStatus();
         }
 

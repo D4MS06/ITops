@@ -2110,6 +2110,16 @@
 
         get hasWorkspace() { return Boolean(this.workspace); }
 
+        createWorkspaceHeaderSlot() {
+            const head = this.panelNode?.querySelector(".app-modal-head");
+            if (!head || this.modal?.dataset.presentation !== "workspace") return null;
+            const slot = document.createElement("div");
+            slot.dataset.sharedWorkspaceHeader = "true";
+            slot.className = "shared-workspace-header-slot";
+            head.insertBefore(slot, this.workspaceActions || head.lastElementChild);
+            return slot;
+        }
+
         setWorkspaceActions(entries = [], onAction) {
             entries=window.NMPSharedMenu?.workspaceMenuActions?.(entries) || entries;
             this.workspaceActionEntries = entries;
@@ -2142,6 +2152,8 @@
             const head = document.createElement("header"); head.className = "app-modal-head";
             const title = document.createElement("h2"); title.textContent = this.titleNode?.textContent || "";
             head.append(title);
+            const headerSlots = Array.from(this.panelNode.querySelectorAll(".app-modal-head > [data-shared-workspace-header]"));
+            head.append(...headerSlots);
             const body = document.createElement("div"); body.className = this.bodyNode.className;
             const scrollTop = this.bodyNode.scrollTop;
             const view = captureViewState(this.bodyNode);
@@ -2150,7 +2162,7 @@
             frame.append(head, body);
             this.modal.insertBefore(frame, this.panelNode);
             body.scrollTop = scrollTop;
-            this.workspace = { frame, body, title: title.textContent, scrollTop, focus, view, width: this.panelNode.style.width };
+            this.workspace = { frame, body, headerSlots, title: title.textContent, scrollTop, focus, view, width: this.panelNode.style.width };
         }
 
         discardWorkspace() {
@@ -2163,6 +2175,7 @@
             const presentation = resolveSurfacePresentation(bodyMarkup, options);
             if (presentation === "sheet") this.suspendWorkspace();
             else this.discardWorkspace();
+            this.panelNode?.querySelectorAll(".app-modal-head > [data-shared-workspace-header]").forEach(slot => slot.remove());
             if (this.modal) this.modal.dataset.presentation = presentation;
             if (this.workspaceActions) this.workspaceActions.hidden = presentation !== "workspace" || !this.workspaceActionEntries?.length;
             closeDialogChildren(this.panelNode);
@@ -2208,6 +2221,8 @@
                 this.bodyNode.replaceChildren(...saved.body.childNodes);
                 this.bodyNode.scrollTop = saved.scrollTop;
                 if (this.titleNode) this.titleNode.textContent = saved.title;
+                const head = this.panelNode.querySelector(".app-modal-head");
+                for (const slot of saved.headerSlots) head.insertBefore(slot, this.workspaceActions || head.lastElementChild);
                 this.panelNode.style.width = saved.width;
                 this.modal.dataset.presentation = "workspace";
                 if (this.workspaceActions) this.workspaceActions.hidden = !this.workspaceActionEntries?.length;
@@ -2220,6 +2235,7 @@
                 return true;
             }
             this.discardWorkspace();
+            this.panelNode?.querySelectorAll(".app-modal-head > [data-shared-workspace-header]").forEach(slot => slot.remove());
             if (this.modal) {
                 this.modal.hidden = true;
             }
@@ -2913,7 +2929,8 @@
             ...normalized,
             className,
             type: String(normalized.type || "button").trim() || "button",
-            iconHtml: normalized.iconHtml || ACTION_ICON_HTML[iconKey] || "",
+            iconHtml: normalized.iconHtml || ACTION_ICON_HTML[iconKey]
+                || window.NMPSharedIcons?.markup(iconKey === "open" ? "out" : iconKey) || "",
             showIcon: normalized.showIcon !== false,
             ariaLabel: normalized.ariaLabel || normalized.title || normalized.label || "",
         }, options);

@@ -303,6 +303,12 @@
         "source": "itops"
     },
     {
+        "code": "screen",
+        "label": "Ecran / prise en main",
+        "svg": "<rect x=\"3\" y=\"3\" width=\"18\" height=\"13\" rx=\"2\"/><path d=\"M12 16v5M7 21h10\"/>",
+        "source": "itops"
+    },
+    {
         "code": "network",
         "label": "Réseau",
         "svg": "<rect x=\"8\" y=\"2\" width=\"8\" height=\"6\" rx=\"1\"/><path d=\"M12 8v5M5 17v-4h14v4\"/><rect x=\"2\" y=\"17\" width=\"6\" height=\"5\" rx=\"1\"/><rect x=\"16\" y=\"17\" width=\"6\" height=\"5\" rx=\"1\"/>",

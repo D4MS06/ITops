@@ -1,8 +1,11 @@
 /* Real shared TreeView and pilot adapters; data and domain mutations remain in memory. */
 exports.network = `
 state.inventory = Array.from({length: 12}, (_, index) => ({id:index+1,device_type:'computer',name:index===0?'Poste avec un libellé très long pour vérifier les petites largeurs':'Poste '+String(index+1).padStart(2,'0'),ip:'192.0.2.'+(index+1),description:'Données fictives',notify:true,custom_data:{deployment_status:index%2?'Stocké':'Déployé'}}));
+state.deviceSchemas.computer={fields:[],actions:[{action_key:'remote_desktop',label:'Remote Desktop',target_kind:'builtin',target_value:'remote_desktop',os_scope:'windows'}]};
+state.inventory[0].device_subtype='windows';state.inventory[0].action_double_click='remote_desktop';
 renderInventoryList();
 window.treeReference = {tree:ensureInventoryTreeView(),actions:[]};
+runConfiguredDefaultRemoteAction=async item=>{treeReference.remoteDevice=item.id;};
 openDeviceModal = async item => {treeReference.actions.push({action:item?'edit':'add',id:item?.id??null});};
 `;
 
@@ -20,6 +23,12 @@ if(innerWidth<640)ctx._recordsTreeView.viewTools.scrollIntoView({block:'center'}
 exports.check = async ({scenario,width,evaluate,send,waitUntil,capture}) => {
  if(!['network','inventory'].includes(scenario))return null;
  const network=scenario==='network';
+ if(network){
+  await evaluate(`const button=document.querySelector('[data-tree-action="device:remote-default"]'),svg=button?.querySelector('svg[data-icon="screen"]');if(!svg||!button.getAttribute('aria-label')?.includes('Remote Desktop'))throw Error('Missing accessible remote action icon');const size=svg.getBoundingClientRect();if(size.width<16||size.width>20||size.height<16||size.height>20||getComputedStyle(svg).stroke==='none')throw Error('Unreadable action glyph size or stroke');button.click();`);
+  await waitUntil(`treeReference.remoteDevice===1`);
+  await evaluate(`const actions=ensureSupervisionTreeView().rowActions([state.inventory[0]]);if(!actions.some(action=>action.id==='device:remote-default'&&action.icon==='screen'))throw Error('Standalone monitoring lacks the shared remote action');`);
+  await capture('remote-action');
+ }
  const search=network?'inventory-search':'service-records-search';
  const sort=network?'name':'field:nom';
  const edit=network?'device:edit':'edit';

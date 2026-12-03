@@ -100,6 +100,17 @@
         return resolveForDevice(device, schema, "", defaultActionForDevice(schema, device)).selected;
     }
 
+    function runnableDefaultActionForDevice(schema, device) {
+        const action = configuredDefaultActionForDevice(schema, device);
+        return action && canRunActionForDevice(device, action) ? action : null;
+    }
+
+    function canRunActionForDevice(device, action) {
+        if (!action) return false;
+        const status = webStatus(device, action);
+        return status.ok || (status.builtin === "ssh" && Boolean(builtinActionUrl(device, "ssh")));
+    }
+
     function canRunBuiltinAction(device, builtin) {
         const ip = String(device?.ip || "").trim();
         if (builtin === "teamviewer") return Boolean(String(device?.id_Teamviewer || "").trim());
@@ -176,5 +187,5 @@
         return `/devices/${encodeURIComponent(typeCode)}/${encodeURIComponent(locator)}/web-ui?token=${encodeURIComponent(sessionToken)}`;
     }
 
-    window.NMPRemoteActions = Object.freeze({ pluginDefinitions: PLUGIN_DEFINITIONS, platformLabel, normalizePlatform, allowsOs, actionLabel, actionsForDevice, builtinTargets, pluginActionsForDevice, resolveForDevice, defaultActionForDevice, configuredDefaultActionForDevice, canRunBuiltinAction, webStatus, resolveWebUrl, builtinActionUrl, usesDirectSwitchWebAccess, shouldUseSwitchWebProxy, switchWebProxyUrl });
+    window.NMPRemoteActions = Object.freeze({ pluginDefinitions: PLUGIN_DEFINITIONS, platformLabel, normalizePlatform, allowsOs, actionLabel, actionsForDevice, builtinTargets, pluginActionsForDevice, resolveForDevice, defaultActionForDevice, configuredDefaultActionForDevice, runnableDefaultActionForDevice, canRunActionForDevice, canRunBuiltinAction, webStatus, resolveWebUrl, builtinActionUrl, usesDirectSwitchWebAccess, shouldUseSwitchWebProxy, switchWebProxyUrl });
 }());

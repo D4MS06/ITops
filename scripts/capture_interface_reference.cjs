@@ -11,7 +11,7 @@ const scenarioFilter = process.argv[3];
 const finalStage = ['phase5', 'sheets', 'phase6', 'ux', 'icons', 'layout'].includes(stage);
 const baselineRevision = process.env.ITOPS_REFERENCE_REV || 'fb355a2a43d80db9594dae4f04b1c9fe6b2b41dd';
 if (!['before', 'after', 'phase2', 'phase3', 'phase4', 'phase5', 'sheets', 'phase6', 'ux', 'icons', 'layout', 'mail', 'mail-config', 'entities', 'role-entities', 'interface', 'native-tiles', 'tile-titles', 'interface-polish', 'loading', 'tree-ergonomics', 'consolidation', 'forms'].includes(stage)) throw Error('Unknown reference stage');
-const output = path.join(root, 'docs/interface-reference', stage);
+const output = process.env.ITOPS_REFERENCE_OUTPUT_DIR || path.join(root, 'docs/interface-reference', stage);
 fs.mkdirSync(output, { recursive: true });
 const capturedFiles=new Set();
 const writeCapture=(filename,data)=>{fs.writeFileSync(filename,data);capturedFiles.add(path.basename(filename));};
@@ -135,6 +135,7 @@ const layoutReference=require('./interface_layout_reference.cjs');
 if(stage==='layout'||stage==='forms')scenarios['adaptive-sheet']=portalSeed+layoutReference.sheet;
 if((stage==='icons'||stage==='layout'))scenarios.icons=portalSeed+iconReference.overview;
 const formReference=require('./interface_form_reference.cjs');
+if(finalStage)scenarios['monitoring-device-edit']=portalSeed+formReference.monitoringDevice;
 const formLayoutReference=require('./interface_form_layout_reference.cjs');
 if(stage==='forms')scenarios['form-layout']=portalSeed+formLayoutReference.seed;
 if(stage==='phase3'||stage==='forms'||(stage==='phase4'||finalStage)){scenarios['device-form']=portalSeed+formReference.device;scenarios['admin-form']=portalSeed+formReference.admin;scenarios['form-states']=portalSeed+formReference.states;}
@@ -153,6 +154,7 @@ if((stage==='ux'||(stage==='icons'||stage==='layout'))) {
 if(finalStage) {
  if(['sheets','phase6','ux','icons','layout'].includes(stage)) {
   scenarios['sheet-context']=inventorySurfaceScenario+sheetReference.context;
+  scenarios['database-import']=portalSeed+`openDatabaseImportModal();`;
   scenarios['profile-menu']=portalSeed+sheetReference.profile;
   scenarios['sidebar-submenu']=portalSeed+sheetReference.submenu;
  }
