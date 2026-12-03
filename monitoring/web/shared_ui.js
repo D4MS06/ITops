@@ -4834,6 +4834,10 @@
             createLoader: createEmbeddedFrameLoader,
             createLoadingReporter: createEmbeddedLoadingReporter,
         },
+        listValues: {
+            label: (field, value) => String(Object.hasOwn(field?.option_labels || {}, String(value ?? ""))
+                ? field.option_labels[String(value ?? "")] : (value ?? "")),
+        },
         monitoringControls: {
             createTypeControlMarkup: createMonitoringTypeControlMarkup,
         },

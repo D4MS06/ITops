@@ -21,6 +21,7 @@ from monitoring.repositories.mariadb_repositories import (
     StatusLogRepository,
     StorageTargetRepository,
 )
+from monitoring.services.shared_list_sources import ENTITIES_LIST_CODE, entity_items, entity_list, is_entity_field, require_editable_list
 from monitoring.services.custom_service_history import build_field_history_events
 from monitoring.services.navigation_entities import decode_role_entities, combine_role_entities
 from monitoring.services.custom_service_index import delete_record_index, upsert_record_index
@@ -2663,7 +2664,7 @@ class MariaDBFileManager(ProviderRequestMixin):
                     )
                     count_rows = cursor.fetchall()
         count_map = {str(list_code or ""): int(count or 0) for list_code, count in count_rows}
-        return [
+        return [entity_list(self)] + [
             {
                 "code": str(code or ""),
                 "label": str(label or ""),
@@ -2678,6 +2679,8 @@ class MariaDBFileManager(ProviderRequestMixin):
         normalized = str(code or "").strip().lower()
         if not normalized:
             return None
+        if normalized == ENTITIES_LIST_CODE:
+            return entity_list(self)
         rows = self.list_shared_lists()
         return next((row for row in rows if str(row.get("code") or "").strip().lower() == normalized), None)
 
@@ -2689,6 +2692,7 @@ class MariaDBFileManager(ProviderRequestMixin):
         is_system: bool,
         sort_order: int,
     ) -> dict:
+        require_editable_list(code)
         normalized_code = str(code or "").strip().lower()
         if not normalized_code:
             raise ValueError("Code referentiel invalide.")
@@ -2719,6 +2723,7 @@ class MariaDBFileManager(ProviderRequestMixin):
         return saved
 
     def delete_shared_list(self, *, code: str) -> int:
+        require_editable_list(code)
         normalized = str(code or "").strip().lower()
         with MariaDBFileManager._lock:
             self._ensure_database()
@@ -2730,6 +2735,8 @@ class MariaDBFileManager(ProviderRequestMixin):
                 return deleted
 
     def list_shared_list_items(self, *, list_code: str) -> List[dict]:
+        if str(list_code or "").strip().lower() == ENTITIES_LIST_CODE:
+            return entity_items(self)
         normalized = str(list_code or "").strip().lower()
         with MariaDBFileManager._lock:
             self._ensure_database()
@@ -2765,6 +2772,7 @@ class MariaDBFileManager(ProviderRequestMixin):
         is_active: bool,
         sort_order: int,
     ) -> dict:
+        require_editable_list(list_code)
         normalized_list_code = str(list_code or "").strip().lower()
         normalized_code = str(code or "").strip().lower()
         if not normalized_list_code or not normalized_code:
@@ -2797,6 +2805,7 @@ class MariaDBFileManager(ProviderRequestMixin):
         return row
 
     def delete_shared_list_item(self, *, list_code: str, code: str) -> int:
+        require_editable_list(list_code)
         normalized_list_code = str(list_code or "").strip().lower()
         normalized_code = str(code or "").strip().lower()
         with MariaDBFileManager._lock:
@@ -5096,7 +5105,7 @@ class MariaDBFileManager(ProviderRequestMixin):
                                     str(field.get("label") or "").strip(),
                                     str(field.get("field_kind") or "text").strip().lower(),
                                     1 if bool(field.get("required", False)) else 0,
-                                    str(field.get("options") or ""),
+                                    "" if is_entity_field(field) else str(field.get("options") or ""),
                                     str(field.get("default_value") or ""),
                                     int(field.get("sort_order") or 0),
                                     str(field.get("list_source_kind") or "local").strip().lower(),

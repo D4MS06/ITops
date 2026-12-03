@@ -169,6 +169,7 @@ class CustomServiceFieldResponse(BaseModel):
     field_kind: str = "text"
     required: bool = False
     options: str = ""
+    option_labels: dict[str, str] = Field(default_factory=dict)
     default_value: str = ""
     sort_order: int = 0
     list_source_kind: str = "local"
@@ -186,6 +187,8 @@ class SharedListResponse(BaseModel):
     code: str
     label: str
     is_system: bool = False
+    is_dynamic: bool = False
+    source_kind: str = ""
     sort_order: int = 0
     item_count: int = 0
     version_token: str = ""

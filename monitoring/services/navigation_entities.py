@@ -1,6 +1,7 @@
 """Shared navigation views; grouping and opening filters never grant permissions."""
 import re
 import json
+from monitoring.services.shared_list_sources import resolve_field_options
 
 from monitoring.services.custom_service_schema import parse_list_options, CUSTOM_SERVICE_CREDENTIAL_PURGE_KEYS
 
@@ -24,10 +25,14 @@ def module_filter_catalog(store) -> list[dict]:
         service_code = route.split("#service=", 1)[1].split("&", 1)[0] if "#service=" in route else (code[8:] if code.startswith("service_") else "")
         service = store.get_custom_service(code=service_code) if service_code else None
         fields = []
-        for field in (service or {}).get("fields", []):
+        service_fields = (service or {}).get("fields", [])
+        if callable(getattr(store, "list_shared_list_items", None)):
+            service_fields = resolve_field_options(store, service_fields)
+        for field in service_fields:
             if field.get("quick_filter") and field.get("field_key") not in CUSTOM_SERVICE_CREDENTIAL_PURGE_KEYS:
                 fields.append({"key":field["field_key"], "label":field.get("label") or field["field_key"],
                     "options":parse_list_options(field.get("options")) if field.get("field_kind") == "list" else [],
+                    "option_labels": field.get("option_labels", {}),
                     "kind":"year" if field.get("quick_filter_mode") == "date_year" else "text"})
         if code == "monitoring":
             types = list(getattr(store, "list_device_types", lambda: [])() or [])

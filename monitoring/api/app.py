@@ -32,6 +32,7 @@ import threading
 import httpx
 from monitoring.services.navigation_entities import SETTINGS_KEY as NAVIGATION_SETTINGS_KEY, module_filter_catalog, normalize_entities, visible_entities, validate_role_entities
 from monitoring.services.dashboard_overview import build_dashboard_overview, normalize_dashboard_indicators, network_equipment_overview, directory_agents_overview
+from monitoring.services.shared_list_sources import resolve_field_options, validate_entity_removal, validate_source_defaults, require_editable_list
 from monitoring.storage.mariadb_settings import MariaDBSettingsStore
 from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request, WebSocket, WebSocketDisconnect, status
 from fastapi.responses import FileResponse, RedirectResponse, Response, StreamingResponse
@@ -8706,6 +8707,12 @@ def _register_admin_routes(app: FastAPI, get_services, require_session) -> None:
             raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=f"Lecture referentiels impossible: {exc}") from exc
         return list(rows or [])
 
+    def _require_shared_list_editable(list_code: str) -> None:
+        try:
+            require_editable_list(list_code)
+        except ValueError as exc:
+            raise HTTPException(409, str(exc)) from exc
+
     def _get_shared_list_or_404(api: ApiServices, list_code: str) -> dict:
         getter = getattr(api.logs, "get_shared_list", None)
         normalized = str(list_code or "").strip().lower()
@@ -8719,30 +8726,9 @@ def _register_admin_routes(app: FastAPI, get_services, require_session) -> None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Referentiel introuvable.")
 
     def _resolve_service_field_options(api: ApiServices, fields: list[dict]) -> list[dict]:
-        rows = [dict(item or {}) for item in list(fields or [])]
-        list_items_loader = getattr(api.logs, "list_shared_list_items", None)
-        if not callable(list_items_loader):
-            return rows
-        cache: dict[str, str] = {}
-        for field in rows:
-            kind = str(field.get("field_kind") or "").strip().lower()
-            source_kind = str(field.get("list_source_kind") or "local").strip().lower()
-            shared_list_code = str(field.get("shared_list_code") or "").strip().lower()
-            if kind != "list" or source_kind != "shared" or not shared_list_code:
-                continue
-            if shared_list_code not in cache:
-                try:
-                    shared_rows = list_items_loader(list_code=shared_list_code)
-                except Exception:
-                    shared_rows = []
-                labels = [
-                    str(item.get("label") or "").strip()
-                    for item in list(shared_rows or [])
-                    if bool(item.get("is_active", True)) and str(item.get("label") or "").strip()
-                ]
-                cache[shared_list_code] = ",".join(labels)
-            field["options"] = str(cache.get(shared_list_code) or "")
-        return rows
+        if not callable(getattr(api.logs, "list_shared_list_items", None)):
+            return [dict(row) for row in fields or []]
+        return resolve_field_options(api.logs, fields)
 
     def _with_resolved_custom_service(api: ApiServices, row: dict) -> dict:
         payload = dict(row or {})
@@ -9320,8 +9306,13 @@ def _register_admin_routes(app: FastAPI, get_services, require_session) -> None:
         )
         for shared_code in shared_codes:
             _get_shared_list_or_404(api, shared_code)
-        payload.notification_rules = _normalize_custom_service_notification_rules(normalized_fields, payload.notification_rules)
-        payload.automation_rules = _normalize_custom_service_automation_rules(normalized_fields, payload.automation_rules)
+        try:
+            resolved_fields = _resolve_service_field_options(api, normalized_fields)
+            validate_source_defaults(resolved_fields)
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
+        payload.notification_rules = _normalize_custom_service_notification_rules(resolved_fields, payload.notification_rules)
+        payload.automation_rules = _normalize_custom_service_automation_rules(resolved_fields, payload.automation_rules)
         _validate_custom_service_document_automation_rules(payload.tile_config, payload.automation_rules)
         if "record_mail" in payload.tile_config:
             try:
@@ -9331,14 +9322,14 @@ def _register_admin_routes(app: FastAPI, get_services, require_session) -> None:
         if "dashboard_indicators" in payload.tile_config:
             try:
                 payload.tile_config['dashboard_indicators'] = normalize_dashboard_indicators(
-                    {'code': normalized_code, 'fields': normalized_fields}, payload.tile_config['dashboard_indicators'])
+                    {'code': normalized_code, 'fields': resolved_fields}, payload.tile_config['dashboard_indicators'])
             except ValueError as exc:
                 raise HTTPException(422, str(exc)) from exc
         try:
             validate_document_sources(api.logs, service_code=normalized_code, tile_config=payload.tile_config)
         except (TypeError, ValueError) as exc:
             raise HTTPException(422, str(exc)) from exc
-        payload.validation_rules = _normalize_custom_service_validation_rules(normalized_fields, payload.validation_rules)
+        payload.validation_rules = _normalize_custom_service_validation_rules(resolved_fields, payload.validation_rules)
         return normalized_code, normalized_fields
 
     def _custom_service_system_definition_changed(existing: dict, payload: CustomServiceUpsertRequest, normalized_fields: list[dict]) -> bool:
@@ -9496,6 +9487,7 @@ def _register_admin_routes(app: FastAPI, get_services, require_session) -> None:
             raise HTTPException(409, "La navigation a changé. Rechargez sa configuration avant de réessayer.")
         try:
             entities = normalize_entities(payload.entities, module_filter_catalog(api.logs), previous.get("entities",[]))
+            validate_entity_removal(api.logs, previous.get("entities", []), entities)
         except (ValueError, TypeError) as exc:
             raise HTTPException(422, str(exc)) from exc
         try:
@@ -9794,6 +9786,7 @@ def _register_admin_routes(app: FastAPI, get_services, require_session) -> None:
         if not callable(saver):
             raise HTTPException(status_code=status.HTTP_501_NOT_IMPLEMENTED, detail="Gestion referentiels indisponible.")
         normalized_code = normalize_service_code(code=payload.code, label=payload.label)
+        _require_shared_list_editable(normalized_code)
         try:
             row = saver(
                 code=normalized_code,
@@ -9812,6 +9805,7 @@ def _register_admin_routes(app: FastAPI, get_services, require_session) -> None:
         api: ApiServices = Depends(get_services),
         _session=Depends(require_role_manager_role),
     ) -> SharedListResponse:
+        _require_shared_list_editable(list_code)
         saver = getattr(api.logs, "save_shared_list", None)
         if not callable(saver):
             raise HTTPException(status_code=status.HTTP_501_NOT_IMPLEMENTED, detail="Gestion referentiels indisponible.")
@@ -9839,6 +9833,7 @@ def _register_admin_routes(app: FastAPI, get_services, require_session) -> None:
         api: ApiServices = Depends(get_services),
         _session=Depends(require_role_manager_role),
     ) -> MessageResponse:
+        _require_shared_list_editable(list_code)
         deleter = getattr(api.logs, "delete_shared_list", None)
         if not callable(deleter):
             raise HTTPException(status_code=status.HTTP_501_NOT_IMPLEMENTED, detail="Gestion referentiels indisponible.")
@@ -9880,6 +9875,7 @@ def _register_admin_routes(app: FastAPI, get_services, require_session) -> None:
         api: ApiServices = Depends(get_services),
         _session=Depends(require_role_manager_role),
     ) -> SharedListItemResponse:
+        _require_shared_list_editable(list_code)
         saver = getattr(api.logs, "save_shared_list_item", None)
         if not callable(saver):
             raise HTTPException(status_code=status.HTTP_501_NOT_IMPLEMENTED, detail="Gestion referentiels indisponible.")
@@ -9905,6 +9901,7 @@ def _register_admin_routes(app: FastAPI, get_services, require_session) -> None:
         api: ApiServices = Depends(get_services),
         _session=Depends(require_role_manager_role),
     ) -> SharedListItemResponse:
+        _require_shared_list_editable(list_code)
         saver = getattr(api.logs, "save_shared_list_item", None)
         lister = getattr(api.logs, "list_shared_list_items", None)
         if not callable(saver) or not callable(lister):
@@ -9939,6 +9936,7 @@ def _register_admin_routes(app: FastAPI, get_services, require_session) -> None:
         api: ApiServices = Depends(get_services),
         _session=Depends(require_role_manager_role),
     ) -> MessageResponse:
+        _require_shared_list_editable(list_code)
         deleter = getattr(api.logs, "delete_shared_list_item", None)
         lister = getattr(api.logs, "list_shared_list_items", None)
         if not callable(deleter) or not callable(lister):
@@ -9971,6 +9969,7 @@ def _register_admin_routes(app: FastAPI, get_services, require_session) -> None:
         api: ApiServices = Depends(get_services),
         _session=Depends(require_role_manager_role),
     ) -> SharedListImportResponse:
+        _require_shared_list_editable(list_code)
         _get_shared_list_or_404(api, list_code)
         raw_bytes = _decode_base64_payload(content_base64=payload.content_base64)
         selected_sheet_name = ""
@@ -15582,7 +15581,7 @@ def _build_custom_service_package(manager, payload: CustomServicePackageExportRe
                 "items": manager.list_shared_list_items(list_code=str(item.get("code") or "")),
             }
             for item in manager.list_shared_lists()
-            if str(item.get("code") or "").strip().lower() in shared_codes
+            if str(item.get("code") or "").strip().lower() in shared_codes and not item.get("is_dynamic")
         ]
     return {
         "format": "itops-custom-service-package-v1",

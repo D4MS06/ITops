@@ -2496,7 +2496,7 @@ function formatNoCodeRecordDisplayValue(value, column) {
     if (normalizeNoCodeKind(column?.kind || "text") === "date") {
         return formatNoCodeDisplayDate(value);
     }
-    return String(value || "");
+    return window.NMPSharedUi.listValues.label(column, value);
 }
 
 function noCodeRecordHistoryTooltip(row, column) {
@@ -3236,6 +3236,7 @@ function sharedListTableRows() {
         label: String(row?.label || row?.code || "").trim(),
         item_count: Number(row?.item_count || 0),
         is_system: Boolean(row?.is_system),
+        is_dynamic: Boolean(row?.is_dynamic),
         version_token: String(row?.version_token || "").trim(),
     }));
 }
@@ -3282,6 +3283,7 @@ class SharedListsTreeView extends (window.NMPSharedUi?.treeView?.SharedTreeView 
                     {
                         icon: "settings",
                         action: "shared-list:edit",
+                        disabled: Boolean(row?.is_dynamic),
                         title: "Modifier",
                         data: { list_code: String(row?.code || "") },
                     },
@@ -3353,6 +3355,7 @@ class SharedListItemsTreeView extends (window.NMPSharedUi?.treeView?.SharedTreeV
             compareRows: (column, direction, left, right) => compareSharedListItemRows(column, direction, left, right),
             getRowKey: (row) => String(row?.code || ""),
             rowActions: ([row]) => {
+                if (state.noCodeSharedListItemsContext?.list?.is_dynamic) return [];
                 return [{
                         icon: "settings",
                         action: "shared-list-item:edit",
@@ -10810,7 +10813,7 @@ function buildSharedListItemsModalMarkup() {
     const label = String(list.label || code).trim() || code;
     return buildTreeSectionMarkup({
         title: label,
-        description: `${code} | Valeurs disponibles pour les champs lies a cette liste partagee.`,
+        description: list.is_dynamic ? "Valeurs actualisées depuis Configuration > Entités et navigation." : `${code} | Valeurs disponibles pour les champs lies a cette liste partagee.`,
         titleActionsMarkup: `
             ${createActionButtonMarkup({
                 preset: "export",
@@ -10818,18 +10821,18 @@ function buildSharedListItemsModalMarkup() {
                 label: "Exporter CSV",
                 title: "Exporter la liste au format CSV",
             })}
-            ${createActionButtonMarkup({
+            ${!list.is_dynamic ? createActionButtonMarkup({
                 preset: "import",
                 className: "toolbar-btn",
                 action: "shared-list-item:import",
                 label: "Importer",
                 title: "Importer un fichier CSV ou XLSX (detection automatique)",
-            })}
-            ${createIconActionButtonMarkup({
+            }) : ""}
+            ${!list.is_dynamic ? createIconActionButtonMarkup({
                 icon: "add",
                 action: "shared-list-item:add",
                 title: "Ajouter une valeur",
-            })}
+            }) : ""}
         `,
         searchId: "shared-list-items-search",
         searchPlaceholder: "Code, libelle",
@@ -11682,7 +11685,9 @@ async function exportServiceRecordsToFile(serviceCode, { mode = "all", context =
             includeColumn: (column) => Boolean(String(column?.key || "").trim()),
             getCellValue: (row, column) => String(column?.key || "").startsWith("linked:")
                 ? linkedColumnValuesForRow(row, column).join(" | ")
-                : formatNoCodeRecordDisplayValue(noCodeRecordColumnValue(row, column), column),
+                : Object.keys(column?.option_labels || {}).length
+                    ? noCodeRecordColumnValue(row, column)
+                    : formatNoCodeRecordDisplayValue(noCodeRecordColumnValue(row, column), column),
             headersFactory: headers,
             normalizeErrorMessage,
         });
@@ -11938,6 +11943,7 @@ function noCodeFieldEditorSeed(field = null) {
         field_kind: normalizeNoCodeKind(field.field_kind || "text"),
         required: Boolean(field.required),
         options: String(field.options || ""),
+        option_labels: { ...(field?.option_labels || {}) },
         default_value: String(field.default_value || ""),
         list_source_kind: normalizeListSourceKind(field.list_source_kind || "local"),
         shared_list_code: String(field.shared_list_code || "").trim().toLowerCase(),
@@ -12063,6 +12069,7 @@ function createNoCodeServiceEditor(service = null) {
                 field_kind: fieldKind,
                 required: Boolean(row?.required),
                 options,
+                option_labels: { ...(row?.option_labels || {}) },
                 default_value: validDefaultValue,
                 sort_order: Number(row?.sort_order || ((index + 1) * 10)),
                 list_source_kind: normalizeListSourceKind(row?.list_source_kind || "local"),
@@ -12353,7 +12360,7 @@ function buildNoCodeFieldEditorAccordionMarkup(draft) {
     const defaultOptions = fieldKind === "list" ? parseNoCodeOptions(draft?.options || "") : [];
     const quickFilterSelection = quickFilterDefault === "value" ? `value:${quickFilterDefaultValue}` : quickFilterDefault;
     const defaultFieldMarkup = fieldKind === "list"
-        ? `<select id="service-field-default"><option value="">Aucune valeur par défaut</option>${defaultOptions.map((value) => `<option value="${escapeHtml(value)}" ${value.toLowerCase() === defaultValue.toLowerCase() ? "selected" : ""}>${escapeHtml(value)}</option>`).join("")}</select>`
+        ? `<select id="service-field-default"><option value="">Aucune valeur par défaut</option>${defaultOptions.map((value) => `<option value="${escapeHtml(value)}" ${value.toLowerCase() === defaultValue.toLowerCase() ? "selected" : ""}>${escapeHtml(window.NMPSharedUi.listValues.label(draft, value))}</option>`).join("")}</select>`
         : `<input id="service-field-default" type="text" value="${escapeHtml(defaultValue)}">`;
     const sharedCode = String(draft?.shared_list_code || "").trim().toLowerCase();
     const sharedListOptions = sharedListRows()
@@ -12507,7 +12514,7 @@ function buildNoCodeFieldEditorAccordionMarkup(draft) {
                     <select id="service-field-quick-filter-default">
                         <option value="none" ${quickFilterSelection === "none" || fieldKind === "list" && quickFilterSelection === "field_default" ? "selected" : ""}>Tout</option>
                         ${fieldKind !== "list" ? `<option value="field_default" ${quickFilterSelection === "field_default" ? "selected" : ""}>Utiliser la valeur par defaut de chaque nouvelle fiche</option>` : ""}
-                        ${fieldKind === "list" && defaultOptions.length ? `<optgroup label="Valeur precise">${defaultOptions.map((value) => `<option value="value:${escapeHtml(value)}" ${`value:${value}` === quickFilterSelection ? "selected" : ""}>${escapeHtml(value)}</option>`).join("")}</optgroup>` : ""}
+                        ${fieldKind === "list" && defaultOptions.length ? `<optgroup label="Valeur precise">${defaultOptions.map((value) => `<option value="value:${escapeHtml(value)}" ${`value:${value}` === quickFilterSelection ? "selected" : ""}>${escapeHtml(window.NMPSharedUi.listValues.label(draft, value))}</option>`).join("")}</optgroup>` : ""}
                         ${fieldKind === "date" ? `<option value="current_year" ${quickFilterDefault === "current_year" ? "selected" : ""}>Année en cours</option>` : ""}
                     </select>
                 </label>
@@ -12722,7 +12729,7 @@ function refreshNoCodeFieldDefaultChoices() {
         <span>Valeur de chaque nouvelle fiche</span>
         <select id="service-field-default">
             <option value="">Aucune valeur par défaut</option>
-            ${options.map((value) => `<option value="${escapeHtml(value)}" ${value.toLowerCase() === currentValue.toLowerCase() ? "selected" : ""}>${escapeHtml(value)}</option>`).join("")}
+            ${options.map((value) => `<option value="${escapeHtml(value)}" ${value.toLowerCase() === currentValue.toLowerCase() ? "selected" : ""}>${escapeHtml(window.NMPSharedUi.listValues.label(state.noCodeServiceEditor?.fieldEditor, value))}</option>`).join("")}
         </select>
     `;
     refreshNoCodeQuickFilterDefaultChoices(options);
@@ -12741,7 +12748,7 @@ function refreshNoCodeQuickFilterDefaultChoices(listOptions = null) {
         : (optionsInput instanceof HTMLInputElement ? parseNoCodeOptions(optionsInput.value) : []);
     const fieldKind = normalizeNoCodeKind(kindSelect.value);
     const listChoices = fieldKind === "list"
-        ? `<optgroup label="Valeur precise">${options.map((value) => `<option value="value:${escapeHtml(value)}" ${currentValue === `value:${value}` ? "selected" : ""}>${escapeHtml(value)}</option>`).join("")}</optgroup>`
+        ? `<optgroup label="Valeur precise">${options.map((value) => `<option value="value:${escapeHtml(value)}" ${currentValue === `value:${value}` ? "selected" : ""}>${escapeHtml(window.NMPSharedUi.listValues.label(state.noCodeServiceEditor?.fieldEditor, value))}</option>`).join("")}</optgroup>`
         : "";
     const dateChoice = fieldKind === "date"
         ? `<option value="current_year" ${currentValue === "current_year" ? "selected" : ""}>Année en cours</option>`
@@ -15158,7 +15165,7 @@ function noCodeConditionValueControl(fields, fieldKey, operator, value, attribut
     if (kind === "list") {
         const options = parseNoCodeOptions(field?.options || "");
         if (currentValue && !options.includes(currentValue)) options.unshift(currentValue);
-        return `<select ${attributeName}><option value="">Choisir une valeur</option>${options.map((option) => `<option value="${escapeHtml(option)}" ${option === currentValue ? "selected" : ""}>${escapeHtml(option)}</option>`).join("")}</select>`;
+        return `<select ${attributeName}><option value="">Choisir une valeur</option>${options.map((option) => `<option value="${escapeHtml(option)}" ${option === currentValue ? "selected" : ""}>${escapeHtml(window.NMPSharedUi.listValues.label(field, option))}</option>`).join("")}</select>`;
     }
     const type = kind === "date" ? "date" : kind === "number" ? "number" : "text";
     return `<input ${attributeName} type="${type}" value="${escapeHtml(currentValue)}" placeholder="Valeur">`;
@@ -15485,7 +15492,7 @@ function buildCompactNoCodeServiceAutomationsStepMarkup(editor) {
             const listValues = selectedKind === "list" ? parseNoCodeOptions(selectedField?.options || "") : [];
             if (selectedKind === "list" && currentValue && !listValues.includes(currentValue)) listValues.unshift(currentValue);
             const valueControl = selectedKind === "list"
-                ? `<select data-action-value><option value="">Choisir une valeur</option>${listValues.map((value) => `<option value="${escapeHtml(value)}" ${value === currentValue ? "selected" : ""}>${escapeHtml(value)}</option>`).join("")}</select>`
+                ? `<select data-action-value><option value="">Choisir une valeur</option>${listValues.map((value) => `<option value="${escapeHtml(value)}" ${value === currentValue ? "selected" : ""}>${escapeHtml(window.NMPSharedUi.listValues.label(selectedField, value))}</option>`).join("")}</select>`
                 : `<input data-action-value type="${selectedKind === "date" ? "date" : selectedKind === "number" ? "number" : "text"}" value="${escapeHtml(currentValue)}">`;
             const fieldSettings = `<label class="field"><span>Champ</span><select data-action-field>${fieldOptions(selectedFieldKey)}</select></label><label class="field"><span>Valeur</span>${valueControl}</label>`;
             const eventFieldSettings = `<label class="field"><span>Champ à préremplir</span><select data-action-field>${fieldOptions(selectedFieldKey)}</select></label><p class="muted">Utilise la date de l’événement et conserve toute valeur déjà saisie.</p>`;
@@ -15991,7 +15998,8 @@ function saveNoCodeFieldDraft() {
         label,
         field_kind: fieldKind,
         required: requiredCheckbox.checked,
-        options: listSourceKind === "local" ? optionsValues.join(",") : "",
+        options: optionsValues.join(","),
+        option_labels: { ...(editor.fieldEditor.option_labels || {}) },
         default_value: normalizeNoCodeText(defaultInput.value),
         sort_order: 0,
         list_source_kind: listSourceKind,
@@ -16147,6 +16155,7 @@ function noCodeRecordColumns(service) {
             quick_filter_default: String(field?.quick_filter_default || "field_default"),
             quick_filter_default_value: String(field?.quick_filter_default_value || ""),
             options: String(field?.options || ""),
+            option_labels: { ...(field?.option_labels || {}) },
             default_value: String(field?.default_value || ""),
             required: Boolean(field?.required),
         })),
@@ -16249,7 +16258,7 @@ function linkedColumnPreferredValue(row, column, values) {
 function renderLinkedColumnCell(row, column) {
     const values = linkedColumnValuesForRow(row, column);
     if (values.length <= 1) {
-        return escapeHtml(values[0] || "");
+        return escapeHtml(window.NMPSharedUi.listValues.label(column, values[0]));
     }
     const label = String(column?.label || "Informations liées").trim();
     const preferredValue = linkedColumnPreferredValue(row, column, values);
@@ -16259,7 +16268,7 @@ function renderLinkedColumnCell(row, column) {
     ].filter(Boolean);
     return `
         <select class="linked-column-values-select" aria-label="${escapeHtml(label)}" title="${escapeHtml(values.join("\n"))}">
-            ${orderedValues.map((value, index) => `<option value="${escapeHtml(value)}" ${index === 0 ? "selected" : ""}>${escapeHtml(value)}</option>`).join("")}
+            ${orderedValues.map((value, index) => `<option value="${escapeHtml(value)}" ${index === 0 ? "selected" : ""}>${escapeHtml(window.NMPSharedUi.listValues.label(column, value))}</option>`).join("")}
         </select>
     `;
 }
@@ -16300,6 +16309,7 @@ function refreshLinkedColumnsMetadata(columns) {
             ...column,
             kind: normalizeNoCodeKind(field.field_kind || "text"),
             options: String(field.options || ""),
+            option_labels: { ...(field?.option_labels || {}) },
             field_label: String(field.label || fieldKey),
         };
     });
@@ -19309,7 +19319,7 @@ function buildNoCodeInlineRecordControl(row, column, value) {
         }
         const optionsMarkup = options.map((option) => {
             const selected = currentValue.toLowerCase() === option.toLowerCase();
-            return `<option value="${escapeHtml(option)}" ${selected ? "selected" : ""}>${escapeHtml(option)}</option>`;
+            return `<option value="${escapeHtml(option)}" ${selected ? "selected" : ""}>${escapeHtml(window.NMPSharedUi.listValues.label(column, option))}</option>`;
         }).join("");
         return `
             <select class="no-code-inline-edit-control" ${commonAttrs}>
@@ -19357,7 +19367,7 @@ function buildNoCodeRecordsQuickFiltersMarkup(context) {
             )).sort((left, right) => left.localeCompare(right, undefined, { sensitivity: "base" }));
             const configuredOptions = parseNoCodeOptions(column.options || "");
             const options = dynamicOptions.length ? dynamicOptions : configuredOptions;
-            const optionsMarkup = options.map((option) => `<option value="${escapeHtml(option)}" ${String(option).toLowerCase() === currentValue.toLowerCase() ? "selected" : ""}>${escapeHtml(option)}</option>`).join("");
+            const optionsMarkup = options.map((option) => `<option value="${escapeHtml(option)}" ${String(option).toLowerCase() === currentValue.toLowerCase() ? "selected" : ""}>${escapeHtml(window.NMPSharedUi.listValues.label(column, option))}</option>`).join("");
             return `<label class="field no-code-quick-filter-field"><span>${escapeHtml(label)}</span><select data-linked-quick-filter="${escapeHtml(linkedKey)}"><option value="">Tous</option>${optionsMarkup}</select></label>`;
         }
         if (isNoCodeDateYearQuickFilter(column)) {
@@ -19374,7 +19384,7 @@ function buildNoCodeRecordsQuickFiltersMarkup(context) {
         if (String(column.kind || "text") === "list") {
             const optionsMarkup = parseNoCodeOptions(column?.options || "").map((option) => {
                 const selected = currentValue.toLowerCase() === option.toLowerCase();
-                return `<option value="${escapeHtml(option)}" ${selected ? "selected" : ""}>${escapeHtml(option)}</option>`;
+                return `<option value="${escapeHtml(option)}" ${selected ? "selected" : ""}>${escapeHtml(window.NMPSharedUi.listValues.label(column, option))}</option>`;
             }).join("");
             return `
                 <label class="field no-code-quick-filter-field">
@@ -20278,7 +20288,7 @@ function buildNoCodeBatchFieldUpdateMarkup(batchContext) {
                     <span>${escapeHtml(String(column?.label || "Valeur"))}</span>
                     <select name="batch_field_value" required>
                         <option value="" selected disabled>Choisir une valeur</option>
-                        ${options.map((option) => `<option value="${escapeHtml(option)}">${escapeHtml(option)}</option>`).join("")}
+                        ${options.map((option) => `<option value="${escapeHtml(option)}">${escapeHtml(window.NMPSharedUi.listValues.label(column, option))}</option>`).join("")}
                     </select>
                 </label>
                 <p class="muted">La valeur choisie remplacera la valeur actuelle de ce champ pour toutes les fiches selectionnees.</p>
@@ -21204,7 +21214,7 @@ function buildNoCodeRecordsImportPreviewMarkup(context) {
         const values = row?.values || {};
         const valueCells = visibleFields.map((field) => {
             const key = String(field.field_key || "");
-            return `<td>${escapeHtml(formatNoCodeRecordDisplayValue(values[key] || "", { kind: field.field_kind }))}</td>`;
+            return `<td>${escapeHtml(formatNoCodeRecordDisplayValue(values[key] || "", { ...field, kind: field.field_kind }))}</td>`;
         }).join("");
         const recordId = String(row?.record_id || "").trim();
         const childCount = Array.isArray(row?.children) ? row.children.length : 0;
@@ -21780,7 +21790,7 @@ function buildRecordAssignmentCreateMarkup(context) {
                     <label class="field">
                         <span>${escapeHtml(label)}${field?.required ? " *" : ""}</span>
                         <select name="assignment_field_${escapeHtml(key)}" ${field?.required ? "required" : ""}>
-                            ${parseNoCodeOptions(field?.options || "").map((option) => `<option value="${escapeHtml(option)}" ${option === defaultValue ? "selected" : ""}>${escapeHtml(option)}</option>`).join("")}
+                            ${parseNoCodeOptions(field?.options || "").map((option) => `<option value="${escapeHtml(option)}" ${option === defaultValue ? "selected" : ""}>${escapeHtml(window.NMPSharedUi.listValues.label(field, option))}</option>`).join("")}
                         </select>
                     </label>
                 `;
@@ -22675,7 +22685,7 @@ function buildNoCodeRecordEditorMarkup() {
             const options = parseNoCodeOptions(field.options || "");
             const optionsMarkup = options.map((option) => {
                 const selected = currentValue.toLowerCase() === option.toLowerCase();
-                return `<option value="${escapeHtml(option)}" ${selected ? "selected" : ""}>${escapeHtml(option)}</option>`;
+                return `<option value="${escapeHtml(option)}" ${selected ? "selected" : ""}>${escapeHtml(window.NMPSharedUi.listValues.label(field, option))}</option>`;
             }).join("");
             const inputMarkup = `
                 <label class="field">
@@ -23604,7 +23614,7 @@ function noCodeRecordViewFieldRows(service, record) {
     return noCodeCustomServiceFields(service)
         .map((field) => {
             const fieldKey = String(field?.field_key || "").trim();
-            return noCodeRecordViewField(field?.label || fieldKey, record?.values?.[fieldKey], fieldKey);
+            return noCodeRecordViewField(field?.label || fieldKey, window.NMPSharedUi.listValues.label(field, record?.values?.[fieldKey]), fieldKey);
         })
         .filter((row) => row.label);
 }
@@ -29155,7 +29165,7 @@ appModalBody.addEventListener("change", (event) => {
     }
 });
 
-appModalBody.addEventListener("change", (event) => {
+appModalBody.addEventListener("change", async (event) => {
     const target = event.target;
     if (!(target instanceof Element)) {
         return;
@@ -29995,6 +30005,34 @@ appModalBody.addEventListener("change", (event) => {
         const editor = state.noCodeServiceEditor;
         if (editor?.fieldEditor) {
             editor.fieldEditor.shared_list_code = String(target.value || "").trim().toLowerCase();
+            const draft = editor.fieldEditor;
+            const code = draft.shared_list_code;
+            let items;
+            try {
+                items = code ? await requestJson(`/admin/shared-lists/${encodeURIComponent(code)}/items`) : [];
+            } catch (error) {
+                if (editor.fieldEditor === draft && draft.shared_list_code === code) {
+                    draft.options = "";
+                    draft.option_labels = {};
+                    window.NMPSharedUi.dialogs.reportActionError(error);
+                }
+                return;
+            }
+            if (state.noCodeServiceEditor !== editor || editor.fieldEditor !== draft || draft.shared_list_code !== code) return;
+            const active = items.filter(item => item.is_active !== false);
+            const dynamic = Boolean(findSharedList(code)?.is_dynamic);
+            draft.options = active.map(item => dynamic ? item.code : item.label).join(",");
+            draft.option_labels = dynamic ? Object.fromEntries(active.map(item => [item.code, item.label])) : {};
+            draft.default_value = "";
+            draft.quick_filter_default = "none";
+            draft.quick_filter_default_value = "";
+            const optionsInput = document.getElementById("service-field-options");
+            if (optionsInput instanceof HTMLInputElement) optionsInput.value = draft.options;
+            const defaultInput = document.getElementById("service-field-default");
+            if (defaultInput) defaultInput.value = "";
+            refreshNoCodeFieldDefaultChoices();
+            const filterDefault = document.getElementById("service-field-quick-filter-default");
+            if (filterDefault) filterDefault.value = "none";
         }
     }
 });
