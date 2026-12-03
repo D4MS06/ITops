@@ -1,4 +1,8 @@
 (function () {
+    const SESSION_EXPIRED_MESSAGE = "Session expirée. Veuillez vous reconnecter.";
+    const SESSION_ERROR_DETAILS = ["invalid or expired session", "session invalide ou expiree",
+        "session invalide ou expirée", SESSION_EXPIRED_MESSAGE.toLowerCase()];
+    const TOKEN_ERROR_DETAILS = ["missing bearer token", "empty bearer token", "jeton bearer manquant", "jeton bearer vide"];
     function normalizeText(value) {
         return String(value || "").trim();
     }
@@ -17,6 +21,13 @@
         return normalizedToken ? { Authorization: `Bearer ${normalizedToken}` } : {};
     }
 
+    function sessionFailureKind(detail) {
+        const lowered = normalizeText(detail).toLowerCase();
+        if (SESSION_ERROR_DETAILS.some(value => lowered.includes(value))) return "session";
+        if (TOKEN_ERROR_DETAILS.some(value => lowered.includes(value))) return "token";
+        return "";
+    }
+
     function normalizeErrorMessage(message) {
         const normalized = normalizeText(message);
         const lowered = normalized.toLowerCase();
@@ -26,14 +37,8 @@
         if (lowered.includes("invalid credentials")) {
             return "Identifiants invalides.";
         }
-        if (lowered.includes("invalid or expired session")) {
-            return "Session invalide ou expiree.";
-        }
-        if (lowered.includes("missing bearer token")) {
-            return "Jeton Bearer manquant.";
-        }
-        if (lowered.includes("empty bearer token")) {
-            return "Jeton Bearer vide.";
+        if (sessionFailureKind(normalized)) {
+            return SESSION_EXPIRED_MESSAGE;
         }
         return normalized;
     }
@@ -62,13 +67,12 @@
     }
 
     function isAuthFailure(status, detail, token, path) {
-        const lowered = normalizeText(detail).toLowerCase();
-        if (lowered.includes("invalid or expired session") || lowered.includes("session invalide ou expiree") || lowered.includes("session invalide ou expirée")) {
+        const kind = sessionFailureKind(detail);
+        if (kind === "session") {
             return true;
         }
         if (Number(status) !== 401) return false;
-        if (lowered.includes("missing bearer token") || lowered.includes("empty bearer token")
-            || lowered.includes("jeton bearer manquant") || lowered.includes("jeton bearer vide")) {
+        if (kind === "token") {
             return Boolean(normalizeText(token));
         }
         return /^\/auth\/me(?:\/|$)/.test(String(path || "").split("?", 1)[0]);
@@ -123,8 +127,8 @@
                 }
             } catch (_error) {
             }
-            const message = normalizeMessage(detail);
             const authFailure = isAuthFailure(response.status, detail, context.token, path);
+            const message = authFailure ? SESSION_EXPIRED_MESSAGE : normalizeMessage(detail);
             if (authFailure && sessionCurrent() && typeof context.onAuthFailure === "function") {
                 await context.onAuthFailure({ status: response.status, detail, message, path });
             }

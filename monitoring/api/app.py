@@ -33,6 +33,7 @@ import httpx
 from monitoring.services.navigation_entities import SETTINGS_KEY as NAVIGATION_SETTINGS_KEY, module_filter_catalog, normalize_entities, visible_entities, validate_role_entities
 from monitoring.services.dashboard_overview import build_dashboard_overview, normalize_dashboard_indicators, network_equipment_overview, directory_agents_overview
 from monitoring.services.shared_list_sources import resolve_field_options, validate_entity_removal, validate_source_defaults, require_editable_list
+from monitoring.services.custom_service_uniqueness import normalize_duplicate_value
 from monitoring.storage.mariadb_settings import MariaDBSettingsStore
 from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request, WebSocket, WebSocketDisconnect, status
 from fastapi.responses import FileResponse, RedirectResponse, Response, StreamingResponse
@@ -15453,15 +15454,7 @@ def _looks_like_distinguished_name(value) -> bool:
 
 
 def _normalize_custom_service_duplicate_value(field_key: str, value: object) -> str:
-    """Normalize a stable identifier consistently for import and duplicate analysis."""
-    normalized = unicodedata.normalize("NFKC", str(value or "")).strip().casefold()
-    normalized = " ".join(normalized.split())
-    stable_key = re.sub(r"[^a-z0-9]", "", str(field_key or "").casefold())
-    if any(token in stable_key for token in ("serial", "serie", "srie", "inventaire", "asset", "mac")):
-        if re.fullmatch(r"\d+\.0+", normalized):
-            normalized = normalized.split(".", 1)[0]
-        normalized = re.sub(r"[\s._:-]", "", normalized)
-    return normalized
+    return normalize_duplicate_value(field_key, value)
 
 
 def _required_import_probe_rows(rows: list[dict], existing_rows: list[dict], policy: str, field_key: str, upsert_existing: bool) -> list[dict]:

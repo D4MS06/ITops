@@ -175,6 +175,7 @@ class CustomServiceFieldResponse(BaseModel):
     list_source_kind: str = "local"
     shared_list_code: str = ""
     track_history: bool = False
+    unique_value: bool = False
     inline_editable: bool = False
     batch_editable: bool = False
     quick_filter: bool = False

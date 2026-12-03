@@ -451,6 +451,7 @@ body::before {
 .stack-form,
 .field {
     min-width: 0;
+    overflow-wrap: anywhere;
     grid-template-columns: minmax(0, 1fr);
     display: grid;
     gap: 8px;
@@ -511,6 +512,14 @@ body::before {
 
 .field:not(.wide):not(.full) > select {
     min-width: min(100%, 12rem);
+}
+
+/* Intrinsic select sizing follows its options and remains bounded by its field. */
+@supports (field-sizing: content) {
+    .field:not(.wide):not(.full) > select {
+        field-sizing: content;
+        width: fit-content;
+    }
 }
 
 .inline-field:not(.compact-field) > input[type="search"] {
@@ -4689,10 +4698,14 @@ html.network-equipment-embedded #detail-panel > .runtime-strip {
 }
 
 /* Formulaire inventaire */
-.inventory-form-grid {
+.inventory-form-grid,
+.modal-grid,
+.modal-settings-grid,
+.type-schema-field-grid {
     display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, var(--form-column-min, 20rem)), 1fr));
     gap: 10px 12px;
+    align-items: start;
 }
 
 .inventory-form-grid .field {
@@ -5371,6 +5384,7 @@ html.network-equipment-embedded #detail-panel > .runtime-strip {
 .modal-form {
     min-width: 0;
     display: grid;
+    grid-template-columns: minmax(0, 1fr);
     gap: 14px;
 }
 
@@ -5479,12 +5493,6 @@ html.network-equipment-embedded #detail-panel > .runtime-strip {
     font: inherit;
     font-size: 0.78rem;
     cursor: pointer;
-}
-
-.modal-grid {
-    display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 12px;
 }
 
 .modal-grid > .wide,
@@ -5797,12 +5805,6 @@ html.network-equipment-embedded #detail-panel > .runtime-strip {
 
 .storage-target-form[hidden] {
     display: none;
-}
-
-.modal-settings-grid {
-    display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 12px;
 }
 
 .modal-settings-grid .field.wide,
@@ -6435,9 +6437,19 @@ html.network-equipment-embedded #detail-panel > .runtime-strip {
 
 .type-schema-fields-head {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
     justify-content: space-between;
     gap: 8px;
+}
+
+.type-schema-fields-head > .inventory-row-actions {
+    display: flex;
+    flex-wrap: wrap;
+    min-width: 0;
+    max-width: 100%;
+    gap: 6px;
+    white-space: normal;
 }
 
 .type-schema-fields-head h3 {
@@ -6446,6 +6458,7 @@ html.network-equipment-embedded #detail-panel > .runtime-strip {
 
 .type-schema-custom-fields-list {
     display: grid;
+    grid-template-columns: minmax(0, 1fr);
     gap: 7px;
 }
 
@@ -6500,6 +6513,7 @@ html.network-equipment-embedded #detail-panel > .runtime-strip {
     background: color-mix(in srgb, var(--panel) 92%, white 8%);
     padding: 12px;
     display: grid;
+    grid-template-columns: minmax(0, 1fr);
     gap: 10px;
 }
 
@@ -6507,12 +6521,6 @@ html.network-equipment-embedded #detail-panel > .runtime-strip {
     font-size: 0.85rem;
     font-weight: 700;
     color: var(--text-main);
-}
-
-.type-schema-field-grid {
-    display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 10px;
 }
 
 .type-schema-field-grid > .wide {
@@ -6851,6 +6859,7 @@ html.network-equipment-embedded #detail-panel > .runtime-strip {
     min-width: 0;
     min-height: 0;
     display: grid;
+    grid-template-columns: minmax(0, 1fr);
 }
 
 .no-code-service-wizard-panel {
@@ -6860,6 +6869,7 @@ html.network-equipment-embedded #detail-panel > .runtime-strip {
     border-radius: var(--radius-md);
     padding: 14px;
     display: grid;
+    grid-template-columns: minmax(0, 1fr);
     align-content: start;
     gap: 12px;
     overflow: auto;
@@ -6870,7 +6880,8 @@ html.network-equipment-embedded #detail-panel > .runtime-strip {
 }
 
 .no-code-service-identity-panel .modal-settings-grid {
-    grid-template-columns: minmax(260px, 420px) minmax(220px, 340px);
+    --form-column-min: 20rem;
+    max-width: 48rem;
     justify-content: start;
 }
 
@@ -7673,10 +7684,7 @@ select.select-value-ignored {
         grid-template-columns: 1fr;
     }
 
-    .modal-grid,
-    .modal-settings-grid,
     .type-schema-layout,
-    .type-schema-field-grid,
     .no-code-service-wizard-shell,
     .no-code-relations-builder,
     .no-code-service-option-grid,
@@ -7723,7 +7731,6 @@ select.select-value-ignored {
         text-align: center;
     }
 
-    .no-code-service-identity-panel .modal-settings-grid,
     .no-code-service-identity-panel .no-code-service-option-grid {
         grid-template-columns: 1fr;
     }
@@ -7789,10 +7796,6 @@ select.select-value-ignored {
 
     .inventory-filters {
         margin-left: 0;
-    }
-
-    .inventory-form-grid {
-        grid-template-columns: 1fr;
     }
 
     .detail-list {

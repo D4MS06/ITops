@@ -60,6 +60,8 @@ Les ajouts et renommages passent par Configuration > Entités et navigation. La 
 
 Cette source ne modifie aucun champ existant ni les valeurs déjà saisies dans Copieurs. Passer un ancien champ local Mairie/École à cette source nécessite de convertir explicitement ses valeurs en codes et d'adapter ses filtres d'ouverture ; ce changement de données n'est pas automatique. Le rattachement d'un module à une entité reste une configuration de navigation distincte et ne crée pas de cloisonnement des fiches.
 
+Pour classer plusieurs fiches, activer Modifiable par lot sur le champ Entité de nature Liste, enregistrer le champ et le module, puis sélectionner les fiches dans l'inventaire général. L'action Modifier Entité est proposée dans les actions de sélection et le menu contextuel, avec le droit `update`. Le dialogue propose les libellés des entités et enregistre leurs codes. Le moteur reçoit les lignes de la sélection du TreeView ; une sélection vide ou un champ non modifiable est refusé.
+
 Les composants `shared_admin_*` et les mecanismes communs de Treeview, formulaires, import/export et permissions sont reutilises. Les annuaires Agents et Services consomment ce socle avec leurs adaptateurs de domaine.
 
 `ServiceRecordsTreeView` declare les actions de consultation/modification, de coffre, de suppression et d'annulation au moteur partage. Les filtres rapides et le double clic utilisent ses abonnements ; les normalisations, projections de relations/documents et controles inline restent des callbacks du schema. La vue responsive conserve une table unique : identification et actions sur mobile, autres colonnes accessibles par Toutes les colonnes. Ce repli ne change pas les preferences logiques d'export ; les colonnes d'actions sont exclues par le service d'export commun.
@@ -126,6 +128,18 @@ Les operations globales de gestion des roles, de sauvegarde et d'administration 
 La desactivation d'un module peut desactiver tout son groupe de relations. Elle exige donc le droit de modifier la definition de chacun des modules touches avant d'enregistrer le changement ; le proprietaire d'un seul module ne peut pas agir sur les autres par effet de bord.
 
 Une migration ponctuelle attribue `sa` aux modules personnalises dont le proprietaire est vide, sans remplacer un compte deja enregistre ; les modules systeme sont exclus. La creation refuse avec un conflit HTTP 409 un code de module deja utilise, meme en cas de creation concurrente.
+
+## Unicité des fiches
+
+Le champ système Adresse email d'Emails est déclaré `unique_value`. Cette déclaration est maintenant appliquée dans `save_custom_service_record`, point commun des créations, modifications, imports et automatismes qui enregistrent une fiche. Les champs uniques des autres modules utilisent le même contrôle. Le normaliseur de doublons est partagé avec l'analyse et les politiques d'import : casse, espaces de bord et normalisation Unicode sont pris en compte ; les identifiants techniques conservent leur normalisation existante.
+
+La vérification porte sur toutes les fiches du module, indépendamment de l'entité, du service assigné, du statut et des filtres de la vue. Une valeur vide facultative reste autorisée et une fiche peut conserver sa propre valeur. Une collision est refusée avant l'écriture de la fiche et de son historique avec un message indiquant le champ concerné. Le module est verrouillé avant les fiches dans les transactions du moteur pour sérialiser les créations concurrentes ; la comparaison relit les fiches dans cette transaction. Le contrôle parcourt les valeurs des fiches du module concerné, sans nouvelle table ni migration des données. La déclaration d'unicité est conservée dans le contrat de schéma, les réponses API et les brouillons de l'éditeur de module.
+
+Les doublons antérieurs restent présents et nécessitent une résolution explicite ; aucun doublon n'est supprimé, fusionné ou réaffecté automatiquement. Un enregistrement qui entre encore en collision est refusé, y compris si le doublon était antérieur au correctif. Ce contrôle concerne les champs déclarés uniques ; il ne crée pas une nouvelle règle générale sur les listes d'alias.
+
+Vérifications : cas nominal, collision à la création et à la modification, casse et espaces, conservation de sa propre adresse et séparation entre modules testés, dont une recette MariaDB avec tables temporaires et transactions réelles. Les tests de demandes prestataire et d'automatisation liée passent également ; aucune donnée métier persistante n'est modifiée par cette recette.
+
+La revue finale inclut le contrôle de plusieurs champs uniques avec un parcours unique des fiches et l'absence de lecture des autres fiches pour des valeurs uniques facultatives vides. Les vérifications ciblées des changements associés totalisent 108 tests Python (MariaDB activé) et 129 tests JavaScript réussis ; la recette de formulaires couvre 164 vues sans débordement horizontal du document. La validation de l'instance de production n'est pas incluse.
 
 ## Relances de courriers
 

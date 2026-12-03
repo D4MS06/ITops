@@ -10,7 +10,7 @@ const stage = process.argv[2] || 'before';
 const scenarioFilter = process.argv[3];
 const finalStage = ['phase5', 'sheets', 'phase6', 'ux', 'icons', 'layout'].includes(stage);
 const baselineRevision = process.env.ITOPS_REFERENCE_REV || 'fb355a2a43d80db9594dae4f04b1c9fe6b2b41dd';
-if (!['before', 'after', 'phase2', 'phase3', 'phase4', 'phase5', 'sheets', 'phase6', 'ux', 'icons', 'layout', 'mail', 'mail-config', 'entities', 'role-entities', 'interface', 'native-tiles', 'tile-titles', 'interface-polish', 'loading', 'tree-ergonomics', 'consolidation'].includes(stage)) throw Error('Unknown reference stage');
+if (!['before', 'after', 'phase2', 'phase3', 'phase4', 'phase5', 'sheets', 'phase6', 'ux', 'icons', 'layout', 'mail', 'mail-config', 'entities', 'role-entities', 'interface', 'native-tiles', 'tile-titles', 'interface-polish', 'loading', 'tree-ergonomics', 'consolidation', 'forms'].includes(stage)) throw Error('Unknown reference stage');
 const output = path.join(root, 'docs/interface-reference', stage);
 fs.mkdirSync(output, { recursive: true });
 const capturedFiles=new Set();
@@ -132,10 +132,12 @@ const acceptanceReference=require('./interface_acceptance_reference.cjs');
 const uxReference=require('./interface_ux_reference.cjs');
 const iconReference=require('./interface_icon_reference.cjs');
 const layoutReference=require('./interface_layout_reference.cjs');
-if(stage==='layout')scenarios['adaptive-sheet']=portalSeed+layoutReference.sheet;
+if(stage==='layout'||stage==='forms')scenarios['adaptive-sheet']=portalSeed+layoutReference.sheet;
 if((stage==='icons'||stage==='layout'))scenarios.icons=portalSeed+iconReference.overview;
 const formReference=require('./interface_form_reference.cjs');
-if(stage==='phase3'||(stage==='phase4'||finalStage)){scenarios['device-form']=portalSeed+formReference.device;scenarios['admin-form']=portalSeed+formReference.admin;scenarios['form-states']=portalSeed+formReference.states;}
+const formLayoutReference=require('./interface_form_layout_reference.cjs');
+if(stage==='forms')scenarios['form-layout']=portalSeed+formLayoutReference.seed;
+if(stage==='phase3'||stage==='forms'||(stage==='phase4'||finalStage)){scenarios['device-form']=portalSeed+formReference.device;scenarios['admin-form']=portalSeed+formReference.admin;scenarios['form-states']=portalSeed+formReference.states;}
 
 const treeReference=require('./interface_tree_reference.cjs');
 const inventorySurfaceScenario=scenarios.inventory;
@@ -190,7 +192,7 @@ async function main() {
   await send('Page.enable'); await send('Runtime.enable');
   for(const family of (ctmAvailable?['itops','ctm']:['itops'])) for(const scenario of (family==='itops'?Object.keys(scenarios):['login','portal','inventory','form'])) {
    if(scenarioFilter && (family!=='itops'||scenario!==scenarioFilter))continue;
-   for(const theme of (family==='ctm'?['light']:['light','dark'])) for(const width of (scenario==='login'?[390,768,1440]:[390,1440])) {
+   for(const theme of (family==='ctm'?['light']:['light','dark'])) for(const width of (stage==='forms'&&scenario!=='adaptive-sheet'?[390,768,1024,1440,1920]:scenario==='login'?[390,768,1440]:[390,1440])) {
     runtimeErrors=[];
     fixturePreferences = scenario==='portal-sidebar-left'?{layout_mode:'sidebar-left'}:scenario==='portal-sidebar-right'?{layout_mode:'sidebar-right'}:scenario==='portal-buttons'?{layout_mode:'sidebar-left',sidebar_display_mode:'buttons'}:{};
     await send('Emulation.setDeviceMetricsOverride',{width,height:1000,deviceScaleFactor:1,mobile:false});
@@ -355,7 +357,7 @@ async function main() {
      const checks=await iconReference.check({scenario,evaluate,capture:async(label)=>writeCapture(path.join(output,name+'-'+label+'.png'),Buffer.from((await send('Page.captureScreenshot',{format:'png'})).data,'base64'))});
      if(checks)report[report.length-1].iconChecks=checks;
     }
-    if(stage==='layout'&&family==='itops') {
+    if((stage==='layout'||stage==='forms')&&family==='itops') {
      const checks=await layoutReference.check({scenario,width,evaluate,capture:async(label)=>writeCapture(path.join(output,name+'-'+label+'.png'),Buffer.from((await send('Page.captureScreenshot',{format:'png'})).data,'base64'))});
      if(checks)report[report.length-1].layoutChecks=checks;
     }
@@ -398,6 +400,10 @@ async function main() {
     if(stage==='role-entities'&&family==='itops') {
      const checks=await roleEntityReference.check({scenario,evaluate,waitUntil,send,width,capture:async(label)=>writeCapture(path.join(output,name+'-'+label+'.png'),Buffer.from((await send('Page.captureScreenshot',{format:'png'})).data,'base64'))});
      if(checks)report[report.length-1].roleEntityChecks=checks;
+    }
+    if(stage==='forms'&&family==='itops') {
+     const checks=await formLayoutReference.check({scenario,evaluate,waitUntil,capture:async(label)=>writeCapture(path.join(output,name+'-'+label+'.png'),Buffer.from((await send('Page.captureScreenshot',{format:'png'})).data,'base64'))});
+     if(checks)report[report.length-1].formLayoutChecks=checks;
     }
     if(finalStage&&family==='itops') {
      const checks=await migrationReference.check({scenario,width,evaluate,send,waitUntil,capture:async(label)=>writeCapture(path.join(output,name+'-'+label+'.png'),Buffer.from((await send('Page.captureScreenshot',{format:'png'})).data,'base64'))});

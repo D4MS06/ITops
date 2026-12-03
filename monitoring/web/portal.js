@@ -526,22 +526,7 @@ function headers() {
 }
 
 function normalizeErrorMessage(message) {
-    const sharedNormalize = window.NMPSharedApi?.normalizeErrorMessage;
-    if (typeof sharedNormalize === "function") {
-        return sharedNormalize(message);
-    }
-    const normalized = String(message || "").trim();
-    const lowered = normalized.toLowerCase();
-    if (!normalized) {
-        return "Connexion impossible.";
-    }
-    if (lowered.includes("invalid credentials")) {
-        return "Identifiants invalides.";
-    }
-    if (lowered.includes("invalid or expired session")) {
-        return "Session invalide ou expiree.";
-    }
-    return normalized;
+    return window.NMPSharedApi.normalizeErrorMessage(message);
 }
 
 let globalDataLoadingRequests = 0;
@@ -10606,23 +10591,17 @@ async function beginPortalInterfaceEditing() {
 }
 
 async function loadAdministrationData(options = {}) {
+    await adminStore.load({ ...options, includeSharedLists: false });
+    if (!options.includeSharedLists) return;
     state.noCodeSharedListsWarning = "";
     try {
-        await adminStore.load(options);
+        await adminStore.load({
+            includeModules: false, includeRoles: false, includeUsers: false,
+            includeServices: false, includeSharedLists: true, forceRefresh: options.forceRefresh,
+        });
     } catch (error) {
-        const wantsSharedLists = Boolean(options.includeSharedLists);
-        if (!wantsSharedLists) {
-            throw error;
-        }
-        const fallback = { ...options, includeSharedLists: false };
-        await adminStore.load(fallback);
-        if (state.adminData && Array.isArray(state.adminData.sharedLists)) {
-            state.adminData.sharedLists = [];
-        }
-        if (state.adminDataLoaded && Object.prototype.hasOwnProperty.call(state.adminDataLoaded, "sharedLists")) {
-            state.adminDataLoaded.sharedLists = true;
-        }
-        state.noCodeSharedListsWarning = "Listes partagees indisponibles sur ce serveur (mise a jour/restart requis).";
+        adminStore.invalidate(["sharedLists"]);
+        state.noCodeSharedListsWarning = `Chargement des listes partagées impossible : ${normalizeErrorMessage(error.message)}`;
     }
 }
 
@@ -11082,6 +11061,7 @@ function normalizeImportedServiceFields(rows = []) {
         list_source_kind: normalizeListSourceKind(row?.list_source_kind || "local"),
         shared_list_code: String(row?.shared_list_code || "").trim().toLowerCase(),
         track_history: Boolean(row?.track_history),
+        unique_value: Boolean(row?.unique_value),
     }));
 }
 
@@ -11948,6 +11928,7 @@ function noCodeFieldEditorSeed(field = null) {
         list_source_kind: normalizeListSourceKind(field.list_source_kind || "local"),
         shared_list_code: String(field.shared_list_code || "").trim().toLowerCase(),
         track_history: Boolean(field.track_history),
+        unique_value: Boolean(field.unique_value),
         inline_editable: Boolean(field.inline_editable),
         batch_editable: Boolean(field.batch_editable),
         quick_filter: Boolean(field.quick_filter),
@@ -12075,6 +12056,7 @@ function createNoCodeServiceEditor(service = null) {
                 list_source_kind: normalizeListSourceKind(row?.list_source_kind || "local"),
                 shared_list_code: String(row?.shared_list_code || "").trim().toLowerCase(),
                 track_history: Boolean(row?.track_history),
+                unique_value: Boolean(row?.unique_value),
                 inline_editable: Boolean(row?.inline_editable),
                 batch_editable: Boolean(row?.batch_editable),
                 quick_filter: Boolean(row?.quick_filter),
@@ -12419,7 +12401,7 @@ function buildNoCodeFieldEditorAccordionMarkup(draft) {
                         <option value="shared" ${sourceKind === "shared" ? "selected" : ""}>Liste partagee</option>
                     </select>
                 </label>
-                <label class="field wide" id="service-field-shared-wrap" ${fieldKind === "list" && sourceKind === "shared" ? "" : "hidden"}>
+                <label class="field" id="service-field-shared-wrap" ${fieldKind === "list" && sourceKind === "shared" ? "" : "hidden"}>
                     <span>Choisir une liste partagee</span>
                     <select id="service-field-shared-list">
                         <option value="">Selectionner une liste partagee</option>
@@ -12478,7 +12460,7 @@ function buildNoCodeFieldEditorAccordionMarkup(draft) {
             </div>
             ${fieldKind === "dynamic" ? "" : '<p class="muted">Liste du service: valeurs stockees dans le service. Liste partagee: valeurs reutilisables dans plusieurs services.</p>'}
             ${state.noCodeSharedListsWarning ? `<p class="error-text">${escapeHtml(state.noCodeSharedListsWarning)}</p>` : ""}
-            ${sharedListOptions ? "" : '<p class="muted">Aucune liste partagee disponible. Creez une liste partagee dans le menu Services.</p>'}
+            ${sharedListOptions || state.noCodeSharedListsWarning ? "" : '<p class="muted">Aucune liste partagee disponible. Vérifiez le catalogue dans Gestion des modules.</p>'}
             <label class="check-field">
                 <input id="service-field-required" type="checkbox" ${draft?.required ? "checked" : ""}>
                 <span>Champ obligatoire</span>
@@ -16005,6 +15987,7 @@ function saveNoCodeFieldDraft() {
         list_source_kind: listSourceKind,
         shared_list_code: sharedListCode,
         track_history: trackHistoryCheckbox.checked,
+        unique_value: Boolean(editor.fieldEditor.unique_value),
         inline_editable: inlineEditableCheckbox.checked,
         batch_editable: fieldKind === "list" && batchEditableCheckbox.checked,
         quick_filter: quickFilterCheckbox.checked,
@@ -19499,7 +19482,7 @@ async function handleNoCodeRecordTreeAction(context, actionId, rows = []) {
         return;
     }
     if (action === "relation") return openNoCodeBatchRelationAssignModal();
-    if (action.startsWith("field:")) return openNoCodeBatchFieldUpdateModal(action.slice("field:".length));
+    if (action.startsWith("field:")) return openNoCodeBatchFieldUpdateModal(action.slice("field:".length), rows);
     if (action.startsWith("open-relation:") && rows[0]) {
         return openNoCodeRecordRelationLinksModal({
             serviceCode: context?.service?.code,
@@ -20302,7 +20285,7 @@ function buildNoCodeBatchFieldUpdateMarkup(batchContext) {
     `;
 }
 
-async function openNoCodeBatchFieldUpdateModal(fieldKey) {
+async function openNoCodeBatchFieldUpdateModal(fieldKey, rowsOverride = null) {
     const context = state.noCodeServiceRecordContext;
     const normalizedFieldKey = String(fieldKey || "").trim();
     const column = noCodeRecordColumns(context?.service || null).find((candidate) => (
@@ -20310,7 +20293,7 @@ async function openNoCodeBatchFieldUpdateModal(fieldKey) {
         && String(candidate?.kind || "") === "list"
         && Boolean(candidate?.batch_editable)
     ));
-    const selectedRows = Array.isArray(rowsOverride) && rowsOverride.length ? rowsOverride : noCodeSelectedRecordRows(context);
+    const selectedRows = Array.isArray(rowsOverride) ? rowsOverride : noCodeSelectedRecordRows(context);
     if (!context || !column || !selectedRows.length) {
         throw new Error("Selection ou champ modifiable par lot introuvable.");
     }
@@ -22932,6 +22915,10 @@ async function openNoCodeServiceEditor(service = null, options = {}) {
     state.noCodeSharedListItemsContext = null;
     state.noCodeSharedListItemEditor = null;
     state.noCodeServiceEditorContext = captureNoCodeServiceEditorContext(options);
+    await loadAdministrationData({
+        includeModules: false, includeRoles: false, includeUsers: false,
+        includeServices: false, includeSharedLists: true, forceRefresh: true,
+    });
     let currentService = service;
     if (service?.code) {
         // The module list can be older than a concurrent configuration update.

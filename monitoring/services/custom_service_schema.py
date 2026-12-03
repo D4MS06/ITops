@@ -148,6 +148,7 @@ def normalize_service_fields(rows: list[dict]) -> list[dict]:
                 "list_source_kind": list_source_kind,
                 "shared_list_code": shared_list_code,
                 "track_history": bool((row or {}).get("track_history", False)),
+                "unique_value": bool((row or {}).get("unique_value", False)),
                 "inline_editable": bool((row or {}).get("inline_editable", False)),
                 "batch_editable": field_kind == "list" and bool((row or {}).get("batch_editable", False)),
                 "quick_filter": quick_filter,

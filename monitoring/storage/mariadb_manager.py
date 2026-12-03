@@ -23,6 +23,7 @@ from monitoring.repositories.mariadb_repositories import (
 )
 from monitoring.services.shared_list_sources import ENTITIES_LIST_CODE, entity_items, entity_list, is_entity_field, require_editable_list
 from monitoring.services.custom_service_history import build_field_history_events
+from monitoring.services.custom_service_uniqueness import validate_unique_values
 from monitoring.services.navigation_entities import decode_role_entities, combine_role_entities
 from monitoring.services.custom_service_index import delete_record_index, upsert_record_index
 from monitoring.services.module_permissions import (
@@ -224,6 +225,17 @@ class MariaDBFileManager(ProviderRequestMixin):
             autocommit=False,
         )
 
+    @staticmethod
+    def _lock_unique_service(cursor, service_code: str) -> None:
+        # Generic saves and outer record transactions use the same lock order.
+        # Serialize uniqueness checks even when the module has no records yet.
+        cursor.execute(
+            "SELECT code FROM custom_services WHERE code=%s AND EXISTS "
+            "(SELECT 1 FROM custom_service_fields WHERE service_code=%s AND unique_value=1) FOR UPDATE",
+            (service_code, service_code),
+        )
+        cursor.fetchone()
+
     @contextmanager
     def record_automation_transaction(self, *, service_code: str, record_id: str, allow_missing: bool = False):
         """Lock the active record and share one transaction with its automation actions."""
@@ -231,6 +243,7 @@ class MariaDBFileManager(ProviderRequestMixin):
         with self._lock, self._connect() as connection:
             try:
                 with connection.cursor() as cursor:
+                    self._lock_unique_service(cursor, service_code)
                     cursor.execute(
                         "SELECT id FROM custom_service_records WHERE service_code=%s AND id=%s "
                         "AND COALESCE(sync_status, 'active') <> 'trashed' FOR UPDATE",
@@ -5977,10 +5990,23 @@ class MariaDBFileManager(ProviderRequestMixin):
         normalized_children = list(children or [])
         created_at = now_iso
         service = self.get_custom_service(code=normalized_code)
+        unique_fields = [field for field in (service or {}).get("fields", [])
+                         if field.get("unique_value") and str((values or {}).get(field["field_key"]) or "").strip()]
         with MariaDBFileManager._lock:
             self._ensure_database()
             with self._connect() as conn:
                 with conn.cursor() as cursor:
+                    if unique_fields:
+                        self._lock_unique_service(cursor, normalized_code)
+                        cursor.execute(
+                            "SELECT id, payload_json FROM custom_service_records WHERE service_code=%s FOR UPDATE",
+                            (normalized_code,),
+                        )
+                        validate_unique_values(
+                            fields=unique_fields, values=values or {}, record_id=normalized_record_id,
+                            records=({"id": key, "values": self._decode_json_map(payload)}
+                                     for key, payload in cursor.fetchall()),
+                        )
                     cursor.execute(
                         """
                         SELECT created_at, payload_json

@@ -498,28 +498,7 @@ function headers() {
 }
 
 function normalizeErrorMessage(message) {
-    const sharedNormalize = window.NMPSharedApi?.normalizeErrorMessage;
-    if (typeof sharedNormalize === "function") {
-        return sharedNormalize(message);
-    }
-    const normalized = String(message || "").trim();
-    const lowered = normalized.toLowerCase();
-    if (!normalized) {
-        return "Connexion impossible.";
-    }
-    if (lowered === "invalid credentials." || lowered === "invalid credentials") {
-        return "Identifiants invalides.";
-    }
-    if (lowered === "invalid or expired session." || lowered === "invalid or expired session") {
-        return "Session invalide ou expiree.";
-    }
-    if (lowered === "missing bearer token." || lowered === "missing bearer token") {
-        return "Jeton Bearer manquant.";
-    }
-    if (lowered === "empty bearer token." || lowered === "empty bearer token") {
-        return "Jeton Bearer vide.";
-    }
-    return normalized;
+    return window.NMPSharedApi.normalizeErrorMessage(message);
 }
 
 async function requestJson(path, options = {}) {
