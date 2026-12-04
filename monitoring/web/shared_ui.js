@@ -1931,7 +1931,8 @@
         const rect = button.getBoundingClientRect();
         const sidebar = button.closest(".shared-page-sidebar");
         const host = sidebar || document.body;
-        if (panel.parentElement !== host) host.appendChild(panel);
+        // Native popovers already use the top layer; moving them closes them.
+        if (!panel.hasAttribute("popover") && panel.parentElement !== host) host.appendChild(panel);
         panel.classList.toggle("shared-sidebar-menu", Boolean(sidebar));
         if (sidebar) for (const summary of panel.querySelectorAll(".context-menu-summary")) {
             const submenu = summary.nextElementSibling;
@@ -2038,6 +2039,13 @@
         };
         function keydown(event) {
             if (!isTop() || !isModal()) return;
+            const popover = event.key === "Escape" ? panel.querySelector('[popover]:popover-open') : null;
+            if (popover) {
+                event.preventDefault(); event.stopImmediatePropagation();
+                popover.hidePopover();
+                panel.querySelector(`[popovertarget="${CSS.escape(popover.id)}"]`)?.focus();
+                return;
+            }
             const menu = activeSharedContextMenu?._treeOwnerPanel === panel ? activeSharedContextMenu : null;
             if (menu && ["Escape", "Tab"].includes(event.key)) {
                 const trigger = menu._treeReturnFocus;
@@ -2138,7 +2146,16 @@
             }
             const signature = JSON.stringify(entries);
             if (signature !== this.workspaceActionSignature) {
-                this.workspaceActions.innerHTML = entries.map(entry => createActionButtonMarkup({label:entry.label,ariaLabel:entry.label,title:entry.label,data:{workspace_action:entry.id,compact_label:entry.compactLabel || entry.label},disabled:entry.disabled})).join("");
+                this.workspaceActions.innerHTML = entries.map(entry => {
+                    const factory = entry.iconOnly ? createIconActionButtonMarkup : createActionButtonMarkup;
+                    return factory({
+                        className: entry.iconOnly ? "toolbar-btn shared-workspace-icon-action" : undefined,
+                        icon: entry.icon, label: entry.iconOnly ? "" : entry.label,
+                        ariaLabel: entry.label, title: entry.label,
+                        data: {workspace_action:entry.id,compact_label:entry.iconOnly ? "" : entry.compactLabel || entry.label},
+                        disabled: entry.disabled,
+                    });
+                }).join("");
                 this.workspaceActionSignature = signature;
             }
             this.workspaceActions.hidden = this.modal.dataset.presentation !== "workspace" || !entries.length;
@@ -2526,6 +2543,51 @@
         return new SharedTopMenuController(options);
     }
 
+    const COLOR_PRESETS = Object.freeze([
+        ["#ef4444", "Rouge"], ["#f97316", "Orange"], ["#f59e0b", "Ambre"], ["#eab308", "Jaune"],
+        ["#84cc16", "Citron vert"], ["#22c55e", "Vert"], ["#10b981", "Emeraude"], ["#14b8a6", "Turquoise"],
+        ["#06b6d4", "Cyan"], ["#0ea5e9", "Bleu ciel"], ["#2563eb", "Bleu"], ["#4f46e5", "Indigo"],
+        ["#7c3aed", "Violet"], ["#a855f7", "Pourpre"], ["#d946ef", "Magenta"], ["#ec4899", "Rose"],
+        ["#92400e", "Brun"], ["#64748b", "Gris"], ["#000000", "Noir"], ["#ffffff", "Blanc"],
+    ].map(Object.freeze));
+
+    function syncColorPresets(input) {
+        const picker = input.closest?.("[data-shared-color-picker]");
+        const preview = picker?.querySelector("[data-color-preview]");
+        if (preview) {
+            preview.style.setProperty("--swatch-color", input.value);
+            preview.setAttribute("aria-label", `Choisir une couleur (${input.value})`);
+        }
+        for (const button of picker?.querySelectorAll("[data-color-preset]") || []) {
+            button.setAttribute("aria-pressed", String(button.dataset.colorPreset === input.value.toLowerCase()));
+        }
+    }
+
+    document.addEventListener("click", (event) => {
+        const button = event.target?.closest?.("[data-color-preset], [data-color-custom]");
+        if (!button || button.disabled) return;
+        const picker = button.closest("[data-shared-color-picker]");
+        const input = picker?.querySelector('input[type="color"]');
+        if (!input || input.disabled || input.readOnly) return;
+        button.closest("[popover]")?.hidePopover();
+        picker.querySelector("[data-color-preview]")?.focus();
+        if (button.dataset.colorPreset) {
+            input.value = button.dataset.colorPreset;
+            syncColorPresets(input);
+            input.dispatchEvent(new Event("input", {bubbles:true}));
+            input.dispatchEvent(new Event("change", {bubbles:true}));
+        } else if (typeof input.showPicker === "function") input.showPicker();
+        else input.click();
+    });
+    document.addEventListener("toggle", (event) => {
+        const panel = event.target;
+        if (event.newState !== "open" || !panel?.matches?.("[data-color-palette]")) return;
+        positionAnchoredPanel(panel, panel.closest("[data-shared-color-picker]").querySelector("[data-color-preview]"));
+    }, true);
+    for (const eventName of ["input", "change"]) document.addEventListener(eventName, (event) => {
+        if (event.target?.matches?.('[data-shared-color-picker] input[type="color"]')) syncColorPresets(event.target);
+    });
+
     let fieldSequence = 0;
     function createFieldMarkup(spec = {}) {
         const { key, label, value = "", wide = false, multiline = false, options, data = {}, help = "", error = "", required = false, readOnly = false, disabled = false } = spec;
@@ -2559,7 +2621,20 @@
                 return `<option value="${attr(item.value)}"${String(item.value ?? "") === String(value ?? "") ? " selected" : ""}${item.disabled ? " disabled" : ""}>${escape(item.label ?? item.value)}</option>`;
             }).join("")}</select>`
             : kind === "textarea" ? `<textarea ${attrs}${disabledAttr}${readOnly ? " readonly" : ""}>${escape(value)}</textarea>`
-            : `<input type="${attr(type)}" ${attrs}${type === "file" ? "" : ` value="${attr(value)}"`}${disabledAttr}${readOnly ? " readonly" : ""}>`;
+            : `<input ${kind === "color" ? 'class="shared-color-native" tabindex="-1" aria-hidden="true" ' : ""}type="${attr(type)}" ${attrs}${type === "file" ? "" : ` value="${attr(value)}"`}${disabledAttr}${readOnly ? " readonly" : ""}>`;
+        if (kind === "color") {
+            const color = window.NMPSharedIcons.color(value, "#64748b");
+            const palette = COLOR_PRESETS.map(([color, name]) => createActionButtonMarkup({
+                className:"shared-color-swatch", title:`${name} (${color})`, ariaLabel:`${name} (${color})`,
+                disabled:disabled || readOnly, data:{color_preset:color},
+                attrs:{style:`--swatch-color:${color}`, "aria-pressed":String(String(value).toLowerCase() === color)},
+            })).join("");
+            const preview = createActionButtonMarkup({id:`${id}-preview`, className:"shared-color-preview", ariaLabel:`Choisir une couleur (${color})`,
+                disabled:disabled || readOnly, data:{color_preview:true},
+                attrs:{style:`--swatch-color:${color}`,popovertarget:`${id}-palette`,"aria-describedby":describedBy}});
+            const custom = createActionButtonMarkup({className:"shared-color-custom",label:"Couleur personnalisée…",disabled:disabled || readOnly,data:{color_custom:true}});
+            return `<div class="field${wide ? " wide" : ""}" data-shared-field="${attr(key)}" data-shared-color-picker><label for="${attr(id)}-preview">${caption}</label>${mirror}${input}${preview}<div id="${attr(id)}-palette" class="shared-color-palette" data-color-palette popover="auto"><div class="shared-color-presets" role="group" aria-label="Couleurs pr&#233;d&#233;finies">${palette}</div>${custom}</div>${messages}</div>`;
+        }
         return `<label class="field${wide ? " wide" : ""}" data-shared-field="${attr(key)}" for="${attr(id)}">${caption}${mirror}${input}${messages}</label>`;
     }
 
@@ -2615,6 +2690,10 @@
             const replacement = wrapper.firstElementChild, generated = replacement.querySelector("input:not([type='hidden']),select,textarea");
             if (!replacement || !generated) continue;
             control.id ||= generated.id;
+            if (control.type === "color") {
+                control.classList.add("shared-color-native");
+                control.tabIndex = -1;
+            }
             for (const attr of Array.from(generated.attributes)) if (attr.name.startsWith("aria-")) {
                 const value = attr.name === "aria-describedby"
                     ? Array.from(new Set(`${control.getAttribute(attr.name) || ""} ${attr.value}`.split(/\s+/).filter(Boolean))).join(" ")
@@ -2637,10 +2716,14 @@
 
     const readOnlyControlStates = new WeakMap();
     function setControlsReadOnly(root, readOnly, selector = "input,select,textarea") {
-        for (const control of Array.from(root.querySelectorAll(selector))) {
+        const controls = new Set(root.querySelectorAll(selector));
+        for (const control of controls) if (control.type === "color") {
+            for (const button of control.closest?.('[data-shared-color-picker]')?.querySelectorAll('button') || []) controls.add(button);
+        }
+        for (const control of controls) {
             if (readOnly) {
                 if (!readOnlyControlStates.has(control)) readOnlyControlStates.set(control, {disabled:control.disabled,readOnly:control.readOnly});
-                if (control.tagName === "SELECT" || ["checkbox", "radio", "file", "color"].includes(control.type)) control.disabled = true;
+                if (["SELECT", "BUTTON"].includes(control.tagName) || ["checkbox", "radio", "file", "color"].includes(control.type)) control.disabled = true;
                 else control.readOnly = true;
                 control.setAttribute("aria-readonly", "true");
             } else if (readOnlyControlStates.has(control)) {
@@ -2766,7 +2849,7 @@
             className: "toolbar-btn",
             type: "button",
             label: "Parametres",
-            iconHtml: "&#9881;",
+            iconHtml: window.NMPSharedIcons?.markup("settings") || "&#9881;",
             iconClass: "settings",
         },
         refresh: {
@@ -2816,7 +2899,7 @@
     const ACTION_ICON_HTML = Object.freeze({
         add: "&#43;",
         edit: "&#9998;",
-        settings: "&#9881;",
+        settings: window.NMPSharedIcons?.markup("settings") || "&#9881;",
         delete: "&#128465;",
         list: "&#128203;",
         copy: "&#128203;",
@@ -3420,6 +3503,17 @@
         `;
     }
 
+    // Inventories declare capabilities and callbacks; this renderer owns their presentation.
+    function createInventoryActionsMarkup({create, transfers, actions = []} = {}) {
+        return [
+            create ? createActionButtonMarkup({...create, preset:"add", type:"button", className:"toolbar-btn primary-btn"}) : "",
+            transfers ? createActionButtonMarkup({...transfers, type:"button", className:"toolbar-btn", label:"Importer / Exporter",
+                attrs:{...transfers.attrs, "aria-haspopup":"menu", "aria-expanded":"false"}}) : "",
+            ...actions.filter(Boolean).map(action => createActionButtonMarkup({...action, type:"button",
+                className:action.primary ? "toolbar-btn primary-btn" : "toolbar-btn"})),
+        ].join("");
+    }
+
     function buildTreeViewSectionMarkup(options = {}) {
         const escape = typeof options.escapeHtml === "function" ? options.escapeHtml : defaultEscape;
         const escapeAttr = typeof options.escapeAttribute === "function" ? options.escapeAttribute : escape;
@@ -3429,6 +3523,7 @@
             .filter(Boolean)
             .join(" ");
         const titleActionsMarkup = String(options.titleActionsMarkup || "");
+        const inventoryActionsMarkup = options.inventoryActions ? createInventoryActionsMarkup(options.inventoryActions) : "";
         const searchId = String(options.searchId || "").trim();
         const searchPlaceholder = String(options.searchPlaceholder || "").trim();
         const searchLabel = String(options.searchLabel || "Recherche").trim() || "Recherche";
@@ -3480,6 +3575,7 @@
         : ""}
                 </div>
                 ${description ? `<p class="muted shared-treeview-description">${escape(description)}</p>` : ""}
+                ${inventoryActionsMarkup ? `<div class="shared-inventory-actions">${inventoryActionsMarkup}</div>` : ""}
                 ${toolsMarkup}
                 ${filtersMarkup}
                 ${beforeTableMarkup}
@@ -4829,6 +4925,7 @@
         batchActions: {
             confirm: confirmBatchAction,
         },
+        inventory: {createActionsMarkup: createInventoryActionsMarkup},
         treeView: {
             SharedTreeView,
             fitColumnWidths: fitTreeColumnWidths,

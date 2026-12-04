@@ -2,6 +2,8 @@
 
 ## Contrats communs
 
+Les actions d'en-tete des espaces de travail passent par `SharedModalController.setWorkspaceActions` ; `iconOnly` et `icon` rendent une action iconique avec titre et nom accessible. La configuration d'un module personnalisable utilise une roue crantee avant Donnees du module, selon les droits existants. L'inventaire place Ajouter en premier, puis les actions de suivi, Importer / Exporter et les outils de nettoyage. Les choix de transfert sont declares par `shared_menu.importExportEntries` et ouverts par le controleur de menu partage ; chaque consommateur fournit ses permissions et ses callbacks vers les flux existants.
+
 L'accueil ne propose plus de boutons Favori, Modifier l'interface ou Tous les modules. Le menu de profil Modifier l'interface est l'entree de personnalisation ; son mode edition expose les tuiles masquees et gere leur visibilite et leur ordre. Les anciennes preferences de favoris sont conservees pour compatibilite mais ne modifient plus l'ordre du portail.
 
 La densite par defaut de `SharedTreeView` est compacte ; `density: comfortable` reste un choix explicite. Monitoring utilise des actions individuelles sans cases de selection ; les inventaires conservent leurs traitements par lot. Les sous-menus contextuels se declarent par `group` dans les actions plates ; le moteur reutilise `shared_menu.createSubmenu` et les ouvre lateralement au survol, au clic et par Fleche droite. Leur position se retourne a gauche si necessaire et reste bornee au viewport. Fleche gauche et Echap reviennent au parent ; Haut/Bas parcourent le niveau actif. Le menu des colonnes et les depliants de la barre laterale conservent leur presentation integree. Les actions executent les lignes du contexte ouvert apres revalidation, sans reutiliser une ancienne selection implicite.
@@ -69,6 +71,8 @@ Une action peut fournir `action` et `data` pour adapter un dispatcher existant ;
 Pour un formulaire natif historique, `enhanceFormControls` reutilise les controles DOM et les adapte aux champs communs avant les liaisons metier. Declarer `data-shared-form-controls` sur un formulaire statique. Un rafraichissement interne utilise `shell.replaceContent` ou `SharedModalController.replaceContent`, avec destruction des anciens TreeView et restauration du focus ; ne pas remplacer directement le contenu d'un formulaire riche. `checkedValue` fournit la valeur nommee d'une permission et `uncheckedValue: null` evite un champ cache parasite. Le contrat `setReadOnly` conserve l'etat natif d'origine des controles.
 
 Un callback de soumission peut retourner `false` pour conserver un refus metier deja affiche sans le remplacer par un succes. Un `successMessage` vide est accepte. Ces options ne remplacent pas les validations et permissions serveur.
+
+Les barres d'inventaire declarent `inventoryActions` a `treeView.buildSectionMarkup`, ou utilisent `inventory.createActionsMarkup` pour un espace statique. Le contrat commun place `create` en premier avec le style primaire, puis `transfers` dans un bouton Importer / Exporter, puis les `actions` propres au domaine. Les adaptateurs fournissent seulement les capacites autorisees, libelles, identifiants et callbacks existants ; les entrees du menu passent par `shared_menu.importExportEntries` et le controleur de menu partage. Les modules systeme et personnalises consomment ce meme rendu ; ne pas recopier sa presentation dans un module.
 
 ## API, donnees et securite
 

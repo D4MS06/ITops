@@ -3,6 +3,60 @@ const test = require('node:test');
 const {loadSharedUi} = require('./shared_ui_test_helpers.cjs');
 function api() { const window={}; const ui=loadSharedUi(window); return {icons:window.NMPSharedIcons,ui}; }
 
+test('color fields offer standard presets while preserving custom and readonly values',()=>{
+ const {ui}=api();
+ const html=ui.createFieldMarkup({key:'accent',label:'Couleur',inputType:'color',value:'#4F46E5'});
+ assert.equal((html.match(/data-color-preset=/g)||[]).length,20);
+ assert.match(html,/data-color-preset="#4f46e5"[^>]*aria-pressed="true"/);
+ assert.match(html,/type="color"[^>]*name="accent"/);
+ const custom=ui.createFieldMarkup({key:'accent',inputType:'color',value:'#123456'});
+ assert.match(custom,/value="#123456"/);
+ assert.doesNotMatch(custom,/aria-pressed="true"/);
+ const readonly=ui.createFieldMarkup({key:'accent',inputType:'color',value:'#123456',readOnly:true});
+ assert.equal((readonly.match(/ disabled/g)||[]).length,23);
+ assert.match(html,/data-color-preview[^>]*popovertarget=/);
+ assert.match(html,/data-color-palette popover="auto"/);
+ assert.match(html,/data-color-custom/);
+ assert.match(readonly,/type="hidden" name="accent" value="#123456"/);
+});
+
+test('color presets update the original field and emit its input and change events',()=>{
+ const handlers={};
+ loadSharedUi({}, {addEventListener:(name,handler)=>{(handlers[name] ||= []).push(handler);}});
+ const emitted=[];
+ const button={dataset:{colorPreset:'#2563eb'},setAttribute:(name,value)=>{button[name]=value;},closest:selector=>selector==='[popover]'?null:picker};
+ const input={value:'#123456',closest:()=>picker,dispatchEvent:event=>emitted.push([event.type,event.bubbles])};
+ const preview={style:{setProperty(){}},setAttribute(){},focus(){}};
+ const picker={querySelector:selector=>selector==='[data-color-preview]'?preview:input,querySelectorAll:()=>[button]};
+ const click=handlers.click.find(handler=>handler.toString().includes('[data-color-preset]'));
+ click({target:{closest:()=>button}});
+ assert.equal(input.value,'#2563eb');
+ assert.equal(button['aria-pressed'],'true');
+ assert.deepEqual(emitted,[['input',true],['change',true]]);
+ input.disabled=true; input.value='#123456'; emitted.length=0;
+ click({target:{closest:()=>button}});
+ assert.equal(input.value,'#123456'); assert.equal(emitted.length,0);
+ input.disabled=false; input.readOnly=true;
+ click({target:{closest:()=>button}});
+ assert.equal(input.value,'#123456'); assert.equal(emitted.length,0);
+ input.readOnly=false; input.value='#abcdef';
+ handlers.input.find(handler=>handler.toString().includes('syncColorPresets'))({target:Object.assign(input,{matches:()=>true})});
+ assert.equal(button['aria-pressed'],'false');
+});
+
+test('readonly color fields disable their palette and restore each original state',()=>{
+ const {ui}=api();
+ const enabled={tagName:'BUTTON',disabled:false,readOnly:false,setAttribute(){},removeAttribute(){}};
+ const disabled={...enabled,disabled:true};
+ const input={tagName:'INPUT',type:'color',disabled:false,readOnly:false,
+  closest:()=>({querySelectorAll:()=>[enabled,disabled]}),setAttribute(){},removeAttribute(){}};
+ const root={querySelectorAll:()=>[input]};
+ ui.formControls.setReadOnly(root,true);
+ assert.equal(input.disabled,true);assert.equal(enabled.disabled,true);assert.equal(disabled.disabled,true);
+ ui.formControls.setReadOnly(root,false);
+ assert.equal(input.disabled,false);assert.equal(enabled.disabled,false);assert.equal(disabled.disabled,true);
+});
+
 test('Inter catalog and legacy aliases share one glyph without rewriting saved keys',()=>{
  const {icons}=api();
  assert.equal(icons.list().filter(icon=>icon.source==='inter').length,37);

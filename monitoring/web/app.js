@@ -325,6 +325,14 @@ window.NMPSharedMenu?.applyTopMenuLayout?.(
     monitoringMenuBar,
     networkEquipmentModuleContext ? "network_equipment" : "monitoring",
 );
+document.getElementById("inventory-actions").innerHTML = window.NMPSharedUi.inventory.createActionsMarkup({
+    create: {id:"inventory-add-button",label:"Ajouter"},
+    transfers: {id:"inventory-transfer-actions",data:{inventory_transfer:"true"}},
+    actions: [
+        {id:"inventory-edit-type-button",label:"Modifier le type",attrs:{hidden:true}},
+        {id:"inventory-scan-button",label:"Détection devices"},
+    ],
+});
 const inventoryTypeFilter = document.getElementById("inventory-type-filter");
 const inventoryDeploymentStatusFilter = document.getElementById("inventory-deployment-status-filter");
 const inventoryEditTypeButton = document.getElementById("inventory-edit-type-button");
@@ -349,8 +357,7 @@ const inventorySaveButton = document.getElementById("inventory-save-button");
 const inventoryFormFeedback = document.getElementById("inventory-form-feedback");
 const inventoryAddButton = document.getElementById("inventory-add-button");
 const inventoryScanButton = document.getElementById("inventory-scan-button");
-const inventoryImportButton = document.getElementById("inventory-import-button");
-const inventoryExportButton = document.getElementById("inventory-export-button");
+const inventoryTransferActions = document.getElementById("inventory-transfer-actions");
 const inventoryInlineModalHost = document.getElementById("inventory-inline-modal-host");
 
 // The inventory owns configurations and credentials.  Monitoring owns events;
@@ -3257,20 +3264,23 @@ function updateInventoryEditTypeButton() {
     } else {
         inventoryEditTypeButton.textContent = "Modifier le type";
     }
-    updateInventoryImportButton();
+    updateInventoryTransferActions();
 }
 
-function updateInventoryImportButton() {
-    if (!(inventoryImportButton instanceof HTMLButtonElement)) {
-        return;
-    }
+function inventoryTransferEntries() {
     const selectedType = String(inventoryTypeFilter?.value || "").trim().toLowerCase();
-    const hasType = Boolean(selectedType && typeMeta(selectedType));
-    inventoryImportButton.hidden = !hasType;
-    inventoryImportButton.disabled = !hasType;
-    inventoryImportButton.title = hasType
-        ? `Importer des equipements ${typeLabel(selectedType)}`
-        : "Selectionner un type pour importer.";
+    const canExport = (state.moduleAccess || []).some(module =>
+        ["network_equipment", "monitoring"].includes(String(module?.code || "").trim().toLowerCase())
+        && Boolean(module?.granted) && Array.isArray(module?.permissions) && module.permissions.includes("export"));
+    return window.NMPSharedMenu.importExportEntries({
+        importAction: "inventory:import",
+        exportAction: canExport ? "inventory:export" : "",
+        importDisabled: !Boolean(selectedType && typeMeta(selectedType)),
+    });
+}
+
+function updateInventoryTransferActions() {
+    if (inventoryTransferActions) inventoryTransferActions.hidden = !inventoryTransferEntries().length;
 }
 
 function renderInventoryList() {
@@ -8382,21 +8392,11 @@ async function loadModuleAccess(options = {}) {
         state.moduleAccessLoaded = true;
         return state.moduleAccess;
     } finally {
-        updateInventoryExportButton();
+        updateInventoryTransferActions();
         updateMonitoringDashboardLink();
         updateApplicationPageShell();
     }
 }
-
-function updateInventoryExportButton() {
-    if (!inventoryExportButton) return;
-    inventoryExportButton.hidden = !(state.moduleAccess || []).some((module) =>
-        ["network_equipment", "monitoring"].includes(String(module?.code || "").trim().toLowerCase())
-        && Boolean(module?.granted)
-        && Array.isArray(module?.permissions)
-        && module.permissions.includes("export"));
-}
-
 function updateMonitoringDashboardLink() {
     if (!(openMonitoringDashboardButton instanceof HTMLButtonElement)) {
         return;
@@ -8587,22 +8587,13 @@ if (inventoryScanButton) {
     });
 }
 
-if (inventoryImportButton) {
-    inventoryImportButton.addEventListener("click", () => {
-        runDeviceInventoryImportFlow().catch((error) => {
-            setInventoryImportProgress(0, "", false);
-            inventoryFeedback.textContent = normalizeErrorMessage(error.message);
-        });
+inventoryTransferActions?.addEventListener("click", event => {
+    const button = event.target.closest("[data-inventory-transfer]");
+    if (!button) return;
+    topMenuController.open(button, "inventory-transfer", {
+        buildMarkup: () => window.NMPSharedMenu.renderTopMenuGroup(inventoryTransferEntries()),
     });
-}
-
-if (inventoryExportButton) {
-    inventoryExportButton.addEventListener("click", () => {
-        runDeviceInventoryExportFlow().catch((error) => {
-            inventoryFeedback.textContent = normalizeErrorMessage(error.message);
-        });
-    });
-}
+});
 
 function buildNetworkToolModalMarkup(action, device) {
     return `
@@ -9080,6 +9071,18 @@ topMenuPanel.addEventListener("click", async (event) => {
     const action = String(button.dataset.action || "");
     closeTopMenu();
     try {
+        if (action === "inventory:import" || action === "inventory:export") {
+            const entry = inventoryTransferEntries().find(item => item.action === action);
+            if (!entry || entry.disabled) return;
+            try {
+                if (action === "inventory:import") await runDeviceInventoryImportFlow();
+                else await runDeviceInventoryExportFlow();
+            } catch (error) {
+                if (action === "inventory:import") setInventoryImportProgress(0, "", false);
+                inventoryFeedback.textContent = normalizeErrorMessage(error.message);
+            }
+            return;
+        }
         if (action === "view:dashboard") {
             await renderSupervisionFilteredView("dashboard", "");
             return;

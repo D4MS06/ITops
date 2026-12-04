@@ -137,3 +137,17 @@ test('les destinations restent internes et les callbacks reçoivent le module so
     assert.equal(selected, row);
     assert.equal(entry.label, '<b>Réseau</b>'); // Renderer inserts labels with textContent.
 });
+
+
+test('import/export menus preserve allowed choices and the import availability',()=>{
+ const shared=api();
+ assert.equal(shared.importExportEntries({}).length,0);
+ const items=shared.importExportEntries({importAction:'import',exportAction:'export',importDisabled:true});
+ assert.deepEqual(Array.from(items,item=>item.action),['import','export']);
+ assert.equal(items[0].disabled,true);
+ assert.equal(shared.importExportEntries({exportAction:'export'})[0].action,'export');
+ const gear={id:'configure',label:'Configure',icon:'settings',iconOnly:true};
+ const actions=shared.workspaceMenuActions([gear,{id:'data',label:'Data',items}]);
+ assert.equal(actions[0].iconOnly,true);assert.equal(actions[0].icon,'settings');
+ assert.equal(actions[1].id,'data');
+});

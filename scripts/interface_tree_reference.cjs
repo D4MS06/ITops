@@ -15,6 +15,9 @@ ctx.records=Array.from({length:12},(_,index)=>({id:index+1,label:'Matériel '+St
 ctx.recordsPage={...ctx.recordsPage,source:'all',limit:0,total:12,offset:0};
 ctx.service.fields.find(field=>field.field_key==='site').quick_filter=true;
 renderNoCodeServiceRecordsModal({inline:true});
+state.moduleAccess.find(row=>row.code==='service_demo').permissions.push('configure');
+setActiveModuleMenuContext({kind:'service',code:'service_demo',serviceCode:'demo',label:ctx.service.label});
+applyPortalModuleTileVisibility();
 window.treeReference={tree:ctx._recordsTreeView,actions:[]};
 openNoCodeRecordEditor = row => {treeReference.actions.push({action:'edit',id:row.id});};
 if(innerWidth<640)ctx._recordsTreeView.viewTools.scrollIntoView({block:'center'});
@@ -23,7 +26,23 @@ if(innerWidth<640)ctx._recordsTreeView.viewTools.scrollIntoView({block:'center'}
 exports.check = async ({scenario,width,evaluate,send,waitUntil,capture}) => {
  if(!['network','inventory'].includes(scenario))return null;
  const network=scenario==='network';
+ if(!network){
+  await evaluate(`const actions=appModalPanel.querySelector('.shared-workspace-actions');const gear=actions.querySelector('[data-workspace-action="menu:active-module:data:definition"]');if(!gear||actions.firstElementChild!==gear||gear.querySelector('.ui-action-btn-label')||!gear.getAttribute('aria-label'))throw Error('Missing accessible configuration gear before data');const toolbar=appModalBody.querySelector('[data-action="service:record:add"]').parentElement;if(toolbar.querySelector('button').dataset.action!=='service:record:add'||appModalBody.querySelector('[data-action="service:definition:edit"]'))throw Error('Inventory action order or obsolete definition button');window.toolbarActionCalls=[];window.savedToolbarAction=runActiveModuleDataAction;runActiveModuleDataAction=async action=>{toolbarActionCalls.push(action);return true;};gear.click();`);
+  await waitUntil(`toolbarActionCalls.length===1`);
+  await evaluate(`if(toolbarActionCalls[0]!=='menu:active-module:data:definition')throw Error('Configuration action not routed');appModalBody.querySelector('[data-action="service:records:transfer"]').click();`);
+  await waitUntil(`!topMenuPanel.hidden`);
+  await evaluate(`const items=[...topMenuPanel.querySelectorAll('[data-action]')];if(items.length!==2||items[0].dataset.action!=='service:records:import'||items[1].dataset.action!=='service:records:export')throw Error('Missing import/export child choices');window.savedRecordAction=handleNoCodeModalClick;handleNoCodeModalClick=async button=>{if(button.dataset.action==='service:records:export'){toolbarActionCalls.push(button.dataset.action);return true;}return savedRecordAction(button);};`);
+  await capture('transfer-menu');
+  await evaluate(`topMenuPanel.querySelector('[data-action="service:records:export"]').click();`);
+  await waitUntil(`toolbarActionCalls.length===2`);
+  await evaluate(`if(toolbarActionCalls[1]!=='service:records:export')throw Error('Export routing lost');handleNoCodeModalClick=savedRecordAction;runActiveModuleDataAction=savedToolbarAction;const row=state.moduleAccess.find(row=>row.code==='service_demo');row.permissions=row.permissions.filter(p=>p!=='configure');applyPortalModuleTileVisibility();if(appModalPanel.querySelector('[data-workspace-action="menu:active-module:data:definition"]'))throw Error('Configuration exposed without permission');`);
+ }
  if(network){
+  await evaluate(`window.transferCalls=[];window.savedInventoryImport=runDeviceInventoryImportFlow;window.savedInventoryExport=runDeviceInventoryExportFlow;runDeviceInventoryImportFlow=async()=>transferCalls.push('import');runDeviceInventoryExportFlow=async()=>transferCalls.push('export');state.moduleAccess.find(row=>row.code==='network_equipment').permissions=['export'];inventoryTypeFilter.value='';document.querySelector('[data-inventory-transfer]').click();if(!topMenuPanel.querySelector('[data-action="inventory:import"]').disabled)throw Error('Import enabled without a type');closeTopMenu();inventoryTypeFilter.value='computer';document.querySelector('[data-inventory-transfer]').click();if(topMenuPanel.querySelectorAll('[data-action]').length!==2)throw Error('Missing native transfer choices');topMenuPanel.querySelector('[data-action="inventory:import"]').click();`);
+  await waitUntil(`transferCalls.length===1`);
+  await evaluate(`document.querySelector('[data-inventory-transfer]').click();topMenuPanel.querySelector('[data-action="inventory:export"]').click();`);
+  await waitUntil(`transferCalls.length===2`);
+  await evaluate(`if(transferCalls.join(',')!=='import,export')throw Error('Native transfer handlers changed');runDeviceInventoryImportFlow=savedInventoryImport;runDeviceInventoryExportFlow=savedInventoryExport;inventoryTypeFilter.value='';`);
   await evaluate(`const button=document.querySelector('[data-tree-action="device:remote-default"]'),svg=button?.querySelector('svg[data-icon="screen"]');if(!svg||!button.getAttribute('aria-label')?.includes('Remote Desktop'))throw Error('Missing accessible remote action icon');const size=svg.getBoundingClientRect();if(size.width<16||size.width>20||size.height<16||size.height>20||getComputedStyle(svg).stroke==='none')throw Error('Unreadable action glyph size or stroke');button.click();`);
   await waitUntil(`treeReference.remoteDevice===1`);
   await evaluate(`const actions=ensureSupervisionTreeView().rowActions([state.inventory[0]]);if(!actions.some(action=>action.id==='device:remote-default'&&action.icon==='screen'))throw Error('Standalone monitoring lacks the shared remote action');`);

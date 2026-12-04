@@ -1,5 +1,7 @@
 # Services dynamiques no-code
 
+L'inventaire commun place Ajouter en premiere action lorsqu'une creation manuelle est autorisee. La definition du module s'ouvre par la roue crantee a gauche de Donnees du module, uniquement pour un module non systeme avec droit de configuration. Le bouton textuel de modification est retire de l'inventaire. Importer et Exporter sont regroupes dans un menu enfant commun ; seuls les choix autorises sont proposes. Le menu Donnees reprend ce regroupement et ne duplique plus l'action de configuration.
+
 ## Role
 
 Les compteurs Agents proviennent de la projection partagee `_directory_agents_page`, egalement utilisee par la liste de l'annuaire. Le mode comptage evite l'enrichissement des fiches ; il conserve le perimetre AD principal, l'exclusion des comptes techniques selon les parametres d'annuaire, les agents manuels et l'exclusion de la corbeille. La tuile conserve le total et uniquement le raccourci Actifs. Les autres vues restent accessibles dans les filtres de la liste. Les clics reutilisent le filtre existant `__directory_agent_view` ; une cle d'etat par indicateur evite de conserver recherche, selection ou filtre d'un indicateur precedent. Les compteurs et les filtres par type des equipements natifs sont servis avec ceux du no-code par `GET /dashboard/overview`, sans chargement de toutes les fiches dans le navigateur. Les affectations sans filtre conservent le perimetre du module ; le nom de l'entite seul ne repartit pas ses donnees.
@@ -25,6 +27,10 @@ Vérification du raccordement : 97 tests JavaScript et 66 tests Python ciblés r
 L'etape Identite conserve le choix d'une icone et d'une couleur via la galerie partagee de `shared_ui.js:formControls`, adossee au catalogue `shared_icons.js`. Ces reglages existants identifient le module dans les tuiles, les menus et les cartouches de fiches liees. Les anciens noms d'icones restent reconnus, y compris si l'on modifie seulement la couleur. La couleur configuree des personnes prime egalement sur le bleu par defaut. Le contraste des pictogrammes est calcule ; les libelles suivent le theme clair/sombre.
 
 ## Architecture actuelle
+
+Les inventaires personnalises, Agents, Services et Emails declarent leurs commandes via `inventoryActions` du TreeView partage. Le rendu commun de `shared_ui.js` place Ajouter en premier, en style primaire, puis regroupe les transferts autorises dans Importer / Exporter. La vue historique d'annuaire et l'inventaire Equipements reseau consomment aussi ce contrat. Les permissions, les restrictions systeme, la recherche, les filtres et les services de donnees restent ceux de chaque moteur existant.
+
+Les champs couleur de `shared_ui.js:createFieldMarkup` ouvrent au clic sur l'apercu une palette de 20 couleurs predefinies. Le lien Couleur personnalisee ouvre le selecteur natif. Choisir un preset referme la palette, met a jour l'apercu et le champ natif, et emet ses evenements `input` et `change`, reutilisant la previsualisation et la persistance existantes. Le popover natif gere la fermeture au clic exterieur et par Echap ; les champs desactives ou en lecture seule restent proteges.
 
 ### Entités parentes et vues de navigation
 

@@ -927,8 +927,16 @@ function setPortalServiceEditorFocusMode(enabled) {
 function applyPortalModuleTileVisibility() {
     const active = Boolean(activeModuleMenuContext() || (appModal && !appModal.hidden && appModal.classList.contains("app-modal-inline")));
     portalDashboardEditor?.setWorkspaceActive(active);
-    modalController?.setWorkspaceActions(activeModuleMenuContext() ? [{id:"data",label:"Données du module",compactLabel:"Données",items:activeModuleDataMenuEntries()}] : [], async (key, button) => {
+    modalController?.setWorkspaceActions(activeModuleWorkspaceActions(), async (key, button) => {
         closeProfileMenu();
+        if(key==='menu:active-module:settings'){
+            topMenuController.close();
+            await openEmailModuleSettings();return;
+        }
+        if(key==='menu:active-module:data:definition'){
+            topMenuController.close();
+            await runActiveModuleDataAction(key);return;
+        }
         if(key==='menu:active-module:refresh'){
             topMenuController.close();
             await refreshActiveModuleData();return;
@@ -1641,6 +1649,35 @@ function buildNoCodeRecordsImportActionMarkup(service) {
     });
 }
 
+function activeModuleWorkspaceActions() {
+    const context = activeModuleMenuContext();
+    if (!context) return [];
+    const service = context.kind === "service" ? findNoCodeService(context.serviceCode || context.code) : null;
+    const canConfigure = service && !isSystemNoCodeService(service) && canConfigureNoCodeServiceDefinition(service.code);
+    const canConfigureEmail = service?.code === "emails" && hasGlobalAdminRole();
+    return [
+        ...(canConfigure ? [{id:"menu:active-module:data:definition",label:noCodeServiceActionLabels(service).edit,icon:"settings",iconOnly:true}] : []),
+        ...(canConfigureEmail ? [{id:"menu:active-module:settings",label:"Paramètres du module Emails",icon:"settings",iconOnly:true}] : []),
+        {id:"data",label:"Données du module",compactLabel:"Données",items:activeModuleDataMenuEntries(context)},
+    ];
+}
+
+async function openEmailModuleSettings() {
+    if (!hasGlobalAdminRole()) return;
+    pushModalBackSnapshot();
+    await openNotificationSettingsModal();
+}
+
+function noCodeRecordsTransferEntries(service, {workspace = false} = {}) {
+    const labels = noCodeServiceActionLabels(service);
+    return window.NMPSharedMenu.importExportEntries({
+        importAction: hasNoCodeServicePermission(service?.code || "", "import") ? (workspace ? "menu:active-module:data:import" : "service:records:import") : "",
+        exportAction: hasNoCodeServicePermission(service?.code || "", "export") ? (workspace ? "menu:active-module:data:export" : "service:records:export") : "",
+        importLabel: labels.import,
+        exportLabel: labels.export,
+    });
+}
+
 function activeModuleDataMenuEntries(context = activeModuleMenuContext()) {
     if (context?.kind === "directory") {
         const serviceCode = directoryServiceCode(context.directoryKind);
@@ -1656,14 +1693,9 @@ function activeModuleDataMenuEntries(context = activeModuleMenuContext()) {
     const service = findNoCodeService(context.serviceCode || context.code) || context;
     const labels = noCodeServiceActionLabels(service);
     const entries = [{ label: labels.refresh, compactLabel:"Actualiser", action: "menu:active-module:refresh" }];
-    if (!isSystemNoCodeService(service) && canConfigureNoCodeServiceDefinition(service?.code || "")) {
-        entries.push({ label: labels.edit, action: "menu:active-module:data:definition" });
-    }
-    if (hasNoCodeServicePermission(service?.code || "", "create")) entries.push({ label: labels.add, action: "menu:active-module:data:add" });
-    if (hasNoCodeServicePermission(service?.code || "", "import")) entries.push({ label: labels.import, action: "menu:active-module:data:import" });
-    if (hasNoCodeServicePermission(service?.code || "", "export")) {
-        entries.push({ label: labels.export, action: "menu:active-module:data:export" });
-    }
+    if (noCodeServiceAllowsManualRecordCreation(service) && hasNoCodeServicePermission(service?.code || "", "create")) entries.push({ label: labels.add, action: "menu:active-module:data:add" });
+    const transfers = noCodeRecordsTransferEntries(service, {workspace:true});
+    if (transfers.length) entries.push({label:"Importer / Exporter",items:transfers});
     entries.push({ label: labels.duplicates, action: "menu:active-module:data:duplicates" });
     return entries;
 }
@@ -9096,21 +9128,13 @@ function buildDirectoryModuleMarkup(kind, rows) {
         description: isAgents
             ? "Annuaire metier synchronise depuis Active Directory."
             : "Services synchronises depuis Active Directory et Services ajoutes manuellement.",
+        inventoryActions: {
+            create: {action:isAgents ? "directory:agent:add" : "directory:service:add",label:isAgents ? "Ajouter un agent" : "Ajouter un service"},
+            transfers: isAgents ? {action:"directory:transfer"} : null,
+        },
         titleActionsMarkup: `
             <span class="meta-badge">${Number(items.length || 0)} element(s)</span>
-            ${isAgents ? `${createActionButtonMarkup({
-                icon: "add",
-                action: "directory:agent:add",
-                label: "Ajouter un agent",
-            })}${createActionButtonMarkup({
-                icon: "import",
-                action: "directory:agent:import",
-                label: "Importer des agents",
-            })}<span id="directory-batch-actions" class="treeview-batch-actions"></span>` : `${createActionButtonMarkup({
-                icon: "add",
-                action: "directory:service:add",
-                label: "Ajouter un service",
-            })}<span id="directory-batch-actions" class="treeview-batch-actions"></span>`}
+            <span id="directory-batch-actions" class="treeview-batch-actions"></span>
         `,
         searchId: "directory-search",
         searchPlaceholder: isAgents ? "Identite, identifiant, mail, email lie, service lie" : "Service, code, description, responsable",
@@ -20659,62 +20683,34 @@ function buildNoCodeRecordsModalMarkup(context) {
     const isEmailService = String(service?.code || "").trim().toLowerCase() === "emails";
     const allowManualRecordCreation = noCodeServiceAllowsManualRecordCreation(service);
     const canCreateManualRecord = allowManualRecordCreation && hasNoCodeServicePermission(service?.code || "", "create");
-    const serviceDefinitionActionMarkup = isSystemNoCodeService(service) || !canConfigureNoCodeServiceDefinition(service?.code || "")
-        ? ""
-        : createActionButtonMarkup({
-            className: "toolbar-btn",
-            type: "button",
-            action: "service:definition:edit",
-            label: actionLabels.edit,
-            title: "Modifier la definition du service",
-            data: { service_code: String(service?.code || "") },
-        });
     return buildTreeSectionMarkup({
         title: `Inventaire ${serviceLabel || "Service"}`,
         description: context.navigationLabel ? `Vue ${context.navigationLabel} — filtres d’ouverture propres à cette entité, modifiables dans cet inventaire.` : "",
-        titleActionsMarkup: `
-            ${serviceDefinitionActionMarkup}
-            ${isEmailService && hasNoCodeServicePermission("emails", "create") ? createActionButtonMarkup({
-                className: "toolbar-btn primary-btn", type: "button", action: "provider:request:create",
-                label: "Demande au prestataire", title: "Demander la création d'un compte mail",
-            }) : ""}
-            ${isEmailService && hasNoCodeServicePermission("emails", "read") ? createActionButtonMarkup({
-                className: "toolbar-btn", type: "button", action: "provider:requests:list",
+        inventoryActions: {
+            create: canCreateManualRecord ? {action:"service:record:add",label:actionLabels.add} : null,
+            transfers: noCodeRecordsTransferEntries(service).length ? {action:"service:records:transfer"} : null,
+            actions: [
+            isEmailService && hasNoCodeServicePermission("emails", "read") ? {
+                action: "provider:requests:list",
                 label: "Suivi des demandes",
-            }) : ""}
-            ${isEmailService && hasGlobalAdminRole() ? createActionButtonMarkup({
-                className: "toolbar-btn", type: "button", action: "provider:settings:open",
-                label: "Paramètres", title: "Configurer l'envoi des e-mails et les destinataires",
-            }) : ""}
-            ${hasNoCodeServicePermission(service?.code || "", "export") ? createActionButtonMarkup({
-                preset: "export",
-                action: "service:records:export",
-                label: actionLabels.export,
-            }) : ""}
-            ${buildNoCodeRecordsImportActionMarkup(service)}
-            ${createActionButtonMarkup({
-                className: "toolbar-btn",
-                type: "button",
+            } : null,
+            {
                 action: "service:records:duplicates",
                 label: actionLabels.duplicates,
                 title: "Analyser les doublons selon un identifiant stable",
-            })}
-            ${createActionButtonMarkup({
-                className: "toolbar-btn",
-                type: "button",
+            },
+            {
                 action: "service:records:filters:clear",
                 label: "Reinitialiser filtres",
                 title: "Vider la recherche et les filtres rapides",
                 disabled: !noCodeServiceRecordsHasActiveFilters(context),
-            })}
-            ${canCreateManualRecord ? createActionButtonMarkup({
-                preset: "add",
-                className: "toolbar-btn",
-                type: "button",
-                action: "service:record:add",
-                label: actionLabels.add,
-            }) : ""}
-        `,
+            },
+            isEmailService && hasNoCodeServicePermission("emails", "create") ? {
+                primary: true, action: "provider:request:create",
+                label: "Demande au prestataire", title: "Demander la création d'un compte mail",
+            } : null,
+            ],
+        },
         searchId: "service-records-search",
         searchLabel: "Recherche",
         searchPlaceholder: isEmailService ? "Adresse mail, alias, service..." : "ID, valeurs, elements lies...",
@@ -24632,6 +24628,13 @@ async function handleNoCodeModalClick(actionButton) {
     if (!action.startsWith("service:") && !action.startsWith("duplicates:")) {
         return false;
     }
+    if (action === "service:records:transfer") {
+        const entries = noCodeRecordsTransferEntries(state.noCodeServiceRecordContext?.service);
+        if (entries.length) topMenuController.open(actionButton, "records-transfer", {
+            buildMarkup: () => window.NMPSharedMenu.renderTopMenuGroup(entries),
+        });
+        return true;
+    }
     if (action === "service:record:mail-preview") {
         if (!canPreviewNoCodeRecordMail(state.noCodeServiceRecordContext?.service, state.noCodeRecordEditor)) return true;
         try {
@@ -27271,6 +27274,14 @@ topMenuPanel.addEventListener("click", async (event) => {
     const action = String(button.dataset.action || "");
     closeTopMenu();
     try {
+        if (["service:records:import", "service:records:export"].includes(action)) {
+            await handleNoCodeModalClick(button);
+            return;
+        }
+        if (action === "directory:agent:import") {
+            await openManualDirectoryAgentImport();
+            return;
+        }
         const commonMenuActions = window.NMPSharedMenu?.buildCommonActions?.({
             navigatePortal: () => window.location.assign("/"),
             openWebServerSettingsModal,
@@ -27968,6 +27979,15 @@ async function handlePortalModalClick(event) {
         await openManualDirectoryAgentImport();
         return;
     }
+    const directoryTransferButton = target.closest('[data-action="directory:transfer"]');
+    if (directoryTransferButton instanceof HTMLButtonElement) {
+        topMenuController.open(directoryTransferButton, "directory-transfer", {
+            buildMarkup: () => window.NMPSharedMenu.renderTopMenuGroup(window.NMPSharedMenu.importExportEntries({
+                importAction:"directory:agent:import",importLabel:"Importer des agents",
+            })),
+        });
+        return;
+    }
     if (target.matches("[data-relation-picker-batch-check]")) {
         return;
     }
@@ -28498,9 +28518,7 @@ async function handlePortalModalClick(event) {
         return;
     }
     if (action === "provider:settings:open") {
-        if (!hasGlobalAdminRole()) return;
-        pushModalBackSnapshot();
-        await openNotificationSettingsModal();
+        await openEmailModuleSettings();
         return;
     }
     if (action === "provider:request:choose" || action === "provider:request:open") {

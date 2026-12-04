@@ -38,6 +38,13 @@
         });
     }
 
+    function importExportEntries({importAction, exportAction, importLabel = "Importer", exportLabel = "Exporter", importDisabled = false} = {}) {
+        return [
+            ...(importAction ? [{label:importLabel,action:importAction,disabled:importDisabled}] : []),
+            ...(exportAction ? [{label:exportLabel,action:exportAction}] : []),
+        ];
+    }
+
     function topMenuLayout(name = "portal") {
         const normalizedName = String(name || "").trim().toLowerCase();
         const layout = TOP_MENU_LAYOUTS[normalizedName] || TOP_MENU_LAYOUTS.portal;
@@ -536,6 +543,7 @@
 
     window.NMPSharedMenu = {
         workspaceMenuActions,
+        importExportEntries,
         navigationEntries,
         moduleNavigationEntries,
         normalizeNavigationOrder,

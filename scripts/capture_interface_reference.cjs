@@ -86,6 +86,62 @@ const scenarios = {
  empty: portalSeed + `state.noCodeServiceRecordContext=createNoCodeServiceRecordContext(${JSON.stringify(service)},null,{recordsPage:{items:[],total:0,limit:50,offset:0},relations:[]});renderNoCodeServiceRecordsModal({inline:true});`,
  setup: ''
 };
+scenarios['system-inventory'] = portalSeed + `
+const agents={...${JSON.stringify(service)},code:'utilisateurs',label:'Agents',is_system:true};
+const access={code:'directory_agents',label:'Agents',granted:true,is_active:true,route_path:'#directory=agents',permissions:['read','create','import','export']};
+state.moduleAccess.push(access);state.portalModules.push(access);state.adminData.services.push(agents);
+state.noCodeServiceRecordContext=createNoCodeServiceRecordContext(agents,null,{recordsPage:{items:[],total:0,limit:50,offset:0},relations:[]});
+renderNoCodeServiceRecordsModal({inline:true});
+const toolbar=document.querySelector('.shared-inventory-actions');
+if(toolbar?.firstElementChild?.dataset.action!=='service:record:add'||!toolbar.firstElementChild.classList.contains('primary-btn'))throw Error('System creation must inherit primary action presentation');
+toolbar.querySelector('[data-action="service:records:transfer"]').click();
+await new Promise(requestAnimationFrame);
+if(!document.querySelector('#top-menu-panel [data-action="service:records:import"]')||!document.querySelector('#top-menu-panel [data-action="service:records:export"]'))throw Error('System transfer menu must expose permitted import and export');
+const originalImport=window.NMPSharedImport;let exportChoices=0;
+window.NMPSharedImport={...originalImport,selectExportMode:async()=>{exportChoices++;return null;}};
+document.querySelector('#top-menu-panel [data-action="service:records:export"]').click();
+await new Promise(requestAnimationFrame);
+window.NMPSharedImport=originalImport;
+if(exportChoices!==1)throw Error('System export must use the existing export workflow without an active module header');
+`;
+scenarios['color-picker'] = portalSeed + `
+const legacy=document.createElement('form');
+legacy.innerHTML='<label class="field"><span>Couleur historique</span><input name="legacy_color" type="color" value="#123456"></label>';
+const legacyInput=legacy.querySelector('input');
+window.NMPSharedUi.formControls.enhanceFormControls(legacy);
+if(legacy.querySelector('input')!==legacyInput||!legacyInput.classList.contains('shared-color-native')||legacyInput.tabIndex!==-1||legacyInput.getAttribute('aria-hidden')!=='true')throw Error('Legacy color enhancement must retain the native control and hide its duplicate preview');
+window.NMPSharedUi.formControls.setReadOnly(legacy,true);
+if([...legacy.querySelectorAll('button')].some(button=>!button.disabled))throw Error('Readonly must disable every color action');
+window.NMPSharedUi.formControls.setReadOnly(legacy,false);
+if([...legacy.querySelectorAll('button')].some(button=>button.disabled))throw Error('Restoring an editable color must restore its actions');
+openModal('Choisir une couleur', '<form class="modal-form">'+window.NMPSharedUi.formControls.createIconPickerMarkup({value:'settings',color:'#4f46e5',colorName:'service_color'})+'</form>');
+const picker=document.querySelector('[data-shared-color-picker]');
+const preview=picker.querySelector('[data-color-preview]'),palette=picker.querySelector('[popover]'),input=picker.querySelector('input[type="color"]');
+if(palette.matches(':popover-open'))throw Error('Palette must start closed');
+preview.click();
+if(!palette.matches(':popover-open'))throw Error('Preview must open the palette');
+let changes=0;input.addEventListener('change',()=>changes++);
+palette.querySelector('[data-color-preset="#2563eb"]').click();
+if(input.value!=='#2563eb'||changes!==1||palette.matches(':popover-open')||preview.style.getPropertyValue('--swatch-color')!=='#2563eb')throw Error('Preset must update the original field and preview, emit change and close');
+let custom=0;input.showPicker=()=>custom++;
+preview.click();palette.querySelector('[data-color-custom]').click();
+if(custom!==1||palette.matches(':popover-open'))throw Error('Custom link must close palette and open native picker');
+preview.click();await new Promise(requestAnimationFrame);
+if(!palette.matches(':popover-open')||!picker.contains(palette)||!palette.getBoundingClientRect().height)throw Error('Palette must remain visible and attached to its field after positioning');
+document.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}));
+await Promise.resolve();
+if(palette.matches(':popover-open')||document.getElementById('app-modal').hidden)throw Error('Escape must close only the palette');
+preview.click();await new Promise(requestAnimationFrame);
+`;
+scenarios['mail-toolbar'] = portalSeed + `
+const emails={...${JSON.stringify(service)},code:'emails',label:'Emails',is_system:true};
+const access={code:'service_emails',label:'Emails',granted:true,is_active:true,route_path:'#service=emails',permissions:['read','create','import','export']};
+state.moduleAccess.push(access);state.portalModules.push(access);state.adminData.services.push(emails);
+state.noCodeServiceRecordContext=createNoCodeServiceRecordContext(emails,null,{recordsPage:{items:[],total:0,limit:50,offset:0},relations:[]});
+renderNoCodeServiceRecordsModal({inline:true});
+const toolbar=document.querySelector('.shared-inventory-actions');
+if(toolbar.firstElementChild.dataset.action!=='service:record:add'||toolbar.lastElementChild.dataset.action!=='provider:request:create')throw Error('Mail creation must come first and provider request last');
+`;
 if((stage==='phase2'||stage==='phase3'||(stage==='phase4'||finalStage))) {
  scenarios.inventory=portalSeed+`setActiveModuleMenuContext({kind:'service',code:'service_demo',serviceCode:'demo',label:'Matériel'});`+scenarios.inventory.slice(portalSeed.length);
  scenarios.empty=portalSeed+`setActiveModuleMenuContext({kind:'service',code:'service_demo',serviceCode:'demo',label:'Matériel'});`+scenarios.empty.slice(portalSeed.length);

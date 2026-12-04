@@ -4,7 +4,7 @@
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>ITops - Monitoring Web</title>
-    <link rel="stylesheet" href="/web/app.css?v=20261203_05">
+    <link rel="stylesheet" href="/web/app.css?v=20261204_03">
 </head>
 <body data-screen="auth">
 <div class="app-shell">
@@ -165,6 +165,7 @@
                         <div class="section-head">
                             <h3>Inventaire</h3>
                         </div>
+                        <div id="inventory-actions" class="shared-inventory-actions"></div>
                         <section class="shared-treeview-filter-section content-filter-section monitoring-tree-filter-section">
                             <div class="content-filter-grid monitoring-tree-controls">
                                 <label class="field inline-field compact-field">
@@ -185,11 +186,6 @@
                                     <span>Recherche</span>
                                     <input id="inventory-search" type="search" placeholder="Nom, IP, description, type">
                                 </label>
-                                <button id="inventory-edit-type-button" class="toolbar-btn" type="button" hidden>Modifier le type</button>
-                                <button id="inventory-add-button" class="toolbar-btn" type="button">Ajouter</button>
-                                <button id="inventory-scan-button" class="toolbar-btn" type="button">Détection devices</button>
-                                <button id="inventory-import-button" class="toolbar-btn" type="button">Importer</button>
-                                <button id="inventory-export-button" class="toolbar-btn" type="button" hidden>Exporter</button>
                             </div>
                         </section>
                         <p id="inventory-feedback" class="muted inventory-feedback"></p>
@@ -283,10 +279,10 @@
 <div id="context-menu" class="context-menu" hidden></div>
 
 <script src="/web/shared_api.js?v=20261203_01" defer></script>
-<script src="/web/shared_icons.js?v=20261203_01" defer></script>
-<script src="/web/shared_menu.js?v=20261202_20" defer></script>
+<script src="/web/shared_icons.js?v=20261204_03" defer></script>
+<script src="/web/shared_menu.js?v=20261204_03" defer></script>
 <script src="/web/shared_auth.js?v=20261110_02" defer></script>
-<script src="/web/shared_ui.js?v=20261203_04" defer></script>
+<script src="/web/shared_ui.js?v=20261204_03" defer></script>
 <script src="/web/shared_remote_actions.js?v=20261203_01" defer></script>
 <script src="/web/shared_device_repository.js?v=20261201_02" defer></script>
 <script src="/web/shared_device_workflow.js?v=20261126_03" defer></script>
@@ -297,6 +293,6 @@
 <script src="/web/shared_device_config_files.js?v=20261015_01" defer></script>
 <script src="/web/shared_config_storage.js?v=20261015_02" defer></script>
 <script src="/web/shared_network_scan.js?v=20261103_01" defer></script>
-<script src="/web/app.js?v=20261203_03" defer></script>
+<script src="/web/app.js?v=20261204_03" defer></script>
 </body>
 </html>
