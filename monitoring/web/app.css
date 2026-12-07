@@ -250,6 +250,21 @@ body::before {
     min-height: 100vh;
 }
 
+/* LOCAL DEV ONLY - ne jamais inclure ce bloc dans un commit. */
+.app-shell::before {
+    content: "SERVEUR DEV - Environnement de developpement";
+    display: block;
+    position: sticky;
+    top: 0;
+    z-index: 10000;
+    padding: 6px 16px;
+    background: #ff9800;
+    color: #241400;
+    font-weight: 800;
+    text-align: center;
+    letter-spacing: 0.06em;
+}
+
 /* ═══════════════════════════════════════════════════
    HIDDEN
    ═══════════════════════════════════════════════════ */
@@ -471,6 +486,25 @@ body::before {
 .shared-form-section { min-width: 0; margin: 0 0 var(--space-5); padding: 0; border: 0; }
 .shared-form-section legend { color: var(--text); font-size: 15px; font-weight: 600; padding: 0; margin-bottom: var(--space-4); }
 .shared-form-section.is-compact { margin-bottom: var(--space-3); }
+.shared-conditional-fields { min-width: 0; margin: 0; padding: 0; border: 0; grid-column: 1 / -1; }
+.shared-list-color-editor { min-width: 0; }
+.shared-list-color-palette { display: grid; gap: var(--space-3); grid-column: 1 / -1; min-width: 0; }
+.shared-list-color-rule { padding: var(--space-3); border: 1px solid var(--line); border-radius: var(--radius-sm); min-width: 0; }
+.shared-list-color-rule > .shared-conditional-fields { margin-top: var(--space-2); }
+.shared-conditional-fields > .shared-feedback,
+.shared-conditional-fields > .modal-actions { grid-column: 1 / -1; }
+.shared-settings-sections {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 26rem), 1fr));
+    gap: var(--space-5) var(--space-6);
+    align-items: start;
+    margin-top: var(--space-4);
+}
+.shared-settings-sections .shared-form-section {
+    margin: 0;
+    padding-bottom: var(--space-4);
+    border-bottom: 1px solid var(--line);
+}
 .shared-feedback { display: flex; align-items: flex-start; gap: var(--space-2); padding: var(--space-3); margin: var(--space-3) 0; border: 1px solid var(--line); border-radius: var(--radius-sm); color: var(--text-secondary); background: var(--surface); white-space: pre-wrap; overflow-wrap: anywhere; font-size: 13px; }
 .shared-feedback[data-feedback-kind="error"] { color: var(--danger-text); border-color: color-mix(in srgb, var(--danger) 40%, var(--line)); background: var(--state-danger-bg); }
 .shared-feedback[data-feedback-kind="success"] { color: var(--success-text); background: var(--state-success-bg); }
@@ -960,7 +994,9 @@ select {
 .shared-color-preview:focus-visible { outline: 2px solid var(--control-fg); outline-offset: 2px; }
 .shared-color-preview:disabled { opacity: .55; cursor: not-allowed; }
 .shared-color-custom { display: block; margin-top: 12px; padding: 0; border: 0; background: transparent; color: var(--accent); text-decoration: underline; cursor: pointer; font: inherit; font-size: .82rem; }
-[data-shared-color-picker] .shared-color-native { position: absolute; width: 1px; height: 1px; padding: 0; opacity: 0; pointer-events: none; }
+.shared-color-custom { position: relative; }
+[data-shared-color-picker] .shared-color-native { position: absolute; inset: 0; width: 100%; height: 100%; padding: 0; opacity: 0; cursor: pointer; }
+.shared-color-custom:focus-within { outline: 2px solid var(--control-fg); outline-offset: 2px; }
 .shared-color-swatch {
     width: 28px;
     height: 28px;
@@ -4085,6 +4121,14 @@ button.relation-summary-chip {
     display: none !important;
 }
 
+/* Conditional row colours belong to the common TreeView, below its interaction states. */
+.shared-treeview-table tbody tr.shared-treeview-row-colored:not(:hover):not(.shared-treeview-row-selected):not(.is-selected) td {
+    background: color-mix(in srgb, var(--tree-row-color) 16%, var(--surface));
+}
+.shared-treeview-table tbody tr.shared-treeview-row-colored:not(.shared-treeview-row-selected):not(.is-selected) td:first-child {
+    box-shadow: inset 3px 0 0 var(--tree-row-color);
+}
+
 /* Treeview : colonnes select */
 .shared-treeview-select-col,
 .shared-treeview-select-cell {
@@ -6925,37 +6969,10 @@ html.network-equipment-embedded #detail-panel > .runtime-strip {
     justify-content: start;
 }
 
-.no-code-service-identity-panel .no-code-service-option-grid {
-    grid-template-columns: repeat(2, minmax(360px, 1fr));
-    width: 100%;
-}
-
 select.select-value-ignored {
     border-color: color-mix(in srgb, #f59e0b 48%, var(--line) 52%);
     background: color-mix(in srgb, #fef3c7 62%, white 38%);
     color: #7c2d12;
-}
-
-.no-code-service-identity-panel .no-code-service-option-grid > .check-field {
-    display: grid;
-    grid-template-columns: 16px minmax(0, 1fr);
-    align-items: start;
-    column-gap: 9px;
-    row-gap: 4px;
-}
-
-.no-code-service-identity-panel .no-code-service-option-grid > .check-field > input {
-    grid-column: 1;
-    margin-top: 3px;
-}
-
-.no-code-service-identity-panel .no-code-service-option-grid > .check-field > span,
-.no-code-service-identity-panel .no-code-service-option-grid > .check-field > small {
-    grid-column: 2;
-}
-
-.no-code-service-identity-panel .no-code-service-option-grid > .check-field > small {
-    line-height: 1.4;
 }
 
 .no-code-service-advanced-options {
@@ -7771,9 +7788,6 @@ select.select-value-ignored {
         text-align: center;
     }
 
-    .no-code-service-identity-panel .no-code-service-option-grid {
-        grid-template-columns: 1fr;
-    }
 }
 
 /* ═══════════════════════════════════════════════════
@@ -7852,3 +7866,42 @@ select.select-value-ignored {
         gap: 8px;
     }
 }
+/* Shared cartography workspace; Cesium vendor styles remain scoped to its canvas. */
+.shared-cartography { display: flex; flex-direction: column; gap: 16px; min-width: 0; width: 100%; max-width: 1180px; margin-inline: auto; }
+.shared-cartography > .shared-feedback { margin: 0; }
+.shared-cartography-toolbar { display: flex; flex-wrap: wrap; align-items: start; gap: 16px; }
+.shared-cartography-navigation { display: grid; gap: 8px; flex: 0 1 320px; min-width: 0; max-width: 100%; }
+.shared-cartography-actions { display: flex; flex: 1 1 520px; flex-wrap: wrap; align-items: center; gap: 8px; padding-top: 24px; }
+.shared-cartography-background { width: min(320px,100%); }
+.shared-map-legend { display: flex; flex-wrap: wrap; gap: 10px 20px; list-style: none; margin: 0; padding: 0; color: var(--text); }
+.shared-map-legend > li { display: inline-flex; align-items: center; gap: 8px; }
+.shared-map-legend-swatch { display: inline-block; flex: 0 0 10px; height: 10px; border-radius: var(--radius-pill); background: var(--legend-color); box-shadow: 0 0 0 1px var(--line); }
+@media (max-width: 640px) {
+    .shared-cartography-navigation { flex-basis: 100%; }
+    .shared-cartography-actions { padding-top: 0; }
+}
+.shared-cartography-scene { margin: 0; min-width: 0; }
+.shared-cartography-canvas { position: relative; width: 100%; height: clamp(320px, 54vh, 620px); min-width: 0; overflow: hidden; border-radius: var(--radius-lg) var(--radius-lg) 0 0; }
+.shared-cartography-zoom { position: absolute; z-index: 3; top: 12px; left: 12px; display: grid; overflow: hidden; border: 1px solid var(--line); border-radius: var(--radius-xs); background: var(--panel); box-shadow: var(--shadow-sm); }
+.shared-cartography-zoom > button { width: 40px; min-height: 40px; padding: 0; border: 0; border-radius: 0; font-size: 24px; line-height: 1; }
+.shared-cartography-zoom > button + button { border-top: 1px solid var(--line); }
+.shared-cartography-zoom:focus-within { box-shadow: var(--focus-ring); }
+.shared-cartography-scene-caption { display: grid; gap: 6px; padding: 12px 20px; border-top: 1px solid var(--line); background: var(--panel); font-size: 13px; }
+.shared-cartography-scene-caption p { margin: 0; }
+.shared-cartography-credits { color: var(--muted); font-size: 12px; }
+.shared-cartography-credits.cesium-widget-credits,
+.shared-cartography-credits .cesium-widget-credits { position: static; color: var(--muted); font-size: 12px; text-shadow: none; }
+@media (max-width: 640px) {
+    .shared-cartography-scene-caption { padding: 12px; }
+}
+.shared-preview-host { position: relative; }
+.shared-record-preview { position: absolute; z-index: 2; pointer-events: none; opacity: 0; visibility: hidden; transform: translateY(4px); transition: opacity 140ms ease, transform 140ms ease, visibility 0s linear 140ms; width: min(300px, 100%); max-height: 100%; overflow: hidden; padding: 12px; border: 1px solid var(--control-border); border-radius: var(--radius-sm); background: var(--tree-bg); color: var(--tree-fg); box-shadow: var(--shadow-md); }
+.shared-record-preview.is-visible { opacity: 1; visibility: visible; transform: translateY(0); transition-delay: 0s; }
+@media (prefers-reduced-motion: reduce) {
+    .shared-record-preview { transition: none; transform: none; }
+}
+.shared-record-preview p { margin: 4px 0; }
+.shared-record-preview-fields { display: grid; gap: 6px; margin: 8px 0; }
+.shared-record-preview-fields > div { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 2fr); gap: 8px; overflow-wrap: anywhere; }
+.shared-record-preview-fields dt { font-weight: 500; }
+.shared-record-preview-fields dd { margin: 0; }

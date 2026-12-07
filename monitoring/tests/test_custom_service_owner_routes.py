@@ -115,6 +115,92 @@ def test_create_rejects_existing_code_without_changing_its_definition():
     assert store.rows["existing"]["label"] == "Original"
 
 
+def test_cartography_read_permissions_filters_and_disabled_module():
+    client, store, actor = _client()
+    store.rows["existing"].update(treeview_config=json.dumps({"tile": {"cartography": {"enabled": True}}}),
+        fields=[{"field_key": "name", "field_kind": "text"},
+                {"field_key": "site", "field_kind": "list", "options": "A,B", "quick_filter": True}])
+    queries = []
+    store.list_custom_service_records_missing_index = lambda **kw: []
+    def query(**kw):
+        queries.append(kw)
+        return {"total": 1, "items": [{"id": "1", "values": {"name": "Panel", "gps_coordinates": "43.63,7.13"}}]}
+    store.query_custom_service_record_index = query
+    url = "/admin/custom-services/existing/cartography"
+    actor["subject"] = "bob"
+    assert client.get(url).status_code == 403
+    assert not queries
+    actor["subject"] = "alice"
+    result = client.get(url, params={"filters": json.dumps({"site": "A"})})
+    assert result.status_code == 200, result.text
+    assert result.headers["cache-control"] == "no-store"
+    assert result.json()["features"][0]["geometry"]["coordinates"] == [7.13, 43.63]
+    assert queries[0]["field_filters"]["site"]["value"] == "A"
+    assert client.get(url, params={"filters": '{"obsolete":"A"}'}).status_code == 422
+    store.rows["existing"]["treeview_config"] = json.dumps({"tile": {"cartography": {"enabled": False}}})
+    assert client.get(url).status_code == 409
+
+
+def test_cartography_settings_add_field_keep_it_on_disable_and_enforce_permissions():
+    client, store, actor = _client()
+    payload = {"code": "existing", "label": "Original", "version_token": _custom_service_version_token(store.rows["existing"]),
+               "tile_config": {"cartography": {"enabled": True}}}
+    actor["subject"] = "bob"
+    assert client.put("/admin/custom-services/existing", json=payload).status_code == 403
+    actor["subject"] = "alice"
+    enabled = client.put("/admin/custom-services/existing", json=payload)
+    assert enabled.status_code == 200, enabled.text
+    fields = store.rows["existing"]["fields"]
+    assert len(fields) == 1 and fields[0]["field_kind"] == "gps"
+    payload["version_token"] = enabled.json()["version_token"]
+    payload["tile_config"]["cartography"]["enabled"] = False
+    disabled = client.put("/admin/custom-services/existing", json=payload)
+    assert disabled.status_code == 200, disabled.text
+    assert store.rows["existing"]["fields"][0]["field_kind"] == "gps"
+
+
+def test_row_formatting_is_validated_persisted_and_keeps_module_permissions():
+    client, store, actor = _client()
+    fields = [{"field_key": "statut", "label": "Statut", "field_kind": "list", "options": "Actif,Arrêté"}]
+    rule = {"enabled": True, "field_key": "statut", "colors": {"Actif": "#22C55E"}}
+    payload = {"code": "existing", "label": "Original", "fields": fields,
+               "version_token": _custom_service_version_token(store.rows["existing"]), "tile_config": {"row_formatting": rule}}
+    actor["subject"] = "bob"
+    assert client.put("/admin/custom-services/existing", json=payload).status_code == 403
+    actor["subject"] = "alice"
+    response = client.put("/admin/custom-services/existing", json=payload)
+    assert response.status_code == 200, response.text
+    stored = json.loads(store.rows["existing"]["treeview_config"])["tile"]["row_formatting"]
+    assert stored["colors"] == {"Actif": "#22c55e"}
+    payload["version_token"] = response.json()["version_token"]
+    rule["enabled"] = False
+    response = client.put("/admin/custom-services/existing", json=payload)
+    assert response.status_code == 200, response.text
+    assert json.loads(store.rows["existing"]["treeview_config"])["tile"]["row_formatting"]["colors"] == {"Actif": "#22c55e"}
+    payload["version_token"] = response.json()["version_token"]
+    rule["colors"]["Actif"] = "red;display:none"
+    assert client.put("/admin/custom-services/existing", json=payload).status_code == 422
+    assert json.loads(store.rows["existing"]["treeview_config"])["tile"]["row_formatting"] == {**stored, "enabled": False}
+
+
+def test_cartography_preview_and_color_settings_survive_api_save_and_projection():
+    from monitoring.services.cartography import project_records
+    client, store, actor = _client()
+    config = {"enabled": True, "preview_field_keys": ["statut"], "color_field_key": "statut"}
+    payload = {"code": "existing", "label": "Original",
+               "fields": [{"field_key": "statut", "label": "Statut", "field_kind": "list", "options": "Actif"}],
+               "version_token": _custom_service_version_token(store.rows["existing"]),
+               "tile_config": {"cartography": config, "row_formatting": {
+                   "enabled": True, "field_key": "statut", "colors": {"Actif": "#84cc16"}}}}
+    response = client.put("/admin/custom-services/existing", json=payload)
+    assert response.status_code == 200, response.text
+    assert json.loads(store.rows["existing"]["treeview_config"])["tile"]["cartography"] == config
+    result = project_records(store.rows["existing"], [{"id": "1", "values": {
+        "statut": "Actif", "gps_coordinates": "43, 7"}}])
+    assert result["features"][0]["properties"]["color"] == "#84cc16"
+    assert result["items"][0]["summary"] == [{"label": "Statut", "value": "Actif"}]
+
+
 def test_creator_can_create_and_update_own_module_but_same_role_cannot():
     client, store, actor = _client()
     created = client.post("/admin/custom-services", json={"code": "new", "label": "Nouveau"})

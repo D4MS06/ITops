@@ -11,6 +11,7 @@ Lire ce fichier pour orienter une intervention, puis consulter uniquement les do
 - [modules/no_code.md](modules/no_code.md) - services dynamiques, relations et import/export. A lire pour les modules no-code et annuaires.
 - [modules/attachments.md](modules/attachments.md) - contrat actuel des documents lies et extension projetee des pieces jointes no-code.
 - [modules/collector_snmp.md](modules/collector_snmp.md) - projet de collecteur SNMPv3 ; aucun moteur n'est presente comme implemente.
+- [modules/cartographie_3d.md](modules/cartographie_3d.md) - Cesium, GPS, GeoJSON, fonds IGN locaux et legende partages ; apercu et heritage des couleurs configurables ; relief, batiments 3D et carte generale restant a implementer. Reutilisation CTM ulterieure.
 - [caddy_reverse_proxy.md](caddy_reverse_proxy.md) - exploitation du reverse proxy Caddy. A lire pour un deploiement HTTPS.
 
 `archive/` contient les analyses, audits et specifications remplacees ou historiques. Elles ne sont pas des references d'implementation sans verification du code.

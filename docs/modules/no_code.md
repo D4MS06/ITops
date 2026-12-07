@@ -1,5 +1,17 @@
 # Services dynamiques no-code
 
+## Socle de géolocalisation des modules
+
+L'étape Identité des paramètres propose Cartographie, désactivée par défaut. `tile_config.cartography.enabled` active la capacité ; l'enregistrement ajoute une seule fois `gps_coordinates`, champ facultatif de type `gps`. La désactivation conserve le champ et ses valeurs. Un conflit avec un champ existant d'un autre type est refusé sans écrasement. Une définition qui omet le champ géré le conserve automatiquement ; ses options obligatoire, valeur par défaut et unicité sont neutralisées.
+
+`monitoring/services/cartography.py` porte ce contrat, consommé par la normalisation API et le stockage commun. La saisie utilise la fabrique de champs partagée. Les coordonnées WGS84 sont enregistrées au format `latitude, longitude` (point décimal, jusqu'à 15 décimales), compatible avec les valeurs textuelles des fiches et les transferts existants. La validation commune refuse valeurs non finies, formats ambigus et coordonnées hors limites ; le stockage applique aussi cette validation aux écritures directes. Aucun géocodage ni remplissage des fiches existantes n'est effectué, et aucun droit supplémentaire n'est accordé.
+
+Le bouton Cartographie de l'espace du module ouvre le viewer partagé et charge la projection GeoJSON authentifiée, avec les filtres courants de l'inventaire. La projection inverse explicitement latitude/longitude en longitude/latitude. Le détail du moteur, son installation et ses limites sont dans [cartographie_3d.md](cartographie_3d.md#état-implémenté--viewer-par-module).
+
+Les paramètres avancés de l'étape Identité regroupent disponibilité, fiches et tuile, cartographie, accès distant et indicateurs. L'activation de Cartographie révèle les précisions sur le champ GPS automatique ; les informations de survol et la liste source des couleurs se configurent dans cette section. La palette se regle dans le champ liste. L'accès distant révèle sa destination, son type de lien et son libellé. Les étapes Documents et Courriers masquent également leur configuration lorsque leur option est désactivée. Le filtre rapide d'un champ utilise le même contrat conditionnel partagé. Les valeurs masquées restent dans les contrôles et sont relues par l'adaptateur à la sauvegarde ; leur masquage ne les efface pas. Le mode technique impose toujours un module actif, sans reconstruire le formulaire ni perdre les saisies. Les indicateurs restent indépendants de l'affichage du nombre total sur la tuile.
+
+Vérification : tests de service et routes pour activation, réactivation, désactivation, conflit de champ, droits, coordonnées valides/invalides et position absente. La recette navigateur authentifiée et la validation MariaDB de cette capacité restent à effectuer.
+
 L'inventaire commun place Ajouter en premiere action lorsqu'une creation manuelle est autorisee. La definition du module s'ouvre par la roue crantee a gauche de Donnees du module, uniquement pour un module non systeme avec droit de configuration. Le bouton textuel de modification est retire de l'inventaire. Importer et Exporter sont regroupes dans un menu enfant commun ; seuls les choix autorises sont proposes. Le menu Donnees reprend ce regroupement et ne duplique plus l'action de configuration.
 
 ## Role
@@ -28,9 +40,11 @@ L'etape Identite conserve le choix d'une icone et d'une couleur via la galerie p
 
 ## Architecture actuelle
 
+L'editeur partage des indicateurs de tuile propose les valeurs du filtre selectionne lorsqu'il s'agit d'une liste. Il reutilise les options et libelles resolus du champ (liste locale ou partagee) et conserve la valeur stable pour le comptage. Changer de filtre reinitialise uniquement la valeur de cet indicateur ; les champs libres gardent une saisie texte. Une ancienne valeur indisponible reste identifiee, sans remplacement silencieux. Sans filtre, le champ Valeur a compter est desactive.
+
 Les inventaires personnalises, Agents, Services et Emails declarent leurs commandes via `inventoryActions` du TreeView partage. Le rendu commun de `shared_ui.js` place Ajouter en premier, en style primaire, puis regroupe les transferts autorises dans Importer / Exporter. La vue historique d'annuaire et l'inventaire Equipements reseau consomment aussi ce contrat. Les permissions, les restrictions systeme, la recherche, les filtres et les services de donnees restent ceux de chaque moteur existant.
 
-Les champs couleur de `shared_ui.js:createFieldMarkup` ouvrent au clic sur l'apercu une palette de 20 couleurs predefinies. Le lien Couleur personnalisee ouvre le selecteur natif. Choisir un preset referme la palette, met a jour l'apercu et le champ natif, et emet ses evenements `input` et `change`, reutilisant la previsualisation et la persistance existantes. Le popover natif gere la fermeture au clic exterieur et par Echap ; les champs desactives ou en lecture seule restent proteges.
+Les champs couleur de `shared_ui.js:createFieldMarkup` ouvrent au clic sur l'apercu une palette de 20 couleurs predefinies. Couleur personnalisee porte directement le controle couleur natif, accessible au clic et au clavier, sans ouverture JavaScript d'un champ masque. Choisir un preset referme la palette, met a jour l'apercu et le champ natif, et emet ses evenements `input` et `change`, reutilisant la previsualisation et la persistance existantes. Le popover natif gere la fermeture au clic exterieur et par Echap ; les champs desactives ou en lecture seule restent proteges.
 
 ### Entités parentes et vues de navigation
 
@@ -176,3 +190,5 @@ La table `provider_requests` est ajoutee au demarrage ; les installations possed
 ## Evolutions proposees
 
 Un index de recherche dedie, un audit no-code plus complet et une separation renforcee des credentials sont des pistes de roadmap, pas des garanties actuelles. Un editeur graphique de relations est egalement une specification archivee : les relations actuelles restent configurees par les contrats existants.
+
+La mise en page conditionnelle des lignes se configure dans les paramètres du champ liste, au-dessus d’Affichage conditionnel, avec la palette partagée. Une seule liste pilote les couleurs du module ; activer un autre champ remplace cette référence. Les couleurs existantes sont conservées lors de la désactivation.

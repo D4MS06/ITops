@@ -7,7 +7,9 @@ from decimal import Decimal, InvalidOperation
 from urllib.parse import urlparse
 
 
-ALLOWED_FIELD_KINDS = {"text", "decimal", "ip", "url", "date", "list", "dynamic"}
+from monitoring.services.cartography import normalize_gps
+
+ALLOWED_FIELD_KINDS = {"text", "decimal", "ip", "url", "date", "list", "dynamic", "gps"}
 CUSTOM_SERVICE_CREDENTIAL_LOGIN_KEY = "device_login"
 CUSTOM_SERVICE_CREDENTIAL_PASSWORD_KEY = "device_password"
 CUSTOM_SERVICE_CREDENTIAL_PURGE_KEYS = (
@@ -178,6 +180,8 @@ def validate_record_values(*, fields: list[dict], values: dict[str, object], fil
             value = _normalize_date_value(value)
         if field_kind == "decimal" and value:
             value = _normalize_decimal_value(value)
+        if field_kind == "gps" and value:
+            value = normalize_gps(value)
         if required and not value:
             raise ValueError(f"Le champ '{label}' est obligatoire.")
         if value:

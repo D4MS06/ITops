@@ -13,10 +13,12 @@ test('color fields offer standard presets while preserving custom and readonly v
  assert.match(custom,/value="#123456"/);
  assert.doesNotMatch(custom,/aria-pressed="true"/);
  const readonly=ui.createFieldMarkup({key:'accent',inputType:'color',value:'#123456',readOnly:true});
- assert.equal((readonly.match(/ disabled/g)||[]).length,23);
+ assert.match(readonly, /<input class="shared-color-native"[^>]+ disabled/);
+ assert.match(readonly, /data-color-preview[^>]+ disabled|disabled[^>]+data-color-preview/);
+ assert.equal((readonly.match(/data-color-preset="[^"]+"/g)||[]).length,20);
  assert.match(html,/data-color-preview[^>]*popovertarget=/);
  assert.match(html,/data-color-palette popover="auto"/);
- assert.match(html,/data-color-custom/);
+ assert.match(html,/<label class="shared-color-custom"[^>]*>[^<]+<input class="shared-color-native"/);
  assert.match(readonly,/type="hidden" name="accent" value="#123456"/);
 });
 

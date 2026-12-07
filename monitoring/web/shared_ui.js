@@ -258,12 +258,25 @@
         }
 
     const treeViewOwners = new WeakMap();
+    const viewDisposers = new WeakMap();
+    function registerViewDisposer(root, dispose) {
+        viewDisposers.get(root)?.();
+        root.setAttribute("data-shared-disposable", "");
+        viewDisposers.set(root, dispose);
+        return () => { viewDisposers.delete(root); root.removeAttribute("data-shared-disposable"); };
+    }
     function requestPreference(path, options = {}) {
         const token = String(window.localStorage?.getItem("nmp_token") || "").trim();
         return window.NMPSharedApi.requestJson(path, { ...options, credentials: "same-origin", errorPresentation: "inline" }, { token });
     }
     function disposeTreeViews(root) {
         if (!(root instanceof HTMLElement)) return;
+        for (const node of [root, ...root.querySelectorAll("[data-shared-disposable]")]) {
+            const dispose = viewDisposers.get(node);
+            viewDisposers.delete(node);
+            node.removeAttribute("data-shared-disposable");
+            dispose?.();
+        }
         for (const body of root.querySelectorAll(".shared-treeview-body")) treeViewOwners.get(body)?.destroy();
     }
 
@@ -347,6 +360,14 @@
         return bounds.map(column=>column.width);
     }
 
+    function resolveListValueColor(config, values) {
+        if (config?.enabled !== true || !config.field_key) return "";
+        const value = String(values?.[config.field_key] ?? "").trim().toLowerCase();
+        if (!value) return "";
+        const match = Object.entries(config.colors || {}).find(([key]) => key.trim().toLowerCase() === value);
+        return match && /^#[0-9a-f]{6}$/i.test(match[1]) ? match[1].toLowerCase() : "";
+    }
+
     class SharedTreeView {
         constructor(options = {}) {
             if (options.bodyElement instanceof HTMLElement) treeViewOwners.get(options.bodyElement)?.destroy();
@@ -380,6 +401,8 @@
             this.getRowKey = typeof options.getRowKey === "function" ? options.getRowKey : (_row, index) => String(index);
             this.getRowClassName = typeof options.getRowClassName === "function" ? options.getRowClassName : () => "";
             this.getRowAttributes = typeof options.getRowAttributes === "function" ? options.getRowAttributes : () => ({});
+            this.getRowFormatting = typeof options.getRowFormatting === "function" ? options.getRowFormatting : () => options.rowFormatting;
+            this.getRowValues = typeof options.getRowValues === "function" ? options.getRowValues : row => row?.values || row;
             this.renderRowCells = typeof options.renderRowCells === "function" ? options.renderRowCells : null;
             this.onRowDoubleClick = typeof options.onRowDoubleClick === "function" ? options.onRowDoubleClick : null;
             this.onSearchChanged = typeof options.onSearchChanged === "function" ? options.onSearchChanged : null;
@@ -1778,6 +1801,8 @@
                     const rowKey = String(this.getRowKey(row, index) || `${index}`);
                     const rowClassName = String(this.getRowClassName(row, index) || "").trim();
                     const rowClassNames = ["shared-treeview-row"];
+                    const rowColor = resolveListValueColor(this.getRowFormatting?.(), this.getRowValues?.(row, index) || row?.values || row);
+                    if (rowColor) rowClassNames.push("shared-treeview-row-colored");
                     if (rowClassName) {
                         rowClassNames.push(rowClassName);
                     }
@@ -1788,6 +1813,7 @@
                         `data-tree-row-key="${this.escapeAttribute(rowKey)}"`,
                     ];
                     attrs.push(`class="${this.escapeAttribute(rowClassNames.join(" "))}"`);
+                    if (rowColor) attrs.push(`style="--tree-row-color:${rowColor}"`);
                     const extraAttrs = this.getRowAttributes(row, index);
                     if (extraAttrs && typeof extraAttrs === "object") {
                         Object.entries(extraAttrs).forEach(([name, value]) => {
@@ -1927,6 +1953,49 @@
     }
 
     let sidebarDisclosureSequence = 0;
+    function createRecordPreviewMarkup({title = "", subtitle = "", fields = [], hint = ""} = {}) {
+        return `${title ? `<strong>${defaultEscape(title)}</strong>` : ""}${subtitle ? `<p class="muted">${defaultEscape(subtitle)}</p>` : ""}
+            <dl class="shared-record-preview-fields">${fields.slice(0,4).map(field=>`<div><dt>${defaultEscape(field.label)}</dt><dd>${defaultEscape(field.value)}</dd></div>`).join("")}</dl>
+            ${hint ? `<p class="muted">${defaultEscape(hint)}</p>` : ""}`;
+    }
+
+    function createLegendMarkup(items = []) {
+        return `<ul class="shared-map-legend" aria-label="Légende des équipements">${items.map(item=>{
+            const color = /^#[0-9a-f]{6}$/i.test(item.color || "") ? item.color : "#64748b";
+            const count = Number.isInteger(item.count) && item.count >= 0 ? ` (${item.count})` : "";
+            return `<li><span class="shared-map-legend-swatch" style="--legend-color:${color}" aria-hidden="true"></span><span>${defaultEscape(item.label)}${count}</span></li>`;
+        }).join("")}</ul>`;
+    }
+
+    function createRecordPreview({container}) {
+        const panel = document.createElement("div");
+        panel.className = "shared-record-preview";
+        panel.setAttribute("role", "tooltip"); panel.setAttribute("aria-hidden", "true");
+        container.classList.add("shared-preview-host"); container.appendChild(panel);
+        let current, anchor;
+        return {
+            show(record, position) {
+                const signature = JSON.stringify(record);
+                const place = signature !== current || panel.getAttribute("aria-hidden") === "true";
+                if (signature !== current) { replaceSharedContent(panel, createRecordPreviewMarkup(record)); current = signature; }
+                if (place) {
+                    anchor = {x:position.x,y:position.y};
+                    panel.style.left = `${Math.max(0,Math.min(position.x+12,container.clientWidth-panel.offsetWidth))}px`;
+                    panel.style.top = `${Math.max(0,Math.min(position.y+12,container.clientHeight-panel.offsetHeight))}px`;
+                }
+                panel.setAttribute("aria-hidden", "false"); panel.classList.add("is-visible");
+            },
+            containsPointer(position) {
+                if (!anchor || panel.getAttribute("aria-hidden") === "true") return false;
+                const left = parseFloat(panel.style.left), top = parseFloat(panel.style.top);
+                return position.x >= Math.min(anchor.x-12,left) && position.x <= Math.max(anchor.x+12,left+panel.offsetWidth)
+                    && position.y >= Math.min(anchor.y-12,top) && position.y <= Math.max(anchor.y+12,top+panel.offsetHeight);
+            },
+            hide() {panel.classList.remove("is-visible"); panel.setAttribute("aria-hidden", "true");},
+            destroy() {panel.remove(); current = null;},
+        };
+    }
+
     function positionAnchoredPanel(panel, button, rightAligned = false) {
         const rect = button.getBoundingClientRect();
         const sidebar = button.closest(".shared-page-sidebar");
@@ -2149,7 +2218,7 @@
                 this.workspaceActions.innerHTML = entries.map(entry => {
                     const factory = entry.iconOnly ? createIconActionButtonMarkup : createActionButtonMarkup;
                     return factory({
-                        className: entry.iconOnly ? "toolbar-btn shared-workspace-icon-action" : undefined,
+                        className: entry.iconOnly ? "toolbar-btn shared-workspace-icon-action" : entry.primary ? "toolbar-btn primary-btn" : undefined,
                         icon: entry.icon, label: entry.iconOnly ? "" : entry.label,
                         ariaLabel: entry.label, title: entry.label,
                         data: {workspace_action:entry.id,compact_label:entry.iconOnly ? "" : entry.compactLabel || entry.label},
@@ -2564,7 +2633,7 @@
     }
 
     document.addEventListener("click", (event) => {
-        const button = event.target?.closest?.("[data-color-preset], [data-color-custom]");
+        const button = event.target?.closest?.("[data-color-preset]");
         if (!button || button.disabled) return;
         const picker = button.closest("[data-shared-color-picker]");
         const input = picker?.querySelector('input[type="color"]');
@@ -2576,8 +2645,7 @@
             syncColorPresets(input);
             input.dispatchEvent(new Event("input", {bubbles:true}));
             input.dispatchEvent(new Event("change", {bubbles:true}));
-        } else if (typeof input.showPicker === "function") input.showPicker();
-        else input.click();
+        }
     });
     document.addEventListener("toggle", (event) => {
         const panel = event.target;
@@ -2621,7 +2689,7 @@
                 return `<option value="${attr(item.value)}"${String(item.value ?? "") === String(value ?? "") ? " selected" : ""}${item.disabled ? " disabled" : ""}>${escape(item.label ?? item.value)}</option>`;
             }).join("")}</select>`
             : kind === "textarea" ? `<textarea ${attrs}${disabledAttr}${readOnly ? " readonly" : ""}>${escape(value)}</textarea>`
-            : `<input ${kind === "color" ? 'class="shared-color-native" tabindex="-1" aria-hidden="true" ' : ""}type="${attr(type)}" ${attrs}${type === "file" ? "" : ` value="${attr(value)}"`}${disabledAttr}${readOnly ? " readonly" : ""}>`;
+            : `<input ${kind === "color" ? 'class="shared-color-native" ' : ""}type="${attr(type)}" ${attrs}${type === "file" ? "" : ` value="${attr(value)}"`}${disabledAttr}${readOnly ? " readonly" : ""}>`;
         if (kind === "color") {
             const color = window.NMPSharedIcons.color(value, "#64748b");
             const palette = COLOR_PRESETS.map(([color, name]) => createActionButtonMarkup({
@@ -2632,14 +2700,128 @@
             const preview = createActionButtonMarkup({id:`${id}-preview`, className:"shared-color-preview", ariaLabel:`Choisir une couleur (${color})`,
                 disabled:disabled || readOnly, data:{color_preview:true},
                 attrs:{style:`--swatch-color:${color}`,popovertarget:`${id}-palette`,"aria-describedby":describedBy}});
-            const custom = createActionButtonMarkup({className:"shared-color-custom",label:"Couleur personnalisée…",disabled:disabled || readOnly,data:{color_custom:true}});
-            return `<div class="field${wide ? " wide" : ""}" data-shared-field="${attr(key)}" data-shared-color-picker><label for="${attr(id)}-preview">${caption}</label>${mirror}${input}${preview}<div id="${attr(id)}-palette" class="shared-color-palette" data-color-palette popover="auto"><div class="shared-color-presets" role="group" aria-label="Couleurs pr&#233;d&#233;finies">${palette}</div>${custom}</div>${messages}</div>`;
+            const custom = `<label class="shared-color-custom" for="${attr(id)}">Couleur personnalisée…${input}</label>`;
+            return `<div class="field${wide ? " wide" : ""}" data-shared-field="${attr(key)}" data-shared-color-picker><label for="${attr(id)}-preview">${caption}</label>${mirror}${preview}<div id="${attr(id)}-palette" class="shared-color-palette" data-color-palette popover="auto"><div class="shared-color-presets" role="group" aria-label="Couleurs pr&#233;d&#233;finies">${palette}</div>${custom}</div>${messages}</div>`;
         }
         return `<label class="field${wide ? " wide" : ""}" data-shared-field="${attr(key)}" for="${attr(id)}">${caption}${mirror}${input}${messages}</label>`;
     }
 
     function createFormSectionMarkup({ title = "", description = "", fields = [], compact = false } = {}) {
         return `<fieldset class="shared-form-section${compact ? " is-compact" : ""}"><legend>${defaultEscape(title)}</legend>${description ? `<p class="muted">${defaultEscape(description)}</p>` : ""}<div class="modal-grid">${fields.join("")}</div></fieldset>`;
+    }
+
+    function createConditionalFieldsMarkup({ name, value = true, active = false, fields = [] } = {}) {
+        const condition = defaultEscape(JSON.stringify({ name, value }));
+        return `<fieldset class="shared-conditional-fields modal-grid" data-shared-condition="${condition}"${active ? "" : " hidden disabled"}>${fields.join("")}</fieldset>`;
+    }
+
+    function refreshConditionalFields(root) {
+        const groups = Array.from(root?.querySelectorAll?.("[data-shared-condition]") || []);
+        if (root?.matches?.("[data-shared-condition]")) groups.unshift(root);
+        const controlsByScope = new Map();
+        for (const group of groups) {
+            let matches = false;
+            try {
+                const { name, value } = JSON.parse(group.dataset.sharedCondition);
+                if (typeof name !== "string" || !name.trim()) throw new Error("Missing condition parent");
+                const scope = group.closest("form") || root;
+                if (!controlsByScope.has(scope)) {
+                    const byName = new Map();
+                    for (const control of scope.querySelectorAll("input,select,textarea")) {
+                        if (control.type === "hidden") continue;
+                        for (const key of new Set([control.name, control.id])) {
+                            if (!key) continue;
+                            if (!byName.has(key)) byName.set(key, []);
+                            byName.get(key).push(control);
+                        }
+                    }
+                    controlsByScope.set(scope, byName);
+                }
+                const parents = controlsByScope.get(scope).get(name) || [];
+                matches = parents.some(control => {
+                    if (control.type === "checkbox") return control.checked === value;
+                    if (control.type === "radio" && !control.checked) return false;
+                    return String(control.value) === String(value);
+                });
+            } catch { /* Missing or malformed parents leave dependent fields hidden. */ }
+            group.hidden = !matches;
+            // Fieldsets suspend native validation and submission, including nested
+            // groups, without changing values, constraints or individual permissions.
+            group.disabled = !matches;
+        }
+    }
+
+    function refreshConditionsFromEvent(event) {
+        const root = event.target?.closest?.("form,[data-shared-form-controls]") || document;
+        if (event.type === "change" && event.target?.matches?.("[data-list-color-field]")) switchListColorField(event.target);
+        refreshConditionalFields(root);
+    }
+    document.addEventListener("change", refreshConditionsFromEvent);
+    document.addEventListener("input", refreshConditionsFromEvent);
+    document.addEventListener("reset", event => queueMicrotask(() => refreshConditionsFromEvent(event)));
+
+    function listColorPaletteMarkup(prefix, field, colors = {}) {
+        const options = [...(field?.options || [])];
+        for (const value of Object.keys(colors)) if (!options.some(option => option.value === value)) {
+            options.push({value, label:`${value} (ancienne valeur)`});
+        }
+        return options.length ? options.map((option, index) => {
+            const name = `${prefix}_value_${index}`;
+            const active = /^#[0-9a-f]{6}$/i.test(colors[option.value] || "");
+            return `<div class="shared-list-color-rule" data-list-color-value="${defaultEscape(option.value)}">${createFieldMarkup({
+                key:`${name}_enabled`,label:option.label,inputType:"checkbox",checked:active,uncheckedValue:null,data:{list_color_use:true},
+            })}${createConditionalFieldsMarkup({name:`${name}_enabled`,active,fields:[createFieldMarkup({
+                key:`${name}_color`,label:`Couleur — ${option.label}`,inputType:"color",value:active ? colors[option.value] : "#2563eb",
+            })]})}</div>`;
+        }).join("") : '<p class="muted wide">Choisissez un champ liste contenant des valeurs.</p>';
+    }
+
+    function createListColorEditorMarkup({prefix, fields = [], config = {}, fixedFieldKey = ""} = {}) {
+        const choices = fields.filter(field => field.field_kind === "list" && !/password|login|secret|token|api_key|mot_de_passe|mdp/i.test(field.field_key || ""))
+            .map(field => ({field_key:field.field_key,label:field.label || field.field_key,options:listValueOptions(field)}));
+        const selected = choices.find(field=>field.field_key === config.field_key);
+        const options = [{value:"",label:"Choisir un champ liste"},...choices.map(field=>({value:field.field_key,label:field.label}))];
+        if (config.field_key && !selected) options.push({value:config.field_key,label:"Champ indisponible — choisissez un autre champ"});
+        return `<div class="shared-list-color-editor" data-list-color-editor="${defaultEscape(prefix)}" data-list-color-fields="${defaultEscape(JSON.stringify(choices))}" data-list-color-active="${defaultEscape(config.field_key || "")}">${createFormSectionMarkup({
+            title:"Couleur des lignes",description:fixedFieldKey ? "Cochez les valeurs à colorer. La couleur est appliquée en fond léger ; survol et sélection restent prioritaires." : "Choisissez un champ liste, puis cochez les valeurs à colorer. La couleur est appliquée en fond léger ; survol et sélection restent prioritaires.",fields:[
+                createFieldMarkup({key:`${prefix}_enabled`,label:"Activer la mise en forme conditionnelle",inputType:"checkbox",checked:config.enabled === true,uncheckedValue:null,wide:true}),
+                createConditionalFieldsMarkup({name:`${prefix}_enabled`,active:config.enabled === true,fields:[
+                    fixedFieldKey ? `<input type="hidden" data-list-color-field value="${defaultEscape(fixedFieldKey)}">` : createFieldMarkup({key:`${prefix}_field`,label:"Champ liste de référence",inputType:"select",value:config.field_key || "",options,data:{list_color_field:true},wide:true}),
+                    `<div class="shared-list-color-palette" data-list-color-palette>${listColorPaletteMarkup(prefix,selected,config.colors || {})}</div>`,
+                ]}),
+            ],
+        })}</div>`;
+    }
+
+    function readListColorPalette(editor) {
+        const colors = {};
+        for (const row of editor.querySelectorAll("[data-list-color-value]")) {
+            if (row.querySelector("[data-list-color-use]")?.checked) {
+                const color = row.querySelector('input[type="color"]')?.value;
+                if (/^#[0-9a-f]{6}$/i.test(color || "")) Object.defineProperty(colors,row.dataset.listColorValue,{value:color.toLowerCase(),enumerable:true});
+            }
+        }
+        return colors;
+    }
+
+    const listColorDrafts = new WeakMap();
+    function switchListColorField(select) {
+        const editor = select.closest("[data-list-color-editor]");
+        if (!editor) return;
+        const drafts = listColorDrafts.get(editor) || new Map();
+        drafts.set(editor.dataset.listColorActive,readListColorPalette(editor));
+        listColorDrafts.set(editor,drafts);
+        const fields = JSON.parse(editor.dataset.listColorFields);
+        replaceSharedContent(editor.querySelector("[data-list-color-palette]"),listColorPaletteMarkup(editor.dataset.listColorEditor,
+            fields.find(field=>field.field_key === select.value),drafts.get(select.value) || {}));
+        editor.dataset.listColorActive = select.value;
+    }
+
+    function readListColorEditor(root, prefix) {
+        const editor = Array.from(root.querySelectorAll("[data-list-color-editor]")).find(node=>node.dataset.listColorEditor === prefix);
+        if (!editor) return undefined;
+        const enabled = Array.from(editor.querySelectorAll('input[type="checkbox"]')).find(node=>node.name === `${prefix}_enabled`);
+        return {enabled:enabled?.checked === true,field_key:editor.querySelector("[data-list-color-field]")?.value || "",colors:readListColorPalette(editor)};
     }
 
     function createIconPickerMarkup(options = {}) {
@@ -2692,7 +2874,6 @@
             control.id ||= generated.id;
             if (control.type === "color") {
                 control.classList.add("shared-color-native");
-                control.tabIndex = -1;
             }
             for (const attr of Array.from(generated.attributes)) if (attr.name.startsWith("aria-")) {
                 const value = attr.name === "aria-describedby"
@@ -2712,6 +2893,7 @@
         for (const form of Array.from(root?.querySelectorAll?.("[data-shared-form-readonly]") || [])) {
             setControlsReadOnly(form, form.dataset.sharedFormReadonly === "true", form.dataset.sharedReadonlySelector);
         }
+        refreshConditionalFields(root);
     }
 
     const readOnlyControlStates = new WeakMap();
@@ -2767,6 +2949,7 @@
 
     async function runFormSubmission(form, task, options = {}) {
         if (!form || formSubmissions.get(form)) return false;
+        refreshConditionalFields(form);
         if (form.reportValidity && !form.reportValidity()) return false;
         formSubmissions.set(form, true);
         const feedback = options.feedback || form.querySelector?.("[data-feedback],.inventory-feedback");
@@ -3702,11 +3885,40 @@
         return {sections,views};
     }
 
+    function listValueOptions(field) {
+        return Array.from(new Set(String(field?.options || '').split(/[,;\n\r]+/).map(value=>value.trim()).filter(Boolean)))
+            .map(value=>({value,label:window.NMPSharedUi.listValues.label(field,value)}));
+    }
+
+    function dashboardIndicatorValueMarkup(field, index, value = '') {
+        const options = field?.field_kind === 'list' ? [{value:'',label:'Choisir une valeur'},...field.options] : undefined;
+        if (options && value && !options.some(option=>option.value === String(value))) {
+            options.push({value,label:`${value} (valeur indisponible)`});
+        }
+        return createFieldMarkup({key:`dashboard_indicator_${index}_value`,label:'Valeur à compter',
+            inputType:options ? 'select' : 'text',options,value,disabled:!field});
+    }
+
+    document.addEventListener('change', event=>{
+        const select = event.target?.closest?.('[data-dashboard-indicator-field]');
+        if (!select) return;
+        const editor = select.closest('[data-dashboard-indicator-editor]');
+        if (!editor) return;
+        const fields = JSON.parse(editor.dataset.dashboardIndicatorFields);
+        const index = select.dataset.dashboardIndicatorField;
+        replaceSharedContent(editor.querySelector(`[data-dashboard-indicator-value="${index}"]`),
+            dashboardIndicatorValueMarkup(fields.find(field=>field.field_key === select.value), index));
+    });
+
     function createDashboardIndicatorEditorMarkup(fields = [], indicators = []) {
-        const options=[{value:'',label:'Aucun indicateur'},...fields.filter(field=>field.quick_filter && !['login','password','device_password','device_login'].includes(field.field_key)).map(field=>({value:field.field_key,label:field.label || field.field_key}))];
-        return `<div data-dashboard-indicator-editor>${createFormSectionMarkup({title:'Indicateurs de la tuile',description:'Deux compteurs facultatifs, calculés sur les filtres rapides du module et dans le périmètre de l’entité. La valeur doit correspondre à celle du filtre (exemple : statut = En attente).',fields:[0,1].flatMap(index=>{
+        const choices=fields.filter(field=>field.quick_filter && !['login','password','device_password','device_login'].includes(field.field_key))
+            .map(field=>({field_key:field.field_key,label:field.label || field.field_key,field_kind:field.field_kind,options:listValueOptions(field)}));
+        const options=[{value:'',label:'Aucun indicateur'},...choices.map(field=>({value:field.field_key,label:field.label}))];
+        return `<div data-dashboard-indicator-editor data-dashboard-indicator-fields="${defaultEscape(JSON.stringify(choices))}">${createFormSectionMarkup({title:'Indicateurs de la tuile',description:'Deux compteurs facultatifs, calculés sur les filtres rapides du module et dans le périmètre de l’entité. Pour un filtre liste, choisissez la valeur à compter dans ses choix.',fields:[0,1].flatMap(index=>{
             const row=indicators[index] || {};
-            return [createFieldMarkup({key:`dashboard_indicator_${index}_field`,label:`Indicateur ${index+1} : filtre`,inputType:'select',options,value:row.field || ''}),createFieldMarkup({key:`dashboard_indicator_${index}_value`,label:'Valeur à compter',value:row.value || ''}),createFieldMarkup({key:`dashboard_indicator_${index}_label`,label:'Libellé affiché',value:row.label || ''})];
+            return [createFieldMarkup({key:`dashboard_indicator_${index}_field`,label:`Indicateur ${index+1} : filtre`,inputType:'select',options,value:row.field || '',data:{dashboard_indicator_field:String(index)}}),
+                `<div data-dashboard-indicator-value="${index}">${dashboardIndicatorValueMarkup(choices.find(field=>field.field_key === row.field),index,row.value ?? '')}</div>`,
+                createFieldMarkup({key:`dashboard_indicator_${index}_label`,label:'Libellé affiché',value:row.label || ''})];
         })})}</div>`;
     }
 
@@ -4865,6 +5077,10 @@
             setReadOnly: setControlsReadOnly,
             createFieldMarkup,
             createFormSectionMarkup,
+            createConditionalFieldsMarkup,
+            refreshConditionalFields,
+            createListColorEditorMarkup,
+            readListColorEditor,
             createFeedbackMarkup,
             setFeedbackState,
             setFormErrors,
@@ -4897,9 +5113,12 @@
             normalizeSearchText,
         },
         shell: {
+            createLegendMarkup,
+            createRecordPreview, createRecordPreviewMarkup,
             openContextMenu: showSharedContextMenu,
             closeContextMenu: closeSharedContextMenu,
             replaceContent: replaceSharedContent,
+            registerViewDisposer,
             captureViewState,
             restoreViewState,
             isBusy: dialogHasBusyForms,
@@ -4927,6 +5146,7 @@
         },
         inventory: {createActionsMarkup: createInventoryActionsMarkup},
         treeView: {
+            resolveListValueColor,
             SharedTreeView,
             fitColumnWidths: fitTreeColumnWidths,
             setUserScope: (subject) => {
@@ -4949,6 +5169,7 @@
             createLoadingReporter: createEmbeddedLoadingReporter,
         },
         listValues: {
+            options: listValueOptions,
             label: (field, value) => String(Object.hasOwn(field?.option_labels || {}, String(value ?? ""))
                 ? field.option_labels[String(value ?? "")] : (value ?? "")),
         },

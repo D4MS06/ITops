@@ -65,7 +65,7 @@ class MonitoringService:
         self.ping_timeout_ms: int = 2500
         self.probe_interval_ms: int = 2000
         self.log_diagnostic_events: bool = False
-        self._last_notification_sent_at: Dict[str, Dict[str, float]] = {}
+        self._last_notification_sent_at: Dict[str, Dict[str, Dict[str, float]]] = {}
         self._use_aioping: bool = aioping is not None and not platform.system().lower().startswith("win")
         self._logs_store = logs_store or getattr(model, "manager", None) or MariaDBFileManager()
         self._notifier = notifier or send_alert_email
@@ -250,13 +250,21 @@ class MonitoringService:
                 if not self.is_notifiable_status_transition(old, new):
                     continue
                 cycle_state.diagnostic_failure_logged[str(dev.id)] = False
+                if new == "offline":
+                    failed_since = cycle_state.failure_since.get(str(dev.id), now)
+                    confirmation = (
+                        f"{cycle_state.consecutive_failures.get(str(dev.id), 0)} echec(s) ICMP consecutif(s) "
+                        f"sur {max(0.0, now - failed_since):.1f} s (timeout {self.ping_timeout_ms} ms)"
+                    )
+                else:
+                    confirmation = f"{cycle_state.consecutive_successes.get(str(dev.id), 0)} reponse(s) ICMP consecutives"
                 event = MonitoringEvent(
                     dtype=str(dtype),
                     device=dev,
                     old_status=str(old),
                     new_status=str(new),
                     event_kind="status_change",
-                    details="",
+                    details=confirmation,
                 )
                 await self._record_event(event, on_event=on_event)
                 with self.model.lock:
@@ -271,7 +279,7 @@ class MonitoringService:
                 )
                 if not should_send:
                     continue
-                if not self._should_send_notification(dtype=dtype, device_id=str(dev.id), now=now):
+                if not self._should_send_notification(dtype=dtype, device_id=str(dev.id), new_status=str(new), now=now):
                     continue
                 await self._emit_notification(
                     title=title,
@@ -285,13 +293,15 @@ class MonitoringService:
                 await self._maybe_await(on_cycle_complete(str(dtype), has_status_change))
             await asyncio.sleep(max(0.25, float(self.probe_interval_ms) / 1000.0))
 
-    def _should_send_notification(self, *, dtype: str, device_id: str, now: float) -> bool:
+    def _should_send_notification(self, *, dtype: str, device_id: str, new_status: str, now: float) -> bool:
         cooldown = float(max(0, int(self.notification_cooldown_seconds or 0)))
         sent_for_type = self._last_notification_sent_at.setdefault(dtype, {})
-        last_sent = sent_for_type.get(device_id)
+        # A recent outage alert must not suppress the following recovery alert.
+        sent_for_device = sent_for_type.setdefault(device_id, {})
+        last_sent = sent_for_device.get(new_status)
         if last_sent is not None and cooldown > 0 and (now - last_sent) < cooldown:
             return False
-        sent_for_type[device_id] = now
+        sent_for_device[new_status] = now
         return True
 
     def _build_monitoring_notification_payload(
@@ -440,7 +450,8 @@ class MonitoringService:
             return None
         except Exception as exc:
             log_with_timestamp(f"Erreur ping systeme ({ip}): {exc}", level="ERROR")
-            return False
+            # A broken/local probe is unknown, not evidence that the host is down.
+            return None
 
     async def is_device_reachable(self, device: Device) -> bool | None:
         timeout_seconds = max(0.25, float(self.ping_timeout_ms) / 1000.0)
@@ -448,6 +459,9 @@ class MonitoringService:
             try:
                 await aioping.ping(device.ip, timeout=timeout_seconds)
                 return True
+            except TimeoutError:
+                # A normal unanswered ICMP probe does not invalidate aioping.
+                return False
             except (PermissionError, OSError) as exc:
                 self._use_aioping = False
                 log_with_timestamp(

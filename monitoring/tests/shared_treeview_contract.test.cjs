@@ -6,6 +6,16 @@ const vm = require('node:vm');
 const { loadSharedUi } = require('./shared_ui_test_helpers.cjs');
 
 const ui = loadSharedUi();
+test('les couleurs de listes respectent les valeurs, la désactivation et la sécurité CSS', () => {
+    const resolve=ui.treeView.resolveListValueColor;
+    const config={enabled:true,field_key:'status',colors:{Actif:'#22C55E'}};
+    assert.equal(resolve(config,{status:' actif '}),'#22c55e');
+    assert.equal(resolve(config,{status:'Autre'}),'');
+    assert.equal(resolve(config,{status:''}),'');
+    assert.equal(resolve({...config,enabled:false},{status:'Actif'}),'');
+    assert.equal(resolve({...config,colors:{Actif:'red;background:url(x)'}},{status:'Actif'}),'');
+    assert.equal(resolve(undefined,{status:'Actif'}),'');
+});
 function treeFor(rows, extra = {}) {
     return Object.assign(Object.create(ui.treeView.SharedTreeView.prototype), {
         getRows: () => rows, getColumns: () => [], getRowKey: row => String(row.id),

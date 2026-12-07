@@ -402,10 +402,11 @@ const MODULE_META = {
 };
 
 
-const NO_CODE_FIELD_KINDS = ["text", "decimal", "ip", "url", "date", "list", "dynamic"];
+const NO_CODE_FIELD_KINDS = ["text", "decimal", "ip", "url", "date", "list", "dynamic", "gps"];
 const NO_CODE_FIELD_KIND_LABELS = {
     text: "Texte",
     decimal: "Montant decimal",
+    gps: "Position GPS (latitude, longitude)",
     ip: "IP",
     url: "URL",
     date: "Date",
@@ -929,6 +930,9 @@ function applyPortalModuleTileVisibility() {
     portalDashboardEditor?.setWorkspaceActive(active);
     modalController?.setWorkspaceActions(activeModuleWorkspaceActions(), async (key, button) => {
         closeProfileMenu();
+        if(key==='menu:active-module:cartography'){
+            await openActiveModuleCartography();return;
+        }
         if(key==='menu:active-module:settings'){
             topMenuController.close();
             await openEmailModuleSettings();return;
@@ -1044,7 +1048,7 @@ function openModal(title, bodyMarkup, options = {}) {
         modalController.open(title, bodyMarkup, options);
         if (presentation === "workspace") {
             modalWorkspaceCaller = {
-                records: appModalBody.querySelector("#service-records-body") ? state.noCodeServiceRecordContext : null,
+                records: appModalBody.querySelector("#service-records-body,.shared-cartography") ? state.noCodeServiceRecordContext : null,
                 directory: appModalBody.querySelector("#directory-body") ? state.directoryContext : null,
             };
         }
@@ -1656,10 +1660,31 @@ function activeModuleWorkspaceActions() {
     const canConfigure = service && !isSystemNoCodeService(service) && canConfigureNoCodeServiceDefinition(service.code);
     const canConfigureEmail = service?.code === "emails" && hasGlobalAdminRole();
     return [
+        ...(service?.tile_config?.cartography?.enabled === true && hasNoCodeServicePermission(service.code,"read") ? [{id:"menu:active-module:cartography",label:"Cartographie",primary:true}] : []),
         ...(canConfigure ? [{id:"menu:active-module:data:definition",label:noCodeServiceActionLabels(service).edit,icon:"settings",iconOnly:true}] : []),
         ...(canConfigureEmail ? [{id:"menu:active-module:settings",label:"Paramètres du module Emails",icon:"settings",iconOnly:true}] : []),
         {id:"data",label:"Données du module",compactLabel:"Données",items:activeModuleDataMenuEntries(context)},
     ];
+}
+
+async function openActiveModuleCartography() {
+    const context = state.noCodeServiceRecordContext;
+    const service = context?.service;
+    if (!service || service.tile_config?.cartography?.enabled !== true || !hasNoCodeServicePermission(service.code,"read")) return;
+    const filters = {...noCodeRecordQuickFilterValueMap(context)};
+    const token = state.token;
+    openModal(`Cartographie — ${service.label || service.code}`, window.NMPSharedCartography.markup(),
+        {presentation:"workspace",inlineHost:"portal"});
+    window.NMPSharedCartography.createController({
+        root:appModalBody.querySelector(".shared-cartography"),
+        load:async()=>{
+            const data = await requestJson(`/admin/custom-services/${encodeURIComponent(service.code)}/cartography?${new URLSearchParams({filters:JSON.stringify(filters)})}`,{cache:"no-store",errorPresentation:"inline"});
+            if (state.token !== token) throw new Error("La session a changé.");
+            return data;
+        },
+        openRecord:id=>openLinkedNoCodeRecordFromSummary(service.code,id),
+        onInventory:()=>{state.noCodeServiceRecordContext=context;return openNoCodeServiceRecords(service.code);},
+    });
 }
 
 async function openEmailModuleSettings() {
@@ -2560,6 +2585,7 @@ class ServiceRecordsTreeView extends (window.NMPSharedUi?.treeView?.SharedTreeVi
             searchThreshold: 0,
             emptyMessage: "Aucune fiche",
             selectable: true,
+            getRowFormatting: () => context?.service?.tile_config?.row_formatting,
             responsive: true,
             selectedRowKeys: Array.isArray(context?.selectedRecordKeys) ? context.selectedRecordKeys : [],
             batchActionsElement: document.getElementById("service-records-batch-actions"),
@@ -2728,6 +2754,7 @@ class NoCodeRelationLinksTreeView extends (window.NMPSharedUi?.treeView?.SharedT
             manageSearchBinding: true,
             searchThreshold: 5,
             emptyMessage: "Aucune fiche liee",
+            getRowFormatting: () => context?.linkedService?.tile_config?.row_formatting,
             getRows: () => (Array.isArray(context?.links) ? context.links : []),
             getColumns: () => {
                 const columns = noCodeRecordColumns(service).slice(0, 8).map((column) => ({
@@ -12357,6 +12384,25 @@ function buildNoCodeServicesModalMarkup() {
     });
 }
 
+function buildNoCodeFieldFormattingMarkup(draft, config = null) {
+    const fieldKey = draft?.originalKey || "__new_field__";
+    const current = config || state.noCodeServiceEditor?.tile_config?.row_formatting || {};
+    return window.NMPSharedUi.formControls.createListColorEditorMarkup({
+        prefix:"service_field_row_formatting", fields:[{...draft, field_key:fieldKey, field_kind:"list"}], fixedFieldKey:fieldKey,
+        config:current.field_key === fieldKey ? current : {enabled:false,field_key:fieldKey,colors:{}},
+    });
+}
+
+function refreshNoCodeFieldFormatting() {
+    const wrap = document.getElementById("service-field-formatting");
+    const root = document.getElementById("service-field-formatting-editor");
+    if (!wrap || !root) return;
+    const draft = state.noCodeServiceEditor?.fieldEditor;
+    wrap.hidden = document.getElementById("service-field-kind")?.value !== "list";
+    const config = window.NMPSharedUi.formControls.readListColorEditor(root,"service_field_row_formatting");
+    window.NMPSharedUi.shell.replaceContent(root,buildNoCodeFieldFormattingMarkup({...draft,options:document.getElementById("service-field-options")?.value || ""},config));
+}
+
 function buildNoCodeFieldEditorAccordionMarkup(draft) {
     const fieldKind = normalizeNoCodeKind(draft?.field_kind || "text");
     const sourceKind = normalizeListSourceKind(draft?.list_source_kind || "local");
@@ -12473,6 +12519,11 @@ function buildNoCodeFieldEditorAccordionMarkup(draft) {
                     <div class="type-schema-field-grid">${dynamicPrefillMarkup || '<small class="muted">Ajoutez d’abord les champs à pré-remplir au module.</small>'}</div>
                     <small class="muted">Pour plusieurs selections, les valeurs sont reunies dans le champ cible.</small>
                 </fieldset>
+                <details id="service-field-formatting" class="field wide no-code-field-advanced-condition" ${fieldKind === "list" ? "" : "hidden"}>
+                    <summary>Mise en page conditionnelle</summary>
+                    <p class="muted">Une seule liste pilote la couleur des lignes du module. Activer ce champ remplace la liste de référence précédente.</p>
+                    <div id="service-field-formatting-editor">${buildNoCodeFieldFormattingMarkup(draft)}</div>
+                </details>
                 <details class="field wide no-code-field-advanced-condition">
                     <summary>Affichage conditionnel</summary>
                     <div class="modal-settings-grid">
@@ -12506,7 +12557,7 @@ function buildNoCodeFieldEditorAccordionMarkup(draft) {
                 <input id="service-field-quick-filter" type="checkbox" ${draft?.quick_filter ? "checked" : ""}>
                 <span>Filtre rapide dans la vue du module</span>
             </label>
-            <div id="service-field-quick-filter-settings" class="type-schema-field-grid" ${draft?.quick_filter ? "" : "hidden"}>
+            <fieldset id="service-field-quick-filter-settings" class="shared-conditional-fields type-schema-field-grid" data-shared-condition="${escapeHtml(JSON.stringify({name:"service-field-quick-filter",value:true}))}" ${draft?.quick_filter ? "" : "hidden disabled"}>
                 ${fieldKind === "date" ? `
                     <label class="field">
                         <span>Type de filtre</span>
@@ -12525,7 +12576,7 @@ function buildNoCodeFieldEditorAccordionMarkup(draft) {
                         ${fieldKind === "date" ? `<option value="current_year" ${quickFilterDefault === "current_year" ? "selected" : ""}>Année en cours</option>` : ""}
                     </select>
                 </label>
-            </div>
+            </fieldset>
             <div class="type-schema-field-actions">
                 ${createActionButtonMarkup({ preset: "cancel", action: "service:field:cancel" })}
                 ${createActionButtonMarkup({ preset: "save", type: "button", action: "service:field:save", label: "Enregistrer le champ" })}
@@ -12588,6 +12639,15 @@ function syncNoCodeServiceEditorFromForm(form = document.getElementById("modal-s
         editor.color = /^#[0-9a-f]{6}$/i.test(String(colorInput.value || "")) ? String(colorInput.value).toLowerCase() : "";
     }
     const tileShowCountInput = form.querySelector('[name="service_tile_show_count"]');
+    const cartographyEnabled = form.querySelector('[name="service_cartography_enabled"]');
+    if (cartographyEnabled instanceof HTMLInputElement) {
+        const config = {...editor.tile_config?.cartography,enabled: cartographyEnabled.checked};
+        const previewControls = Array.from(form.querySelectorAll('[data-map-preview-field]'));
+        if (previewControls.length) config.preview_field_keys = previewControls.map(input=>input.value).filter(Boolean);
+        const colorField = form.querySelector('[name="service_map_color_field"]');
+        if (colorField && colorField.value !== "__legacy__") config.color_field_key = colorField.value;
+        editor.tile_config = {...editor.tile_config, cartography: config};
+    }
     const indicators=window.NMPSharedUi.dashboard.readIndicators(form);
     if(indicators!==undefined)editor.tile_config={...editor.tile_config,dashboard_indicators:indicators};
     const recordMailEnabled = form.querySelector('[name="service_record_mail_enabled"]');
@@ -12716,6 +12776,7 @@ function syncNoCodeServiceEditorFromForm(form = document.getElementById("modal-s
 }
 
 function refreshNoCodeFieldDefaultChoices() {
+    refreshNoCodeFieldFormatting();
     const kindSelect = document.getElementById("service-field-kind");
     const optionsInput = document.getElementById("service-field-options");
     const defaultControl = document.getElementById("service-field-default");
@@ -13024,83 +13085,67 @@ function buildNoCodeServiceIconGalleryMarkup(editor) {
 function buildNoCodeServiceIdentityStepMarkup(editor) {
     const serviceCodeDisplay = noCodeServiceTechnicalCodeDisplay(editor);
     const isReservedCode = isReservedSystemEntityCode(editor?.code || serviceCodeDisplay);
-    const remoteAccess = editor?.tile_config?.remote_access && typeof editor.tile_config.remote_access === "object" ? editor.tile_config.remote_access : {};
-    const remoteEnabled = Boolean(remoteAccess.enabled);
-    const remoteFieldKey = String(remoteAccess.field_key || "").trim();
-    const remoteScheme = ["http", "https", "url"].includes(String(remoteAccess.scheme || "")) ? String(remoteAccess.scheme) : "url";
-    const remoteLabel = String(remoteAccess.label || "Ouvrir l'interface").trim();
-    const remoteFieldOptions = (editor?.fields || []).map((field) => {
-        const key = String(field?.field_key || "").trim();
-        const label = String(field?.label || key).trim();
-        return key ? `<option value="${escapeHtml(key)}" ${key === remoteFieldKey ? "selected" : ""}>${escapeHtml(label)}</option>` : "";
-    }).join("");
-    const dateFields = (editor?.fields || []).filter((field) => normalizeNoCodeKind(field?.field_kind) === "date");
-    const notificationRulesByField = new Map((Array.isArray(editor?.notification_rules) ? editor.notification_rules : []).map((rule) => [String(rule?.field_key || "").trim(), rule]));
-    const notificationsEnabled = notificationRulesByField.size > 0;
-    const notificationFieldsMarkup = dateFields.map((field) => {
-        const key = String(field?.field_key || "").trim();
-        const rule = notificationRulesByField.get(key);
-        const offsets = Array.isArray(rule?.offset_days) ? rule.offset_days.join(", ") : "";
-        return `<label class="field"><span>${escapeHtml(String(field?.label || key))}</span><input data-service-notification-offsets="${escapeHtml(key)}" value="${escapeHtml(offsets)}" placeholder="Ex. 90, 60, 30"></label>`;
-    }).join("");
+    const controls = window.NMPSharedUi.formControls;
+    const field = controls.createFieldMarkup;
+    const section = controls.createFormSectionMarkup;
+    const dependent = controls.createConditionalFieldsMarkup;
+    const toggle = (key, label, checked, help = "") => field({key, label, inputType:"checkbox", checked, uncheckedValue:null, help, wide:true});
+    const remote = editor?.tile_config?.remote_access || {};
+    const remoteEnabled = Boolean(remote.enabled);
+    const cartographyEnabled = editor.tile_config?.cartography?.enabled === true;
+    const mapConfig = editor.tile_config?.cartography || {};
+    const previewFields = (editor.fields || []).filter(f=>f.show_in_list !== false && ["text","list","date","decimal"].includes(f.field_kind || "text") && !/password|login|secret|token|api_key|mot_de_passe|mdp/i.test(f.field_key || ""));
+    const titleField = previewFields.find(f=>(f.field_kind || "text") === "text");
+    const previewKeys = mapConfig.preview_field_keys ?? previewFields.filter(f=>f !== titleField).slice(0,4).map(f=>f.field_key);
+    const colorMapping = editor.tile_config?.row_formatting || {};
+    const colorSource = (editor.fields || []).find(f=>f.field_kind === "list" && f.field_key === colorMapping.field_key);
+    const colorOptions = [{value:"",label:"Couleur neutre"}];
+    if (colorSource) colorOptions.push({value:colorSource.field_key,label:colorSource.label || colorSource.field_key});
+    if (mapConfig.color_field_key && !colorOptions.some(o=>o.value === mapConfig.color_field_key)) colorOptions.push({value:mapConfig.color_field_key,label:"Liste indisponible — choisir une autre source"});
+    if (mapConfig.thematic && !("color_field_key" in mapConfig)) colorOptions.push({value:"__legacy__",label:"Conserver les couleurs cartographiques existantes"});
     return `
         <section class="no-code-service-wizard-panel no-code-service-identity-panel">
             <div class="no-code-service-panel-head">
-                <div>
-                    <h3>Identite du service</h3>
-                    <p class="muted">Nom, visibilite et options de base.</p>
-                </div>
+                <div><h3>Identité du service</h3><p class="muted">Nom, disponibilité et fonctionnalités du module.</p></div>
                 <span id="service-technical-code-badge" class="no-code-service-code">${escapeHtml(serviceCodeDisplay)}</span>
             </div>
             <div class="modal-settings-grid">
                 ${createFieldMarkup("service_label", "Nom du service", editor.label || "")}
-                <label class="field">
-                    <span>Code technique</span>
-                    <input id="service-technical-code-display" type="text" value="${escapeHtml(serviceCodeDisplay)}" disabled>
-                </label>
+                ${field({key:"service_technical_code_display",id:"service-technical-code-display",label:"Code technique",value:serviceCodeDisplay,disabled:true})}
             </div>
             <details class="no-code-service-advanced-options">
-                <summary>Parametres supplementaires</summary>
-                <div class="no-code-service-option-grid">
-                    <label class="check-field">
-                        <input name="service_is_technical" type="checkbox" ${editor.is_technical ? "checked" : ""}>
-                        <span>Module technique</span>
-                        <small>Actif pour les relations et administrable dans Gestion des modules ; masqué dans les menus et la vue d’ensemble.</small>
-                    </label>
-                    <label class="check-field">
-                        <input name="service_is_active" type="checkbox" ${(editor.is_technical || editor.is_active) ? "checked" : ""} ${editor.is_technical ? "disabled" : ""}>
-                        <span>${editor.is_technical ? "Service actif (requis pour un module technique)" : "Service actif dans le portail"}</span>
-                    </label>
-                    ${isReservedCode ? `<p class="muted no-code-service-system-note">Nom reserve : ce referentiel existe comme module systeme, pas comme service personnalise.</p>` : ""}
-                    <label class="check-field">
-                        <input name="service_credentials_enabled" type="checkbox" ${editor.credentials_enabled ? "checked" : ""}>
-                        <span>Identifiants login et mot de passe</span>
-                    </label>
-                    <label class="check-field">
-                        <input name="service_tile_show_count" type="checkbox" ${editor.tile_config?.show_count !== false ? "checked" : ""}>
-                        <span>Afficher le nombre de fiches sur la tuile</span>
-                    </label>
+                <summary>Paramètres avancés</summary>
+                <div class="shared-settings-sections">
+                    ${section({title:"Disponibilité",fields:[
+                        toggle("service_is_technical","Module technique",Boolean(editor.is_technical),"Disponible pour les relations et l’administration ; masqué dans les menus et la vue d’ensemble."),
+                        dependent({name:"service_is_technical",value:false,active:!editor.is_technical,fields:[
+                            field({key:"service_is_active",label:"Service actif dans le portail",inputType:"checkbox",checked:Boolean(editor.is_technical || editor.is_active),disabled:Boolean(editor.is_technical),uncheckedValue:null}),
+                        ]}),
+                        isReservedCode ? '<p class="muted wide">Nom réservé : ce référentiel existe comme module système.</p>' : "",
+                    ]})}
+                    ${section({title:"Fiches et tuile",fields:[
+                        toggle("service_credentials_enabled","Identifiants login et mot de passe",Boolean(editor.credentials_enabled)),
+                        toggle("service_tile_show_count","Afficher le nombre de fiches sur la tuile",editor.tile_config?.show_count !== false),
+                    ]})}
+                    ${section({title:"Cartographie",fields:[
+                        toggle("service_cartography_enabled","Activer la cartographie de ce module",cartographyEnabled),
+                        dependent({name:"service_cartography_enabled",active:cartographyEnabled,fields:[
+                            section({title:"Informations de l’aperçu au survol",description:"Seules les informations choisies ci-dessous seront affichées, dans cet ordre. Aucune retire une information ; le titre de la fiche reste affiché.",fields:
+                                Array.from({length:4},(_,index)=>field({key:`service_map_preview_${index}`,label:`Information ${index+1}`,inputType:"select",value:previewKeys[index] || "",data:{map_preview_field:true},options:[{value:"",label:"Aucune"},...previewFields.map(f=>({value:f.field_key,label:f.label || f.field_key}))]}))
+                            }),
+                            field({key:"service_map_color_field",label:"Hériter des couleurs de la liste",inputType:"select",value:mapConfig.color_field_key ?? (mapConfig.thematic ? "__legacy__" : ""),options:colorOptions,help:"Les couleurs sont définies dans les paramètres du champ liste, sous Mise en page conditionnelle. Elles sont reprises même si la coloration du tableau est désactivée. Les valeurs sans couleur restent grises."}),
+                            controls.createFeedbackMarkup({message:"Le champ Position GPS est ajouté automatiquement à l’enregistrement du module. Saisissez latitude, longitude dans les fiches à localiser. Les coordonnées sont conservées si vous désactivez la cartographie."}),
+                        ]}),
+                    ]})}
+                    ${section({title:"Accès distant",fields:[
+                        toggle("service_remote_enabled","Accès distant depuis la fiche",remoteEnabled,"Affiche un lien lorsque le champ de destination est renseigné."),
+                        dependent({name:"service_remote_enabled",active:remoteEnabled,fields:[
+                            field({key:"service_remote_field",label:"Champ de destination",inputType:"select",value:remote.field_key || "",options:[{value:"",label:"Choisir un champ"},...(editor.fields || []).filter(f=>f.field_key).map(f=>({value:f.field_key,label:f.label || f.field_key}))]}),
+                            field({key:"service_remote_scheme",label:"Type de lien",inputType:"select",value:remote.scheme || "url",options:[{value:"url",label:"URL complète (http:// ou https://)"},{value:"http",label:"Adresse IP / hôte en HTTP"},{value:"https",label:"Adresse IP / hôte en HTTPS"}]}),
+                            field({key:"service_remote_label",label:"Libellé du bouton",value:remote.label || "Ouvrir l’interface"}),
+                        ]}),
+                    ]})}
                     ${window.NMPSharedUi.dashboard.createIndicatorEditorMarkup(editor.fields || [],editor.tile_config?.dashboard_indicators || [])}
-                    <label class="check-field">
-                        <input name="service_remote_enabled" type="checkbox" ${remoteEnabled ? "checked" : ""}>
-                        <span>Acces distant depuis la fiche</span>
-                        <small>Affiche un lien uniquement lorsque le champ choisi est renseigne.</small>
-                    </label>
-                    <div id="service-remote-options" class="no-code-service-option-grid" ${remoteEnabled ? "" : "hidden"}>
-                        <label class="field">
-                            <span>Champ de destination</span>
-                            <select name="service_remote_field"><option value="">Choisir un champ</option>${remoteFieldOptions}</select>
-                        </label>
-                        <label class="field">
-                            <span>Type de lien</span>
-                            <select name="service_remote_scheme">
-                                <option value="url" ${remoteScheme === "url" ? "selected" : ""}>URL complete (http:// ou https://)</option>
-                                <option value="http" ${remoteScheme === "http" ? "selected" : ""}>Adresse IP / hote en HTTP</option>
-                                <option value="https" ${remoteScheme === "https" ? "selected" : ""}>Adresse IP / hote en HTTPS</option>
-                            </select>
-                        </label>
-                        <label class="field"><span>Libelle du bouton</span><input name="service_remote_label" value="${escapeHtml(remoteLabel)}"></label>
-                    </div>
                 </div>
             </details>
             ${isReservedCode ? "" : buildNoCodeServiceIconGalleryMarkup(editor)}
@@ -13397,7 +13442,12 @@ function selectedNoCodeRelationDraft(editor) {
 
 function buildNoCodeServiceDocumentsStepMarkup(editor) {
     const documents = editor?.tile_config?.documents || {};
-    return `<section class="no-code-service-wizard-panel"><div class="no-code-service-panel-head"><div><h3>Documents et stockage</h3><p class="muted">Associez un stockage a un champ de la fiche, par exemple « Reference devis » ou « Bon de commande ».</p></div></div><label class="check-field"><input name="service_documents_enabled" type="checkbox" ${documents.enabled ? "checked" : ""}><span>Activer les documents pour ce module</span></label>${buildTreeSectionMarkup({ title: "Documents lies", headId: "service-documents-head", bodyId: "service-documents-body", headMarkup: "<tr><th>Champ de la fiche</th><th>Stockage</th><th>Emplacement SMB configure</th><th>Dossier distant</th><th>Actions</th></tr>", titleActionsMarkup: createActionButtonMarkup({ preset: "add", type: "button", action: "service:documents:add", label: "Ajouter un document" }), emptyMessage: "Aucun document configure." })}</section>`;
+    const controls = window.NMPSharedUi.formControls;
+    return `<section class="no-code-service-wizard-panel">
+        <div class="no-code-service-panel-head"><div><h3>Documents et stockage</h3><p class="muted">Associez un stockage à un champ de la fiche.</p></div></div>
+        ${controls.createFieldMarkup({key:"service_documents_enabled",label:"Activer les documents pour ce module",inputType:"checkbox",checked:Boolean(documents.enabled),uncheckedValue:null})}
+        ${controls.createConditionalFieldsMarkup({name:"service_documents_enabled",active:Boolean(documents.enabled),fields:[buildTreeSectionMarkup({ title: "Documents lies", headId: "service-documents-head", bodyId: "service-documents-body", headMarkup: "<tr><th>Champ de la fiche</th><th>Stockage</th><th>Emplacement SMB configure</th><th>Dossier distant</th><th>Actions</th></tr>", titleActionsMarkup: createActionButtonMarkup({ preset: "add", type: "button", action: "service:documents:add", label: "Ajouter un document" }), emptyMessage: "Aucun document configure." })]})}
+    </section>`;
 }
 
 function noCodeServiceDocumentFieldKey(entry) {
@@ -15541,9 +15591,11 @@ function buildNoCodeServiceRecordMailMarkup(editor) {
     const canManage = Boolean(editor.code && hasGlobalAdminRole());
     return window.NMPSharedUi.formControls.createFormSectionMarkup({title:"Courriers depuis les fiches",description:"Active le composeur de courrier pour ce module. Chaque envoi exige une validation humaine ; le transport SMTP reste celui de l’application.",fields:[
         window.NMPSharedUi.createFieldMarkup({key:"service_record_mail_enabled",label:"Autoriser la préparation de courriers depuis les fiches",inputType:"checkbox",checked:config.enabled,uncheckedValue:null}),
+        window.NMPSharedUi.formControls.createConditionalFieldsMarkup({name:"service_record_mail_enabled",active:config.enabled,fields:[
         window.NMPSharedUi.createFieldMarkup({key:"service_record_mail_template",label:"Modèle proposé par défaut",inputType:"select",value:config.template_code,options:choices}),
         `<div class="modal-actions">${createActionButtonMarkup({action:"service:mail-template:create",label:"Créer un modèle de courrier",disabled:!canManage})}${createActionButtonMarkup({action:"service:mail-template:edit",label:"Personnaliser le modèle sélectionné",disabled:!canManage || !templates.some(row=>row.code === config.template_code)})}</div>`,
         `<p class="muted">${!editor.code ? "Enregistrez le module avant de créer ses modèles." : !hasGlobalAdminRole() ? "La création et la modification des modèles nécessitent les droits de configuration des notifications." : "Les modèles restent rattachés à ce module dans le catalogue partagé de messages."}${templates.length ? "" : " Aucun modèle de courrier actif n’est disponible pour ce module."}</p>`,
+        ]}),
     ]});
 }
 
@@ -15901,12 +15953,32 @@ function startNoCodeFieldEditor(fieldKey = "") {
     renderNoCodeServiceDocumentsTreeView();
 }
 
+function pruneNoCodeFieldPresentation(editor, fieldKey, fieldKind = "") {
+    const tile = {...editor.tile_config};
+    const map = tile.cartography ? {...tile.cartography} : null;
+    if (map) {
+        tile.cartography = map;
+        if (Array.isArray(map.preview_field_keys) && !["text", "list", "date", "decimal"].includes(fieldKind)) {
+            map.preview_field_keys = map.preview_field_keys.filter(key=>key !== fieldKey);
+        }
+        if (fieldKind !== "list") {
+            if (map.color_field_key === fieldKey) map.color_field_key = "";
+            if (map.thematic?.field_key === fieldKey) delete map.thematic;
+        }
+    }
+    if (fieldKind !== "list" && tile.row_formatting?.field_key === fieldKey) {
+        tile.row_formatting = {enabled:false,field_key:"",colors:{}};
+    }
+    editor.tile_config = tile;
+}
+
 function removeNoCodeField(fieldKey) {
     const editor = state.noCodeServiceEditor;
     if (!editor) {
         return;
     }
     const wanted = String(fieldKey || "").trim();
+    pruneNoCodeFieldPresentation(editor, wanted);
     editor.fields = (editor.fields || []).filter((row) => String(row.field_key || "").trim() !== wanted);
     editor.fieldEditor = null;
     renderNoCodeServiceEditor();
@@ -16026,6 +16098,12 @@ function saveNoCodeFieldDraft() {
             ? String(quickFilterDefaultSelect.value || "").slice("value:".length)
             : "",
     };
+    const formatting = window.NMPSharedUi.formControls.readListColorEditor(document,"service_field_row_formatting");
+    const currentFormatting = editor.tile_config?.row_formatting;
+    if (formatting && (formatting.enabled || currentFormatting?.field_key === fieldKey)) {
+        editor.tile_config = {...editor.tile_config,row_formatting:{...formatting,field_key:fieldKey,enabled:fieldKind === "list" && formatting.enabled}};
+    }
+    pruneNoCodeFieldPresentation(editor, fieldKey, fieldKind);
     const dynamicFields = Array.isArray(editor.tile_config?.dynamic_fields) ? editor.tile_config.dynamic_fields : [];
     const withoutCurrent = dynamicFields.filter((item) => String(item?.field_key || "") !== fieldKey);
     editor.tile_config = {
@@ -22628,6 +22706,11 @@ function buildNoCodeRecordEditorMarkup() {
         const label = String(field.label || fieldKey).trim() || fieldKey;
         const kind = normalizeNoCodeKind(field.field_kind || "text");
         const currentValue = String((editor.values || {})[fieldKey] || "");
+        if (kind === "gps") {
+            return window.NMPSharedUi.createFieldMarkup({key:`record_field_${fieldKey}`,label,value:currentValue,
+                required:Boolean(field.required),placeholder:"latitude, longitude",
+                help:"Coordonnées WGS84 : latitude de −90 à 90, longitude de −180 à 180. Utilisez le point décimal ; laissez vide si la position est inconnue."});
+        }
         const helpMarkup = String(field.help_text || "").trim()
             ? `<small class="muted">${escapeHtml(String(field.help_text).trim())}</small>`
             : "";
@@ -26761,6 +26844,10 @@ async function handleNoCodeModalSubmit(form) {
                     body: JSON.stringify(payload),
                 },
             );
+            if (Array.isArray(payload.tile_config.cartography?.preview_field_keys)
+                && JSON.stringify(savedService?.tile_config?.cartography?.preview_field_keys) !== JSON.stringify(payload.tile_config.cartography.preview_field_keys)) {
+                throw new Error("Le serveur n’a pas conservé les informations de l’aperçu cartographique. Vos choix restent dans ce formulaire ; rechargez le serveur avant de réessayer.");
+            }
             let relationsMessage = "";
             if (editor.mode !== "edit" || canManageOwnedNoCodeService(editor.code, "update")) {
                 const relationPayloads = noCodeRelationApiPayloads(editor);
@@ -29847,13 +29934,6 @@ appModalBody.addEventListener("change", async (event) => {
         target.dataset.manual = "true";
         return;
     }
-    if (target instanceof HTMLInputElement && target.name === "service_remote_enabled") {
-        const options = document.getElementById("service-remote-options");
-        if (options instanceof HTMLElement) {
-            options.hidden = !target.checked;
-        }
-        return;
-    }
     if (target instanceof HTMLInputElement && target.name === "service_notification_enabled") {
         const options = document.getElementById("service-notification-options");
         if (options instanceof HTMLElement) {
@@ -29904,7 +29984,11 @@ appModalBody.addEventListener("change", async (event) => {
             if (editor.is_technical) {
                 editor.is_active = true;
             }
-            renderNoCodeServiceEditorShell();
+            const active = target.form?.querySelector('[name="service_is_active"]');
+            if (active instanceof HTMLInputElement) {
+                active.checked = editor.is_active;
+                active.disabled = editor.is_technical;
+            }
         }
         return;
     }
@@ -29912,13 +29996,6 @@ appModalBody.addEventListener("change", async (event) => {
         const editor = state.noCodeServiceEditor;
         if (editor) {
             editor.credentials_enabled = Boolean(target.checked);
-        }
-        return;
-    }
-    if (target.id === "service-field-quick-filter" && target instanceof HTMLInputElement) {
-        const settings = document.getElementById("service-field-quick-filter-settings");
-        if (settings instanceof HTMLElement) {
-            settings.hidden = !target.checked;
         }
         return;
     }

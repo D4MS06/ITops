@@ -451,6 +451,8 @@ def create_app(
         lifespan=_build_lifespan(services, stop_runtime_on_shutdown),
     )
     app.state.services = services
+    from monitoring.services.cartography_backgrounds import map_data_root
+    app.mount("/web/cartography-data", WebStaticFiles(directory=str(map_data_root()), check_dir=False), name="cartography-data")
     app.mount("/web", WebStaticFiles(directory=str(WEB_DIR)), name="web")
 
     def get_services() -> ApiServices:
@@ -9280,7 +9282,10 @@ def _register_admin_routes(app: FastAPI, get_services, require_session) -> None:
         if not normalized_code:
             raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Code service invalide.")
         try:
-            normalized_fields = normalize_service_fields(list(payload.fields or []))
+            from monitoring.services.cartography import prepare_cartography_fields
+            previous = api.logs.get_custom_service(code=normalized_code) or {}
+            normalized_fields = normalize_service_fields(prepare_cartography_fields(
+                list(payload.fields or []), payload.tile_config, list(previous.get("fields") or [])))
         except ValueError as exc:
             raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
         normalized_fields = [
@@ -9310,6 +9315,9 @@ def _register_admin_routes(app: FastAPI, get_services, require_session) -> None:
         try:
             resolved_fields = _resolve_service_field_options(api, normalized_fields)
             validate_source_defaults(resolved_fields)
+            if "row_formatting" in payload.tile_config:
+                from monitoring.services.conditional_formatting import normalize_row_formatting
+                payload.tile_config["row_formatting"] = normalize_row_formatting(payload.tile_config["row_formatting"], resolved_fields)
         except ValueError as exc:
             raise HTTPException(422, str(exc)) from exc
         payload.notification_rules = _normalize_custom_service_notification_rules(resolved_fields, payload.notification_rules)
@@ -11394,6 +11402,22 @@ def _register_admin_routes(app: FastAPI, get_services, require_session) -> None:
         csv_bytes = export_custom_service_records_to_csv(service=service, rows=rows)
         filename = f"service_records_{normalized_service_code}.csv"
         return _csv_stream_response(csv_bytes=csv_bytes, filename=filename)
+
+    @app.get("/admin/custom-services/{service_code}/cartography")
+    def get_custom_service_cartography(service_code: str, response: Response, filters: str = "{}",
+                                       api: ApiServices = Depends(get_services), session=Depends(require_session)):
+        from monitoring.services.cartography import load_cartography
+        response.headers["Cache-Control"] = "no-store"
+        service = _get_custom_service_or_404(api, service_code)
+        require_custom_service_permission(api=api, session=session, service_code=service["code"], permission="read")
+        if service.get("tile_config", {}).get("cartography", {}).get("enabled") is not True:
+            raise HTTPException(409, "La cartographie est désactivée pour ce module.")
+        try:
+            return load_cartography(api.logs, service, filters)
+        except (ValueError, TypeError) as exc:
+            raise HTTPException(422, "Filtres cartographiques invalides.") from exc
+        except OverflowError as exc:
+            raise HTTPException(413, str(exc)) from exc
 
     @app.get("/admin/custom-services/{service_code}/records/query", response_model=CustomServiceRecordQueryResponse)
     def query_admin_custom_service_records(

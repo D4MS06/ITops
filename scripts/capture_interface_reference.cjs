@@ -86,6 +86,24 @@ const scenarios = {
  empty: portalSeed + `state.noCodeServiceRecordContext=createNoCodeServiceRecordContext(${JSON.stringify(service)},null,{recordsPage:{items:[],total:0,limit:50,offset:0},relations:[]});renderNoCodeServiceRecordsModal({inline:true});`,
  setup: ''
 };
+scenarios['indicator-values'] = portalSeed + `
+const fields=[{field_key:'status',label:'Statut',field_kind:'list',quick_filter:true,options:'ready,waiting',option_labels:{ready:'Fonctionnel',waiting:'En attente'}},
+ {field_key:'site',label:'Site',field_kind:'list',quick_filter:true,options:'school,hall',option_labels:{school:'Ecole',hall:'Mairie'}},
+ {field_key:'description',label:'Description',field_kind:'text',quick_filter:true}];
+openModal('Indicateurs de la tuile','<form id="indicator-values-form">'+window.NMPSharedUi.dashboard.createIndicatorEditorMarkup(fields,[{field:'status',value:'ready',label:'Fonctionnels'},{field:'site',value:'school',label:'Ecole'}])+'</form>');
+const form=document.getElementById('indicator-values-form'),control=name=>form.elements.namedItem(name);
+if(control('dashboard_indicator_0_value').tagName!=='SELECT'||control('dashboard_indicator_0_value').selectedOptions[0].textContent!=='Fonctionnel')throw Error('Indicator must offer selected list values and labels');
+control('dashboard_indicator_0_field').value='site';control('dashboard_indicator_0_field').dispatchEvent(new Event('change',{bubbles:true}));
+if(control('dashboard_indicator_0_value').value!==''||control('dashboard_indicator_0_value').options[1].value!=='school'||control('dashboard_indicator_1_value').value!=='school')throw Error('Changing filter must reset only its own choices');
+control('dashboard_indicator_0_value').value='hall';
+if(window.NMPSharedUi.dashboard.readIndicators(form)[0].value!=='hall')throw Error('Indicator must persist the stable source value');
+control('dashboard_indicator_0_field').value='description';control('dashboard_indicator_0_field').dispatchEvent(new Event('change',{bubbles:true}));
+if(control('dashboard_indicator_0_value').tagName!=='INPUT')throw Error('Free filters must keep text entry');
+control('dashboard_indicator_0_field').value='';control('dashboard_indicator_0_field').dispatchEvent(new Event('change',{bubbles:true}));
+if(!control('dashboard_indicator_0_value').disabled||window.NMPSharedUi.dashboard.readIndicators(form).length!==1)throw Error('Unused indicator must disable its value');
+control('dashboard_indicator_0_field').value='status';control('dashboard_indicator_0_field').dispatchEvent(new Event('change',{bubbles:true}));
+control('dashboard_indicator_0_value').value='ready';
+`;
 scenarios['system-inventory'] = portalSeed + `
 const agents={...${JSON.stringify(service)},code:'utilisateurs',label:'Agents',is_system:true};
 const access={code:'directory_agents',label:'Agents',granted:true,is_active:true,route_path:'#directory=agents',permissions:['read','create','import','export']};
@@ -194,6 +212,9 @@ const formReference=require('./interface_form_reference.cjs');
 if(finalStage)scenarios['monitoring-device-edit']=portalSeed+formReference.monitoringDevice;
 const formLayoutReference=require('./interface_form_layout_reference.cjs');
 if(stage==='forms')scenarios['form-layout']=portalSeed+formLayoutReference.seed;
+if(stage==='forms')scenarios['module-settings']=portalSeed+formLayoutReference.settingsSeed;
+const rowFormattingReference=require('./interface_row_formatting_reference.cjs');
+if(stage==='forms')scenarios['row-formatting']=portalSeed+rowFormattingReference.seed;
 if(stage==='phase3'||stage==='forms'||(stage==='phase4'||finalStage)){scenarios['device-form']=portalSeed+formReference.device;scenarios['admin-form']=portalSeed+formReference.admin;scenarios['form-states']=portalSeed+formReference.states;}
 
 const treeReference=require('./interface_tree_reference.cjs');
@@ -460,6 +481,7 @@ async function main() {
      if(checks)report[report.length-1].roleEntityChecks=checks;
     }
     if(stage==='forms'&&family==='itops') {
+     if(scenario==='row-formatting')report[report.length-1].rowFormattingChecks=await rowFormattingReference.check({evaluate,send,capture:async(label)=>writeCapture(path.join(output,name+'-'+label+'.png'),Buffer.from((await send('Page.captureScreenshot',{format:'png'})).data,'base64'))});
      const checks=await formLayoutReference.check({scenario,evaluate,waitUntil,capture:async(label)=>writeCapture(path.join(output,name+'-'+label+'.png'),Buffer.from((await send('Page.captureScreenshot',{format:'png'})).data,'base64'))});
      if(checks)report[report.length-1].formLayoutChecks=checks;
     }

@@ -11,7 +11,7 @@ class MonitoringCycleState:
     consecutive_successes: dict[str, int] = field(default_factory=dict)
     diagnostic_failure_logged: dict[str, bool] = field(default_factory=dict)
 
-    def prune(self, known_ids: set[str], notification_state: dict[str, float]) -> None:
+    def prune(self, known_ids: set[str], notification_state: dict[str, dict[str, float]]) -> None:
         self._prune_map(self.failure_since, known_ids)
         self._prune_map(self.success_since, known_ids)
         self._prune_map(self.consecutive_failures, known_ids)

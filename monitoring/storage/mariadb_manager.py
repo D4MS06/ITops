@@ -4970,6 +4970,15 @@ class MariaDBFileManager(ProviderRequestMixin):
         is_active = bool(is_active) or bool(is_technical)
         if self.is_reserved_system_entity_code(normalized_code):
             raise ValueError("Ce nom est reserve a un module systeme et ne peut pas etre utilise comme service personnalise.")
+        from monitoring.services.cartography import prepare_cartography_fields
+        config = json.loads(treeview_config) if treeview_config else {}
+        previous = {} if create_only else (self.get_custom_service(code=normalized_code) or {})
+        fields = prepare_cartography_fields(list(fields or []), config.get("tile") or {}, list(previous.get("fields") or []))
+        if "row_formatting" in (config.get("tile") or {}):
+            from monitoring.services.conditional_formatting import normalize_row_formatting
+            config["tile"]["row_formatting"] = normalize_row_formatting(config["tile"]["row_formatting"], fields)
+        if "cartography" in (config.get("tile") or {}) or "row_formatting" in (config.get("tile") or {}):
+            treeview_config = json.dumps(config, ensure_ascii=False)
         normalized_fields = [
             dict(field or {})
             for field in list(fields or [])
@@ -5986,10 +5995,12 @@ class MariaDBFileManager(ProviderRequestMixin):
         normalized_record_id = str(record_id or "").strip() or uuid.uuid4().hex
         now_iso = dt.datetime.now(dt.timezone.utc).replace(microsecond=0).strftime("%Y-%m-%d %H:%M:%S")
         history_changed_at_iso = self._normalize_custom_service_history_changed_at(history_changed_at) or now_iso
-        payload_json = json.dumps(values or {}, ensure_ascii=False)
         normalized_children = list(children or [])
         created_at = now_iso
         service = self.get_custom_service(code=normalized_code)
+        from monitoring.services.cartography import normalize_gps_record_values
+        values = normalize_gps_record_values((service or {}).get("fields", []), values)
+        payload_json = json.dumps(values, ensure_ascii=False)
         unique_fields = [field for field in (service or {}).get("fields", [])
                          if field.get("unique_value") and str((values or {}).get(field["field_key"]) or "").strip()]
         with MariaDBFileManager._lock:

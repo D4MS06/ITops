@@ -2,6 +2,28 @@ const assert = require('node:assert/strict');
 const test = require('node:test');
 const { loadSharedUi } = require('./shared_ui_test_helpers.cjs');
 
+test('la couleur personnalisee utilise un controle natif accessible dans la palette, y compris en lecture seule', () => {
+    const controls = loadSharedUi().formControls;
+    const markup = controls.createFieldMarkup({key:'color',id:'custom-color',label:'Couleur',inputType:'color',value:'#123456'});
+    assert.match(markup, /<label class="shared-color-custom" for="custom-color">[^<]+<input class="shared-color-native" type="color"/);
+    assert.doesNotMatch(markup, /tabindex="-1"|aria-hidden="true"/);
+    assert.match(markup, /name="color"[^>]+value="#123456"/);
+    const readonly = controls.createFieldMarkup({key:'color',label:'Couleur',inputType:'color',value:'#123456',readOnly:true});
+    assert.match(readonly, /class="shared-color-native"[^>]+ disabled/);
+    assert.match(readonly, /type="hidden" name="color" value="#123456"/);
+});
+
+test('les groupes conditionnels échappent le parent et démarrent masqués sans supprimer les champs', () => {
+    const controls = loadSharedUi().formControls;
+    const markup = controls.createConditionalFieldsMarkup({name:'parent" onclick="alert(1)',fields:[
+        controls.createFieldMarkup({key:'draft',label:'Brouillon',value:'Valeur conservée'}),
+    ]});
+    assert.match(markup, /<fieldset [^>]+ hidden disabled>/);
+    assert.doesNotMatch(markup, / onclick="/);
+    assert.match(markup, /name="draft"/);
+    assert.match(markup, /value="Valeur conservée"/);
+});
+
 test('les champs conservent zéro et faux, les listes comparent les valeurs et échappent les données', () => {
     const ui = loadSharedUi();
     assert.match(ui.createFieldMarkup({key:'count',label:'Quantité',value:0}), /value="0"/);
