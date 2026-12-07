@@ -419,7 +419,8 @@ const NO_CODE_SERVICE_WIZARD_STEPS = [
     { value: 3, label: "Documents" },
     { value: 4, label: "Automatisations" },
     { value: 5, label: "Relations" },
-    { value: 6, label: "Recapitulatif" },
+    { value: 6, label: "Vues liées" },
+    { value: 7, label: "Recapitulatif" },
 ];
 const NO_CODE_CREDENTIAL_LOGIN_KEY = "device_login";
 const NO_CODE_CREDENTIAL_PASSWORD_KEY = "device_password";
@@ -930,6 +931,9 @@ function applyPortalModuleTileVisibility() {
     portalDashboardEditor?.setWorkspaceActive(active);
     modalController?.setWorkspaceActions(activeModuleWorkspaceActions(), async (key, button) => {
         closeProfileMenu();
+        if(key.startsWith('menu:active-module:view:')){
+            await openActiveModuleView(key.slice('menu:active-module:view:'.length));return;
+        }
         if(key==='menu:active-module:cartography'){
             await openActiveModuleCartography();return;
         }
@@ -1048,7 +1052,7 @@ function openModal(title, bodyMarkup, options = {}) {
         modalController.open(title, bodyMarkup, options);
         if (presentation === "workspace") {
             modalWorkspaceCaller = {
-                records: appModalBody.querySelector("#service-records-body,.shared-cartography") ? state.noCodeServiceRecordContext : null,
+                records: appModalBody.querySelector("#service-records-body,.shared-cartography,[data-module-view-runtime]") ? state.noCodeServiceRecordContext : null,
                 directory: appModalBody.querySelector("#directory-body") ? state.directoryContext : null,
             };
         }
@@ -1661,10 +1665,36 @@ function activeModuleWorkspaceActions() {
     const canConfigureEmail = service?.code === "emails" && hasGlobalAdminRole();
     return [
         ...(service?.tile_config?.cartography?.enabled === true && hasNoCodeServicePermission(service.code,"read") ? [{id:"menu:active-module:cartography",label:"Cartographie",primary:true}] : []),
+        ...((service?.tile_config?.linked_views || []).filter(view=>view.enabled !== false && hasNoCodeServicePermission(service.code,"read")).map(view=>({id:`menu:active-module:view:${view.id}`,label:view.label}))),
         ...(canConfigure ? [{id:"menu:active-module:data:definition",label:noCodeServiceActionLabels(service).edit,icon:"settings",iconOnly:true}] : []),
         ...(canConfigureEmail ? [{id:"menu:active-module:settings",label:"Paramètres du module Emails",icon:"settings",iconOnly:true}] : []),
         {id:"data",label:"Données du module",compactLabel:"Données",items:activeModuleDataMenuEntries(context)},
     ];
+}
+
+async function openActiveModuleView(viewId) {
+    const context=state.noCodeServiceRecordContext;
+    const service=findNoCodeService(context?.service?.code) || context?.service;
+    const view=service?.tile_config?.linked_views?.find(row=>row.id === viewId && row.enabled !== false);
+    if(!view || !hasNoCodeServicePermission(service.code,'read'))return;
+    pushModalBackSnapshot();
+    const canUpdate=hasNoCodeServicePermission(service.code,'update');
+    openModal(`${service.label} — ${view.label}`,window.NMPModuleViews.markup(view,{canUpdate}),{inlineHost:'portal'});
+    const token=state.token;
+    const request=(path,options={})=>{
+        if(state.token !== token)throw Error('La session a changé.');
+        return requestJson(path,{...options,errorPresentation:'inline'});
+    };
+    const base=`/admin/custom-services/${encodeURIComponent(service.code)}`;
+    const controller=window.NMPModuleViews.createController({root:appModalBody.querySelector('[data-module-view-runtime]'),service,view,canUpdate,
+        load:query=>request(`${base}/views/${encodeURIComponent(view.id)}?${new URLSearchParams(query)}`,{cache:'no-store'}),
+        getRecord:async id=>{const row=await request(`${base}/records/${encodeURIComponent(id)}`);return {...row,label:noCodeRecordPrimaryLabel(service,row)};},
+        searchRecords:async search=>{const page=await fetchNoCodeServiceRecordsPage(service.code,{search,limit:50,offset:0,showGlobalLoading:false});return {...page,items:page.items.map(row=>({...row,label:noCodeRecordPrimaryLabel(service,row)}))};},
+        saveRecord:(id,payload)=>request(`${base}/records/${encodeURIComponent(id)}`,{method:'PUT',body:JSON.stringify(payload)}),
+        openRecord:id=>openLinkedNoCodeRecordFromSummary(service.code,id),
+        onInventory:()=>{state.noCodeServiceRecordContext=context;return openNoCodeServiceRecords(service.code);},
+    });
+    await controller.refresh();
 }
 
 async function openActiveModuleCartography() {
@@ -3963,6 +3993,9 @@ function buildNotificationTemplateEditorMarkup(template = null) {
                 <input name="recipient" type="email" value="${escapeHtml(String(template?.recipient || ""))}" placeholder="prestataire@exemple.fr">
                 <small class="muted">Si vide, l'adresse du prestataire mail définie dans les paramètres d'envoi est utilisée.</small>
             </label>
+            ${window.NMPSharedUi.formControls.createFieldMarkup({key:"sender_address",label:"Adresse e-mail de l’expéditeur (facultatif)",
+                inputType:"email",value:template?.sender_address || "",maxlength:254,
+                help:"Si vide, l’expéditeur global est utilisé. L’adresse doit être autorisée par le serveur SMTP."})}
         </div>
         <label class="field full">
             <span>Sujet du mail</span>
@@ -4889,6 +4922,7 @@ async function submitNotificationTemplate(form, { managed = false } = {}) {
         subject_template: String(formData.get("subject_template") || "").trim(),
         body_template: String(formData.get("body_template") || "").trim(),
         recipient: String(formData.get("recipient") || "").trim(),
+        sender_address: String(formData.get("sender_address") || "").trim(),
         is_active: form.querySelector('[name="is_active"]')?.checked ?? true,
         is_default: form.querySelector('[name="is_default"]')?.checked ?? false,
     };
@@ -12602,6 +12636,8 @@ function syncNoCodeServiceEditorFromForm(form = document.getElementById("modal-s
     if (!editor || !(form instanceof HTMLFormElement)) {
         return;
     }
+    const linkedViews=window.NMPModuleViews.readEditor(form);
+    if(linkedViews !== undefined)editor.tile_config={...editor.tile_config,linked_views:linkedViews};
     const labelInput = form.querySelector('[name="service_label"]');
     if (labelInput instanceof HTMLInputElement) {
         editor.label = normalizeNoCodeText(labelInput.value);
@@ -15142,6 +15178,7 @@ function buildNoCodeServiceRecapStepMarkup(editor) {
             <p class="muted">${escapeHtml([
                 editor.is_technical ? "Module technique (tuile masquee par defaut)" : (editor.is_active ? "Service actif" : "Service inactif"),
                 `${fields.length} champ(s)`,
+                (editor.tile_config?.linked_views || []).length ? `Vues liées : ${(editor.tile_config.linked_views || []).map(view=>`${view.label}${view.enabled === false ? ' (masquée)' : ''}`).join(', ')}` : "",
                 noCodeRecordMailConfig({tile_config:editor.tile_config}).enabled ? "Courriers depuis les fiches activés" : "Courriers depuis les fiches désactivés",
                 hiddenFieldsCount ? `${hiddenFieldsCount} champ(s) supplementaire(s) masque(s) dans l'apercu` : "",
                 editor.child_enabled ? `Sous-liste: ${editor.child_label || "Elements lies"}` : "",
@@ -15613,6 +15650,9 @@ function buildNoCodeServiceWizardContentMarkup(editor, activeStep) {
         return buildNoCodeServiceRelationsStepMarkup(editor);
     }
     if (activeStep === 6) {
+        return window.NMPModuleViews.editorMarkup(editor.fields || [],editor.tile_config?.linked_views || []);
+    }
+    if (activeStep === 7) {
         return buildNoCodeServiceRecapStepMarkup(editor);
     }
     return buildNoCodeServiceIdentityStepMarkup(editor);

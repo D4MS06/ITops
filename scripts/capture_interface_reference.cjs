@@ -86,6 +86,37 @@ const scenarios = {
  empty: portalSeed + `state.noCodeServiceRecordContext=createNoCodeServiceRecordContext(${JSON.stringify(service)},null,{recordsPage:{items:[],total:0,limit:50,offset:0},relations:[]});renderNoCodeServiceRecordsModal({inline:true});`,
  setup: ''
 };
+scenarios['scan-layout'] = portalSeed + require('./interface_network_scan_reference.cjs').seed;
+scenarios['scan-child-layout'] = portalSeed + 'window.referenceScanChild=true;' + require('./interface_network_scan_reference.cjs').seed;
+scenarios['template-sender'] = portalSeed + `
+const template={code:'monitoring-custom',label:'Alerte switch',module_code:'monitoring',task_type:'monitoring:status_change',
+ subject_template:'Alerte',body_template:'Etat du switch',sender_address:'monitoring@example.org',is_active:true};
+openNotificationTemplateEditor(template);
+const form=document.getElementById('modal-notification-template-form'),sender=form.elements.sender_address;
+if(sender.type!=='email'||sender.required||sender.value!=='monitoring@example.org')throw Error('Template editor must expose an optional sender address');
+sender.value='switches@example.org';
+let saved;
+const original=requestJson;
+requestJson=async(path,options={})=>{
+ if(path==='/notifications/templates/monitoring-custom'&&options.method==='PUT'){saved=JSON.parse(options.body);return saved;}
+ if(path==='/notifications/templates')return [saved || template];
+ return original(path,options);
+};
+await submitNotificationTemplate(form,{managed:true});
+if(saved?.sender_address!=='switches@example.org')throw Error('Template sender must be included in the existing save flow');
+openNotificationTemplateEditor(saved);
+`;
+scenarios['monitoring-settings'] = portalSeed + `
+openModal('Monitoring','<div id="settings-monitoring"></div>');
+let action='';
+const module=window.NMPMonitoringModule.create({root:document.getElementById('settings-monitoring'),onAction:value=>{action=value;},
+ requestJson:async()=>({types:[],devices:{}})});
+await module.mount();
+const button=document.querySelector('[data-monitoring-native-action="engine"]');
+if(!button?.querySelector('svg[data-icon="settings"]')||button.querySelector('.ui-action-btn-label')||button.getAttribute('aria-label')!=='Paramètres du monitoring')throw Error('Monitoring settings must use the accessible shared gear');
+button.click();await new Promise(requestAnimationFrame);
+if(action!=='engine')throw Error('Shared gear must preserve the monitoring settings action');
+`;
 scenarios['indicator-values'] = portalSeed + `
 const fields=[{field_key:'status',label:'Statut',field_kind:'list',quick_filter:true,options:'ready,waiting',option_labels:{ready:'Fonctionnel',waiting:'En attente'}},
  {field_key:'site',label:'Site',field_kind:'list',quick_filter:true,options:'school,hall',option_labels:{school:'Ecole',hall:'Mairie'}},
@@ -215,6 +246,12 @@ if(stage==='forms')scenarios['form-layout']=portalSeed+formLayoutReference.seed;
 if(stage==='forms')scenarios['module-settings']=portalSeed+formLayoutReference.settingsSeed;
 const rowFormattingReference=require('./interface_row_formatting_reference.cjs');
 if(stage==='forms')scenarios['row-formatting']=portalSeed+rowFormattingReference.seed;
+const moduleViewsReference=require('./interface_module_views_reference.cjs');
+if(stage==='forms'){
+ scenarios['module-views-settings']=portalSeed+moduleViewsReference.editorSeed;
+ scenarios['module-views-audits']=portalSeed+moduleViewsReference.readerSeed;
+ scenarios['module-views-records']=portalSeed+moduleViewsReference.recordsSeed;
+}
 if(stage==='phase3'||stage==='forms'||(stage==='phase4'||finalStage)){scenarios['device-form']=portalSeed+formReference.device;scenarios['admin-form']=portalSeed+formReference.admin;scenarios['form-states']=portalSeed+formReference.states;}
 
 const treeReference=require('./interface_tree_reference.cjs');
@@ -481,6 +518,7 @@ async function main() {
      if(checks)report[report.length-1].roleEntityChecks=checks;
     }
     if(stage==='forms'&&family==='itops') {
+     await moduleViewsReference.check({scenario,evaluate,waitUntil,capture:async(label)=>writeCapture(path.join(output,name+'-'+label+'.png'),Buffer.from((await send('Page.captureScreenshot',{format:'png'})).data,'base64'))});
      if(scenario==='row-formatting')report[report.length-1].rowFormattingChecks=await rowFormattingReference.check({evaluate,send,capture:async(label)=>writeCapture(path.join(output,name+'-'+label+'.png'),Buffer.from((await send('Page.captureScreenshot',{format:'png'})).data,'base64'))});
      const checks=await formLayoutReference.check({scenario,evaluate,waitUntil,capture:async(label)=>writeCapture(path.join(output,name+'-'+label+'.png'),Buffer.from((await send('Page.captureScreenshot',{format:'png'})).data,'base64'))});
      if(checks)report[report.length-1].formLayoutChecks=checks;

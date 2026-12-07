@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from typing import Optional
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 
 class LoginRequest(BaseModel):
@@ -579,6 +579,9 @@ class CustomServiceRecordChildResponse(BaseModel):
 
 
 class CustomServiceRecordUpsertRequest(BaseModel):
+    audit_view_id: str = Field(default="", max_length=64)
+    audit_comment: str = Field(default="", max_length=4000)
+    audit_request_id: str = Field(default="", max_length=64)
     values: dict[str, str] = Field(default_factory=dict)
     children: list[CustomServiceRecordChildRequest] = Field(default_factory=list)
     relation_links: dict[str, list[str]] = Field(default_factory=dict)
@@ -683,6 +686,7 @@ class NotificationTemplateResponse(BaseModel):
     subject_template: str = ""
     body_template: str = ""
     recipient: str = ""
+    sender_address: str = ""
     is_active: bool = True
     is_default: bool = False
     created_at: str = ""
@@ -697,8 +701,16 @@ class NotificationTemplateUpsertRequest(BaseModel):
     subject_template: str = Field(min_length=1)
     body_template: str = Field(min_length=1)
     recipient: str = Field(default="", max_length=500)
+    sender_address: str = Field(default="", max_length=254)
     is_active: bool = True
     is_default: bool = False
+
+    @field_validator("sender_address")
+    @classmethod
+    def validate_sender_address(cls, value: str) -> str:
+        from monitoring.services.provider_requests import normalize_email_address
+
+        return normalize_email_address(value) if value.strip() else ""
 
 
 class ProviderRequestPreviewInput(BaseModel):

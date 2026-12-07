@@ -1219,6 +1219,9 @@
             }
             if (this.manageSearchBinding && this.searchInput && !this.searchInput.dataset.treeBound) {
                 this.searchInput.dataset.treeBound = "1";
+                this._listen(this.searchInput, "keydown", (event) => {
+                    if (event.key === "Enter") event.preventDefault();
+                });
                 this._listen(this.searchInput, "input", () => {
                     if (typeof this.onSearchChanged === "function") {
                         Promise.resolve(this.onSearchChanged(String(this.searchInput?.value || ""))).catch(reportActionError);
@@ -2216,7 +2219,8 @@
             const signature = JSON.stringify(entries);
             if (signature !== this.workspaceActionSignature) {
                 this.workspaceActions.innerHTML = entries.map(entry => {
-                    const factory = entry.iconOnly ? createIconActionButtonMarkup : createActionButtonMarkup;
+                    const factory = entry.iconOnly && entry.icon === "settings" ? createSettingsActionButtonMarkup
+                        : entry.iconOnly ? createIconActionButtonMarkup : createActionButtonMarkup;
                     return factory({
                         className: entry.iconOnly ? "toolbar-btn shared-workspace-icon-action" : entry.primary ? "toolbar-btn primary-btn" : undefined,
                         icon: entry.icon, label: entry.iconOnly ? "" : entry.label,
@@ -2706,13 +2710,14 @@
         return `<label class="field${wide ? " wide" : ""}" data-shared-field="${attr(key)}" for="${attr(id)}">${caption}${mirror}${input}${messages}</label>`;
     }
 
-    function createFormSectionMarkup({ title = "", description = "", fields = [], compact = false } = {}) {
-        return `<fieldset class="shared-form-section${compact ? " is-compact" : ""}"><legend>${defaultEscape(title)}</legend>${description ? `<p class="muted">${defaultEscape(description)}</p>` : ""}<div class="modal-grid">${fields.join("")}</div></fieldset>`;
+    function createFormSectionMarkup({ title = "", description = "", fields = [], compact = false, columns = 0 } = {}) {
+        const gridClass = [1, 2, 3].includes(columns) ? ` shared-form-grid-${columns}` : "";
+        return `<fieldset class="shared-form-section${compact ? " is-compact" : ""}"><legend>${defaultEscape(title)}</legend>${description ? `<p class="muted">${defaultEscape(description)}</p>` : ""}<div class="modal-grid${gridClass}">${fields.join("")}</div></fieldset>`;
     }
 
-    function createConditionalFieldsMarkup({ name, value = true, active = false, fields = [] } = {}) {
+    function createConditionalFieldsMarkup({ name, value = true, active = false, fields = [], inline = false } = {}) {
         const condition = defaultEscape(JSON.stringify({ name, value }));
-        return `<fieldset class="shared-conditional-fields modal-grid" data-shared-condition="${condition}"${active ? "" : " hidden disabled"}>${fields.join("")}</fieldset>`;
+        return `<fieldset class="shared-conditional-fields modal-grid${inline ? " is-inline" : ""}" data-shared-condition="${condition}"${active ? "" : " hidden disabled"}>${fields.join("")}</fieldset>`;
     }
 
     function refreshConditionalFields(root) {
@@ -2950,7 +2955,7 @@
     async function runFormSubmission(form, task, options = {}) {
         if (!form || formSubmissions.get(form)) return false;
         refreshConditionalFields(form);
-        if (form.reportValidity && !form.reportValidity()) return false;
+        if (options.validate !== false && form.reportValidity && !form.reportValidity()) return false;
         formSubmissions.set(form, true);
         const feedback = options.feedback || form.querySelector?.("[data-feedback],.inventory-feedback");
         const buttons = Array.from(form.querySelectorAll?.('button[type="submit"],input[type="submit"]') || []);
@@ -3200,6 +3205,14 @@
             showIcon: normalized.showIcon !== false,
             ariaLabel: normalized.ariaLabel || normalized.title || normalized.label || "",
         }, options);
+    }
+
+    function createSettingsActionButtonMarkup(spec = {}) {
+        const label = spec.ariaLabel || spec.title || spec.label || "Paramètres du module";
+        return createIconActionButtonMarkup({
+            ...spec, icon:"settings", className:"toolbar-btn shared-settings-action", label:"",
+            title:spec.title || label, ariaLabel:label,
+        });
     }
 
     function createModalActionsMarkup(options = {}) {
@@ -5065,6 +5078,7 @@
         createFieldMarkup,
         createActionButtonMarkup,
         createIconActionButtonMarkup,
+        createSettingsActionButtonMarkup,
         createModalActionsMarkup,
         webServer: {
             buildSettingsMarkup: buildWebServerSettingsMarkup,
@@ -5088,6 +5102,7 @@
             createController: createFormController,
             createActionButtonMarkup,
             createIconActionButtonMarkup,
+            createSettingsActionButtonMarkup,
             createModalActionsMarkup,
         },
         dialogs: {

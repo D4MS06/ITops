@@ -69,7 +69,7 @@ from monitoring.services.record_reminders import (
     require_current_reminder,
     sync_record_reminders,
 )
-from monitoring.services.mail_templates import edited_record_mail, record_template_fields, render_mail_template_text, render_record_preview, record_mail_config, validate_record_mail_config
+from monitoring.services.mail_templates import edited_record_mail, record_template_fields, render_mail_template_text, render_record_preview, record_mail_config, validate_record_mail_config, mail_template_settings
 from monitoring.services.followup_requests import sync_followup_reminder
 from monitoring.services.provider_requests import MAIL_ACTIONS, ProviderRequestError, normalize_email_address, prepare_mail_provider_request
 from monitoring.services.password_inventory import build_password_inventory
@@ -839,12 +839,12 @@ def _automation_email_recipients(services: ApiServices, task: dict) -> list[str]
     return sorted(found)
 
 
-def _render_notification_task_message(services: ApiServices, task: dict) -> tuple[str, str]:
+def _render_notification_task_content(services: ApiServices, task: dict) -> tuple[str, str, dict | None]:
     title = str(task.get("title") or "Rappel ITops").strip() or "Rappel ITops"
     message = str(task.get("message") or "").strip() or title
     finder = getattr(services.logs, "find_notification_template", None)
     if not callable(finder):
-        return title, message
+        return title, message, None
     module_code = str(task.get("source_service_code") or "").strip().lower()
     task_type = _notification_task_template_type(task)
     by_code = getattr(services.logs, "get_notification_template", None)
@@ -853,7 +853,7 @@ def _render_notification_task_message(services: ApiServices, task: dict) -> tupl
         template = None
     template = template or finder(module_code=module_code, task_type=task_type)
     if not template:
-        return title, message
+        return title, message, None
     if template.get("task_type") == "record:preview":
         raise ValueError("Ce modèle est réservé à l’aperçu sur une fiche.")
     variables = {
@@ -871,7 +871,12 @@ def _render_notification_task_message(services: ApiServices, task: dict) -> tupl
     }
     subject = render_mail_template_text(str(template.get("subject_template") or ""), variables).strip() or title
     body = render_mail_template_text(str(template.get("body_template") or ""), variables).strip() or message
-    return subject, body
+    return subject, body, template
+
+
+def _render_notification_task_message(services: ApiServices, task: dict) -> tuple[str, str]:
+    title, message, _ = _render_notification_task_content(services, task)
+    return title, message
 
 
 def _execute_notification_task(services: ApiServices, task: dict) -> dict:
@@ -907,12 +912,13 @@ def _execute_notification_task(services: ApiServices, task: dict) -> dict:
         recipient_kind, _ = _automation_task_recipient_spec(task)
         if recipient_kind and not recipients:
             raise ModuleNotificationBlocked("Aucun destinataire valide et autorisé pour cette notification. Vérifiez son paramétrage.")
-        title, message = _render_notification_task_message(services, task)
+        title, message, template = _render_notification_task_content(services, task)
+        settings = mail_template_settings(services.settings_service.get(), template)
     except ValueError:
         updater(task_id=task_id, status="blocked")
         raise
     try:
-        send_alert_email(title, message, settings=services.settings_service.get(), recipients=recipients or None)
+        send_alert_email(title, message, settings=settings, recipients=recipients or None)
     except Exception:
         if task.get("trigger_field_key") == REMINDER_NOTIFICATION_FIELD or guarded_date:
             updater(task_id=task_id, status="delivery_unknown")
@@ -2327,12 +2333,13 @@ def _custom_service_record_response_payload(
             if has_credential_password is not None
             else bool(str(values.get(CUSTOM_SERVICE_CREDENTIAL_PASSWORD_KEY) or values.get("password") or "").strip())
         )
-        values.pop(CUSTOM_SERVICE_CREDENTIAL_PASSWORD_KEY, None)
-        values.pop("password", None)
-        if not include_credentials:
-            values.pop(CUSTOM_SERVICE_CREDENTIAL_LOGIN_KEY, None)
-            values.pop("login", None)
-            has_password = False
+    # Disabling the capability preserves stored credentials, never their visibility.
+    values.pop(CUSTOM_SERVICE_CREDENTIAL_PASSWORD_KEY, None)
+    values.pop("password", None)
+    if not credentials_enabled or not include_credentials:
+        values.pop(CUSTOM_SERVICE_CREDENTIAL_LOGIN_KEY, None)
+        values.pop("login", None)
+        has_password = False
     payload["values"] = values
     payload["has_credential_password"] = has_password
     payload["credential_password_masked"] = "********" if has_password else ""
@@ -8000,7 +8007,7 @@ def _register_admin_routes(app: FastAPI, get_services, require_session) -> None:
         draft = current_record_mail(api, session, service_code, record_id, payload.revision, reminder_id)
         if not draft or draft["status"] != "awaiting_approval":
             raise HTTPException(409, "Ce courrier n’est plus en attente de validation.")
-        mail_template(api, service_code, draft["target_value"])
+        template = mail_template(api, service_code, draft["target_value"])
         origin = draft["original_values"]
         if origin.get("relation_id"):
             require_relation_read_access(api=api, session=session, service_code=service_code, relation_id=int(origin["relation_id"]))
@@ -8010,7 +8017,7 @@ def _register_admin_routes(app: FastAPI, get_services, require_session) -> None:
         except ValueError as exc:
             raise HTTPException(422, str(exc)) from exc
         if decision == "approve":
-            settings = api.settings_service.get()
+            settings = mail_template_settings(api.settings_service.get(), template)
             if not str(settings.smtp_host or "").strip():
                 raise HTTPException(409, "Configurez SMTP avant d’envoyer le courrier.")
             service = api.logs.get_custom_service(code=service_code)
@@ -9196,7 +9203,7 @@ def _register_admin_routes(app: FastAPI, get_services, require_session) -> None:
             raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Configurez SMTP avant d'envoyer une demande.")
         request = creator(**{key: data[key] for key in ("module_code", "record_id", "action_code", "target_value", "reminder_due_at", "recipient", "subject", "body", "expected_values", "confirmed_values")}, requested_by=str(session.subject or ""))
         try:
-            send_alert_email(data["subject"], data["body"], settings=settings, recipients=[data["recipient"]], sender_kind="provider")
+            send_alert_email(data["subject"], data["body"], settings=mail_template_settings(settings, data), recipients=[data["recipient"]], sender_kind="provider")
         except Exception as exc:
             log_with_timestamp(f"Envoi demande prestataire {request['id']} échoué: {type(exc).__name__}", level="WARNING")
             raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=f"Envoi échoué. La demande {request['id']} est conservée sans changement de fiche.") from exc
@@ -9318,6 +9325,9 @@ def _register_admin_routes(app: FastAPI, get_services, require_session) -> None:
             if "row_formatting" in payload.tile_config:
                 from monitoring.services.conditional_formatting import normalize_row_formatting
                 payload.tile_config["row_formatting"] = normalize_row_formatting(payload.tile_config["row_formatting"], resolved_fields)
+            if "linked_views" in payload.tile_config:
+                from monitoring.services.module_views import normalize_module_views
+                payload.tile_config["linked_views"] = normalize_module_views(payload.tile_config["linked_views"], resolved_fields)
         except ValueError as exc:
             raise HTTPException(422, str(exc)) from exc
         payload.notification_rules = _normalize_custom_service_notification_rules(resolved_fields, payload.notification_rules)
@@ -11403,6 +11413,21 @@ def _register_admin_routes(app: FastAPI, get_services, require_session) -> None:
         filename = f"service_records_{normalized_service_code}.csv"
         return _csv_stream_response(csv_bytes=csv_bytes, filename=filename)
 
+    @app.get("/admin/custom-services/{service_code}/views/{view_id}")
+    def get_custom_service_view(service_code: str, view_id: str, response: Response,
+            search: str = "", author: str = "", date_from: str = "", date_to: str = "",
+            limit: int = 50, offset: int = 0,
+            api: ApiServices = Depends(get_services), session=Depends(require_session)):
+        from monitoring.services.module_views import load_view
+        service = _get_custom_service_or_404(api, service_code)
+        require_custom_service_permission(api=api, session=session, service_code=service["code"], permission="read")
+        response.headers["Cache-Control"] = "no-store"
+        try:
+            return load_view(api.logs, service, view_id, search=search[:200], author=author[:191],
+                             date_from=date_from, date_to=date_to, limit=limit, offset=offset)
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
+
     @app.get("/admin/custom-services/{service_code}/cartography")
     def get_custom_service_cartography(service_code: str, response: Response, filters: str = "{}",
                                        api: ApiServices = Depends(get_services), session=Depends(require_session)):
@@ -12012,6 +12037,19 @@ def _register_admin_routes(app: FastAPI, get_services, require_session) -> None:
             )
         )
 
+    @app.get("/admin/custom-services/{service_code}/records/{record_id}", response_model=CustomServiceRecordResponse)
+    def get_admin_custom_service_record(service_code: str, record_id: str, response: Response,
+            api: ApiServices = Depends(get_services), session=Depends(require_session)):
+        service = _get_custom_service_or_404(api, service_code)
+        code = str(service["code"])
+        require_custom_service_permission(api=api, session=session, service_code=code, permission="read")
+        response.headers["Cache-Control"] = "no-store"
+        rows = api.logs.list_custom_service_records(service_code=code, record_id=record_id)
+        if not rows:
+            raise HTTPException(404, "Fiche introuvable.")
+        return CustomServiceRecordResponse(**_custom_service_record_response(api, rows[0],service_code=code,
+            credentials_enabled=bool(service.get("credentials_enabled")),include_credentials=False))
+
     @app.put("/admin/custom-services/{service_code}/records/{record_id}", response_model=CustomServiceRecordResponse)
     def update_admin_custom_service_record(
         service_code: str,
@@ -12027,6 +12065,13 @@ def _register_admin_routes(app: FastAPI, get_services, require_session) -> None:
         service = _get_custom_service_or_404(api, service_code)
         normalized_service_code = str(service.get("code") or service_code)
         require_custom_service_permission(api=api, session=session, service_code=normalized_service_code, permission="update")
+        audit = {}
+        if payload.audit_view_id:
+            from monitoring.services.module_views import audit_options
+            try:
+                audit = audit_options(service, payload)
+            except ValueError as exc:
+                raise HTTPException(422, str(exc)) from exc
         credentials_enabled = bool(service.get("credentials_enabled", False))
         include_credentials = can_view_custom_service_credentials(api=api, session=session, service_code=normalized_service_code)
         rows = lister(service_code=normalized_service_code)
@@ -12096,30 +12141,38 @@ def _register_admin_routes(app: FastAPI, get_services, require_session) -> None:
                     status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
                     detail="Date de rappel requise pour passer un Email a supprimer.",
                 )
-        with record_write_transaction(api.logs, service=service, record_id=record_id) as store:
+        with record_write_transaction(api.logs, service=service, record_id=record_id, force=bool(audit)) as store:
             if store is None:
                 raise HTTPException(404, "Fiche introuvable.")
             if store is not api.logs:
                 current, = store.list_custom_service_records(service_code=normalized_service_code, record_id=record_id)
                 _assert_version_token(expected=_custom_service_record_version_token(current),
                                       received=str(payload.version_token or ""), resource_label=f"Fiche {record_id}")
+                if audit:
+                    try:
+                        current_service = store.get_custom_service(code=normalized_service_code)
+                        audit = audit_options(current_service, payload)
+                        validate_record_values(fields=current_service.get("fields", []), values=payload.values, fill_defaults=False)
+                    except ValueError as exc:
+                        raise HTTPException(422, str(exc)) from exc
             try:
                 row = store.save_custom_service_record(
                     service_code=normalized_service_code,
                     values=merged_values,
-                    children=normalized_children,
+                    children=existing.get("children", []) if audit else normalized_children,
                     record_id=str(record_id or ""),
-                    change_source="manual",
+                    change_source="audit" if audit else "manual",
                     record_history=not skip_history_changes,
                     changed_by=session.subject,
                     history_changed_at=str(payload.history_changed_at or ""),
+                    **audit,
                 )
             except ValueError as exc:
                 raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
             changed_key = next((str(event.get("field_key") or "") for event in history_events if str(event.get("old_value") or "") != str(event.get("new_value") or "")), "")
             row = _execute_custom_service_automation_event(
                 store, service=service, record=row,
-                event={"type": "field_changed" if changed_key else "record_updated", "field_key": changed_key, "source": "manual", "updated_at": str(row.get("updated_at") or "")},
+                event={"type": "field_changed" if changed_key else "record_updated", "field_key": changed_key, "source": "audit" if audit else "manual", "updated_at": str(row.get("updated_at") or "")},
                 old_values=dict(existing.get("values") or {}), actor=session.subject,
                 authorize=lambda code, permission: require_custom_service_permission(api=api, session=session, service_code=code, permission=permission),
             )
@@ -14533,6 +14586,8 @@ def _register_settings_routes(app: FastAPI, get_services, require_session, requi
         if not callable(saver):
             raise HTTPException(status_code=status.HTTP_501_NOT_IMPLEMENTED, detail="Templates notification indisponibles.")
         data = payload.model_dump()
+        if "sender_address" not in payload.model_fields_set:
+            data.pop("sender_address", None)
         data["code"] = str(template_code or data.get("code") or "").strip().lower()
         try:
             row = saver(**data)

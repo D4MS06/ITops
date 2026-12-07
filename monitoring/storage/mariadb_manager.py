@@ -4979,6 +4979,10 @@ class MariaDBFileManager(ProviderRequestMixin):
             config["tile"]["row_formatting"] = normalize_row_formatting(config["tile"]["row_formatting"], fields)
         if "cartography" in (config.get("tile") or {}) or "row_formatting" in (config.get("tile") or {}):
             treeview_config = json.dumps(config, ensure_ascii=False)
+        if "linked_views" in (config.get("tile") or {}):
+            from monitoring.services.module_views import normalize_module_views
+            config["tile"]["linked_views"] = normalize_module_views(config["tile"]["linked_views"], fields)
+            treeview_config = json.dumps(config, ensure_ascii=False)
         normalized_fields = [
             dict(field or {})
             for field in list(fields or [])
@@ -5559,12 +5563,13 @@ class MariaDBFileManager(ProviderRequestMixin):
                 "subject_template": str(row.get("subject_template") or ""),
                 "body_template": str(row.get("body_template") or ""),
                 "recipient": str(row.get("recipient") or ""),
+                "sender_address": str(row.get("sender_address") or ""),
                 "is_active": bool(row.get("is_active", True)),
                 "is_default": bool(row.get("is_default", False)),
                 "created_at": str(row.get("created_at") or ""),
                 "updated_at": str(row.get("updated_at") or ""),
             }
-        code, label, module_code, task_type, subject_template, body_template, recipient, is_active, is_default, created_at, updated_at = row
+        code, label, module_code, task_type, subject_template, body_template, recipient, is_active, is_default, created_at, updated_at = row[:11]
         return {
             "code": str(code or ""),
             "label": str(label or ""),
@@ -5573,6 +5578,7 @@ class MariaDBFileManager(ProviderRequestMixin):
             "subject_template": str(subject_template or ""),
             "body_template": str(body_template or ""),
             "recipient": str(recipient or ""),
+            "sender_address": str(row[11] or "") if len(row) > 11 else "",
             "is_active": bool(is_active),
             "is_default": bool(is_default),
             "created_at": str(created_at or ""),
@@ -5587,7 +5593,7 @@ class MariaDBFileManager(ProviderRequestMixin):
                 cursor.execute(
                     """
                     SELECT code, label, module_code, task_type, subject_template, body_template, recipient,
-                           is_active, is_default, created_at, updated_at
+                           is_active, is_default, created_at, updated_at, sender_address
                     FROM notification_templates
                     WHERE (%s IS NULL OR module_code = %s) AND (%s IS NULL OR (task_type = %s AND is_active = 1))
                     ORDER BY module_code, task_type, is_default DESC, label, code
@@ -5607,7 +5613,7 @@ class MariaDBFileManager(ProviderRequestMixin):
             with conn.cursor() as cursor:
                 cursor.execute(
                     """SELECT code, label, module_code, task_type, subject_template, body_template, recipient,
-                              is_active, is_default, created_at, updated_at
+                              is_active, is_default, created_at, updated_at, sender_address
                        FROM notification_templates WHERE code = %s""",
                     (normalized,),
                 )
@@ -5623,7 +5629,7 @@ class MariaDBFileManager(ProviderRequestMixin):
                 cursor.execute(
                     """
                     SELECT code, label, module_code, task_type, subject_template, body_template, recipient,
-                           is_active, is_default, created_at, updated_at
+                           is_active, is_default, created_at, updated_at, sender_address
                     FROM notification_templates
                     WHERE is_active = 1
                       AND (module_code = %s OR module_code = '')
@@ -5651,7 +5657,7 @@ class MariaDBFileManager(ProviderRequestMixin):
                 cursor.execute(
                     """
                     SELECT code, label, module_code, task_type, subject_template, body_template, recipient,
-                           is_active, is_default, created_at, updated_at
+                           is_active, is_default, created_at, updated_at, sender_address
                     FROM notification_templates
                     WHERE module_code = %s AND task_type = %s AND (%s = 1 OR is_active = 1)
                     ORDER BY is_active DESC, is_default DESC, updated_at DESC, code
@@ -5672,6 +5678,7 @@ class MariaDBFileManager(ProviderRequestMixin):
         subject_template: str,
         body_template: str,
         recipient: str = "",
+        sender_address: str | None = None,
         is_active: bool = True,
         is_default: bool = False,
     ) -> dict:
@@ -5687,6 +5694,7 @@ class MariaDBFileManager(ProviderRequestMixin):
         if not str(body_template or "").strip():
             raise ValueError("Corps template obligatoire.")
         normalized_recipient = normalize_email_address(recipient) if str(recipient or "").strip() else ""
+        normalized_sender = normalize_email_address(sender_address) if str(sender_address or "").strip() else ""
         self._ensure_database()
         with self._connect() as conn:
             with conn.cursor() as cursor:
@@ -5702,9 +5710,9 @@ class MariaDBFileManager(ProviderRequestMixin):
                 cursor.execute(
                     """
                     INSERT INTO notification_templates(
-                        code, label, module_code, task_type, subject_template, body_template, recipient, is_active, is_default
+                        code, label, module_code, task_type, subject_template, body_template, recipient, is_active, is_default, sender_address
                     )
-                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
+                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
                     ON DUPLICATE KEY UPDATE
                         label = VALUES(label),
                         module_code = VALUES(module_code),
@@ -5712,6 +5720,7 @@ class MariaDBFileManager(ProviderRequestMixin):
                         subject_template = VALUES(subject_template),
                         body_template = VALUES(body_template),
                         recipient = VALUES(recipient),
+                        sender_address = IF(%s, VALUES(sender_address), sender_address),
                         is_active = VALUES(is_active),
                         is_default = VALUES(is_default)
                     """,
@@ -5725,6 +5734,8 @@ class MariaDBFileManager(ProviderRequestMixin):
                         normalized_recipient,
                         1 if bool(is_active) else 0,
                         1 if bool(is_default) else 0,
+                        normalized_sender,
+                        sender_address is not None,
                     ),
                 )
                 conn.commit()
@@ -5986,6 +5997,9 @@ class MariaDBFileManager(ProviderRequestMixin):
         record_history: bool = True,
         history_changed_at: str = "",
         history_changed_at_by_field: dict[str, str] | None = None,
+        force_history_fields: list[str] | None = None,
+        history_comment: str = "",
+        history_request_id: str = "",
         sync_source_kind: str = "",
         sync_target_kind: str = "",
         sync_external_id: str = "",
@@ -5998,6 +6012,13 @@ class MariaDBFileManager(ProviderRequestMixin):
         normalized_children = list(children or [])
         created_at = now_iso
         service = self.get_custom_service(code=normalized_code)
+        if force_history_fields:
+            from monitoring.services.module_views import eligible_fields
+            allowed = {f["field_key"] for f in eligible_fields((service or {}).get("fields", [])) if f.get("field_kind") == "list"}
+            if (not record_history or change_source != "audit" or len(force_history_fields) != 1
+                    or any(key not in allowed for key in force_history_fields)
+                    or not re.fullmatch(r"[0-9a-f]{32}", history_request_id) or len(history_comment) > 4000):
+                raise ValueError("Contrôle de champ invalide.")
         from monitoring.services.cartography import normalize_gps_record_values
         values = normalize_gps_record_values((service or {}).get("fields", []), values)
         payload_json = json.dumps(values, ensure_ascii=False)
@@ -6028,6 +6049,13 @@ class MariaDBFileManager(ProviderRequestMixin):
                     )
                     existing = cursor.fetchone()
                     old_values = self._decode_json_map(existing[1]) if existing is not None else {}
+                    if force_history_fields:
+                        if existing is None:
+                            raise ValueError("Une fiche existante est requise pour un contrôle.")
+                        cursor.execute("SELECT id FROM custom_service_record_history WHERE service_code=%s AND audit_request_id=%s LIMIT 1",
+                                       (normalized_code, history_request_id))
+                        if cursor.fetchone():
+                            raise ValueError("Ce contrôle a déjà été enregistré. Actualisez la vue avant un nouveau passage.")
                     if existing:
                         self.require_no_sending_record_reminder(module_code=normalized_code, record_id=normalized_record_id, cursor=cursor)
                     if normalized_code == "demandes_de_devis" and existing:
@@ -6097,6 +6125,7 @@ class MariaDBFileManager(ProviderRequestMixin):
                         fields=list((service or {}).get("fields") or []),
                         old_values=old_values,
                         new_values=values or {},
+                        force_fields=force_history_fields,
                     )
                     history_dates_by_field = {
                         str(key or "").strip(): self._normalize_custom_service_history_changed_at(str(value or ""))
@@ -6107,8 +6136,9 @@ class MariaDBFileManager(ProviderRequestMixin):
                         cursor.executemany(
                             """
                             INSERT INTO custom_service_record_history(
-                                service_code, record_id, field_key, old_value, new_value, changed_at, changed_by, change_source
-                            ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
+                                service_code, record_id, field_key, old_value, new_value, changed_at, changed_by, change_source,
+                                audit_comment, audit_request_id, audit_local_date, audit_recorded_at
+                            ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
                             """,
                             [
                                 (
@@ -6120,6 +6150,10 @@ class MariaDBFileManager(ProviderRequestMixin):
                                     history_dates_by_field.get(str(event.get("field_key") or ""), history_changed_at_iso),
                                     str(changed_by or "").strip(),
                                     str(change_source or "").strip()[:64],
+                                    history_comment if force_history_fields else None,
+                                    history_request_id if force_history_fields else None,
+                                    self._audit_local_date(history_changed_at_iso) if force_history_fields else None,
+                                    now_iso if force_history_fields else None,
                                 )
                                 for event in history_events
                             ],
@@ -6331,6 +6365,55 @@ class MariaDBFileManager(ProviderRequestMixin):
             return parsed.replace(tzinfo=None).strftime("%Y-%m-%d %H:%M:%S")
         except ValueError as exc:
             raise ValueError("Date d'historique invalide.") from exc
+
+    @staticmethod
+    def _audit_local_date(changed_at: str) -> str:
+        from zoneinfo import ZoneInfo
+        return dt.datetime.fromisoformat(changed_at).replace(tzinfo=dt.timezone.utc).astimezone(ZoneInfo("Europe/Paris")).date().isoformat()
+
+    def query_custom_service_record_history(self, *, service_code: str, field_key: str, audits_only: bool,
+            group_by: str = "week_author", search: str = "", author: str = "", date_from: str = "",
+            date_to: str = "", limit: int = 50, offset: int = 0) -> dict:
+        """Paginated common history projection; audits are explicit observations, including unchanged states."""
+        safe_limit, safe_offset = max(1, min(int(limit), 500)), max(0, int(offset))
+        local_date = "COALESCE(h.audit_local_date, DATE(h.changed_at))"
+        week = f"DATE_SUB({local_date}, INTERVAL WEEKDAY({local_date}) DAY)"
+        clauses = ["h.service_code=%s", "h.field_key=%s", "h.change_source='audit'" if audits_only else "BINARY h.old_value<>BINARY h.new_value"]
+        params = [service_code, field_key]
+        for value, clause in ((author, "h.changed_by=%s"), (date_from, f"{local_date}>=%s"), (date_to, f"{local_date}<=%s")):
+            if value:
+                clauses.append(clause)
+                params.append(value)
+        if search:
+            clauses.append("(i.label_value LIKE %s OR h.record_id LIKE %s OR h.audit_comment LIKE %s)")
+            params.extend([f"%{search}%"] * 3)
+        source = ("FROM custom_service_record_history h LEFT JOIN custom_service_record_index i "
+                  "ON i.record_id=h.record_id AND i.service_code=h.service_code WHERE " + " AND ".join(clauses))
+        with self._lock:
+            self._ensure_database()
+            with self._connect() as conn, conn.cursor() as cursor:
+                cursor.execute("SELECT COUNT(*) " + source, params)
+                total = int(cursor.fetchone()[0])
+                cursor.execute(f"SELECT h.id,h.record_id,COALESCE(NULLIF(i.label_value,''),h.record_id),h.old_value,h.new_value,"
+                    f"h.changed_at,h.changed_by,COALESCE(h.audit_comment,''),{week},h.audit_recorded_at " + source +
+                    " ORDER BY h.changed_at DESC,h.id DESC LIMIT %s OFFSET %s", [*params, safe_limit, safe_offset])
+                rows = cursor.fetchall()
+                groups = []
+                if group_by != "none":
+                    by_author = "h.changed_by" if group_by == "week_author" else "''"
+                    cursor.execute(f"SELECT {week},{by_author},COUNT(*),SUM(BINARY h.old_value<>BINARY h.new_value) " + source +
+                        f" GROUP BY {week}" + (",h.changed_by" if group_by == "week_author" else "") + " ORDER BY 1 DESC,2 LIMIT 5001", params)
+                    groups = cursor.fetchall()
+                    if len(groups) > 5000:
+                        raise ValueError("Trop de semaines à afficher : réduisez la période.")
+        return {"total": total, "limit": safe_limit, "offset": safe_offset,
+            "items": [{"id": str(key), "record_id": str(record), "record_label": str(label),
+                       "old_value": str(old), "new_value": str(new), "changed_at": str(when),
+                       "changed_by": str(actor), "audit_comment": str(note), "week": str(start),
+                       "recorded_at": str(recorded or "")} for key,record,label,old,new,when,actor,note,start,recorded in rows],
+            "groups": [{"id": f"{start}:{actor}", "week": str(start), "changed_by": str(actor),
+                        "total": int(count), "changes": int(changes), "unchanged": int(count)-int(changes)}
+                       for start,actor,count,changes in groups]}
 
     def list_custom_service_record_history(
         self,

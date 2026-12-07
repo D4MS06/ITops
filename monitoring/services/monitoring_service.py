@@ -21,7 +21,7 @@ from monitoring.config.settings import NotificationSettings
 from monitoring.models.devices_model import DevicesModel
 from monitoring.services.device_deployment import is_deployed_device
 from monitoring.services.monitoring_cycle_state import MonitoringCycleState
-from monitoring.services.mail_templates import render_mail_template_text, resolve_exact_mail_template
+from monitoring.services.mail_templates import render_mail_template_text, resolve_exact_mail_template, mail_template_settings
 from monitoring.storage.mariadb_manager import MariaDBFileManager
 from monitoring.utils.logger import log_with_timestamp
 from monitoring.utils.notifications import send_alert_email
@@ -395,7 +395,12 @@ class MonitoringService:
         try:
             kwargs = {}
             if self._notifier_settings_provider is not None:
-                kwargs["settings"] = self._notifier_settings_provider()
+                try:
+                    template = resolve_exact_mail_template(self._logs_store, module_code="monitoring", task_type="monitoring:status_change", include_inactive=True)
+                except Exception as exc:
+                    log_with_timestamp(f"Lecture de l'expediteur Monitoring impossible: {type(exc).__name__}", level="WARNING")
+                    template = None
+                kwargs["settings"] = mail_template_settings(self._notifier_settings_provider(), template)
             await asyncio.to_thread(self._notifier, title, message, **kwargs)
         except Exception as exc:
             log_with_timestamp(f"Notification de monitoring non envoyee: {exc}", level="WARNING")

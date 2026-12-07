@@ -250,21 +250,6 @@ body::before {
     min-height: 100vh;
 }
 
-/* LOCAL DEV ONLY - ne jamais inclure ce bloc dans un commit. */
-.app-shell::before {
-    content: "SERVEUR DEV - Environnement de developpement";
-    display: block;
-    position: sticky;
-    top: 0;
-    z-index: 10000;
-    padding: 6px 16px;
-    background: #ff9800;
-    color: #241400;
-    font-weight: 800;
-    text-align: center;
-    letter-spacing: 0.06em;
-}
-
 /* ═══════════════════════════════════════════════════
    HIDDEN
    ═══════════════════════════════════════════════════ */
@@ -486,7 +471,18 @@ body::before {
 .shared-form-section { min-width: 0; margin: 0 0 var(--space-5); padding: 0; border: 0; }
 .shared-form-section legend { color: var(--text); font-size: 15px; font-weight: 600; padding: 0; margin-bottom: var(--space-4); }
 .shared-form-section.is-compact { margin-bottom: var(--space-3); }
+.modal-grid.shared-form-grid-1 { grid-template-columns: minmax(0, 1fr); }
+.modal-grid.shared-form-grid-2 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.modal-grid.shared-form-grid-3 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+@media (max-width: 760px) {
+    .modal-grid.shared-form-grid-3 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (max-width: 540px) {
+    .modal-grid.shared-form-grid-2,
+    .modal-grid.shared-form-grid-3 { grid-template-columns: minmax(0, 1fr); }
+}
 .shared-conditional-fields { min-width: 0; margin: 0; padding: 0; border: 0; grid-column: 1 / -1; }
+.shared-conditional-fields.is-inline { grid-column: auto; }
 .shared-list-color-editor { min-width: 0; }
 .shared-list-color-palette { display: grid; gap: var(--space-3); grid-column: 1 / -1; min-width: 0; }
 .shared-list-color-rule { padding: var(--space-3); border: 1px solid var(--line); border-radius: var(--radius-sm); min-width: 0; }
@@ -4499,6 +4495,8 @@ html.network-equipment-embedded #detail-panel > .runtime-strip {
     align-items: end;
 }
 
+.shared-treeview-tools:not(:has(> :not([hidden]))) { display: none; }
+
 .shared-inventory-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 
 .shared-treeview-description {
@@ -4973,30 +4971,33 @@ html.network-equipment-embedded #detail-panel > .runtime-strip {
 }
 
 .modal-scan-progress-inline {
-    grid-template-columns: 180px auto;
+    grid-template-columns: minmax(0, 1fr) auto;
     margin: 0;
     min-width: 0;
 }
 
 .modal-scan-progress-inline [data-status] {
     font-size: 0.77rem;
-    white-space: nowrap;
+    overflow-wrap: anywhere;
 }
 
 .network-scan-toolbar {
-    display: flex;
-    flex-wrap: wrap;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
     gap: 10px;
     align-items: center;
     justify-content: space-between;
     margin: 4px 0 10px;
 }
 
-.network-scan-options  { margin-left: 0; }
-.network-scan-actions  { margin-left: auto; }
+.network-scan-actions { margin: 0; justify-self: end; }
+
+@media (max-width: 640px) {
+    .modal-scan-progress-inline { grid-template-columns: minmax(0, 1fr); }
+}
 
 .network-scan-results-wrap {
-    max-height: min(68vh, 760px);
+    max-height: min(50vh, 600px);
 }
 
 /* ═══════════════════════════════════════════════════
@@ -5217,7 +5218,8 @@ html.network-equipment-embedded #detail-panel > .runtime-strip {
 }
 .shared-workspace-header-slot { display: flex; flex: 1 1 0; min-width: 0; }
 .shared-workspace-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-left: auto; }
-.shared-workspace-icon-action {
+.shared-workspace-icon-action,
+.shared-settings-action {
     display: inline-flex;
     align-items: center;
     justify-content: center;
@@ -5225,9 +5227,12 @@ html.network-equipment-embedded #detail-panel > .runtime-strip {
     min-height: 36px;
     padding: 4px;
 }
-.shared-workspace-icon-action:focus-visible { outline: 2px solid var(--interaction-hover-border); outline-offset: 2px; }
-.shared-workspace-icon-action .ui-action-btn-icon { font-size: 24px; }
-.shared-workspace-icon-action .shared-icon { width: 24px; height: 24px; }
+.shared-workspace-icon-action:focus-visible,
+.shared-settings-action:focus-visible { outline: 2px solid var(--interaction-hover-border); outline-offset: 2px; }
+.shared-workspace-icon-action .ui-action-btn-icon,
+.shared-settings-action .ui-action-btn-icon { font-size: 24px; }
+.shared-workspace-icon-action .shared-icon,
+.shared-settings-action .shared-icon { width: 24px; height: 24px; }
 .app-modal-head:has(.shared-workspace-actions:not([hidden])) { flex-wrap: wrap; }
 @media (max-width: 640px) {
     .app-modal-head:has(> .shared-workspace-header-slot) { flex-wrap: wrap; }

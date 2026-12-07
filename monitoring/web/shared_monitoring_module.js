@@ -259,7 +259,9 @@
                                 <button class="toolbar-btn compact" type="button" data-monitoring-native-action="notifications">Notifications</button>
                                 <div class="monitoring-native-tools-menu"><button class="toolbar-btn compact" type="button" data-monitoring-action="config-menu">Gestion des configurations</button><div class="monitoring-native-tools-popover" data-monitoring-popover="config" ${state.configMenuOpen ? "" : "hidden"}><button type="button" data-monitoring-native-action="config:manage">Espace de stockage distant</button><button type="button" data-monitoring-native-action="storage:sync" ${state.configStorageConfigured ? "" : "disabled"}>Sauvegarder maintenant</button><button type="button" data-monitoring-native-action="config:schedule" ${state.configStorageConfigured ? "" : "disabled"}>Synchronisation automatique</button></div></div>
                                 <button class="toolbar-btn compact" type="button" data-monitoring-native-action="types">Types</button>
-                                <button class="toolbar-btn compact" type="button" data-monitoring-native-action="engine">Paramètres</button>
+                                ${window.NMPSharedUi.formControls.createSettingsActionButtonMarkup({
+                                    label:"Paramètres du monitoring",data:{monitoring_native_action:"engine"},
+                                })}
                             </div>
                         </div></section>
                         <div class="table-wrap"><table class="device-table" id="monitoring-native-tree-${escapeHtml(columnContext())}"><thead id="monitoring-native-tree-head"></thead><tbody id="monitoring-native-tree-body"></tbody></table></div>

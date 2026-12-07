@@ -3,6 +3,19 @@ const test = require('node:test');
 const {loadSharedUi} = require('./shared_ui_test_helpers.cjs');
 function api() { const window={}; const ui=loadSharedUi(window); return {icons:window.NMPSharedIcons,ui}; }
 
+test('module settings share an icon-only gear and retain their accessible action',()=>{
+ const {ui}=api();
+ const markup=ui.formControls.createSettingsActionButtonMarkup({label:'Paramètres du monitoring',
+  data:{monitoring_native_action:'engine'},disabled:true});
+ assert.match(markup,/class="toolbar-btn shared-settings-action"/);
+ assert.match(markup,/data-icon="settings"/);
+ assert.match(markup,/data-monitoring-native-action="engine"/);
+ assert.match(markup,/aria-label="Paramètres du monitoring"/);
+ assert.match(markup,/title="Paramètres du monitoring"/);
+ assert.match(markup,/disabled/);
+ assert.doesNotMatch(markup,/ui-action-btn-label/);
+});
+
 test('color fields offer standard presets while preserving custom and readonly values',()=>{
  const {ui}=api();
  const html=ui.createFieldMarkup({key:'accent',label:'Couleur',inputType:'color',value:'#4F46E5'});

@@ -2,6 +2,16 @@ const assert = require('node:assert/strict');
 const test = require('node:test');
 const { loadSharedUi } = require('./shared_ui_test_helpers.cjs');
 
+test('an auxiliary search can skip native validation while record submissions still validate',async()=>{
+    const controls=loadSharedUi().formControls;
+    let runs=0, validations=0;
+    const form={dataset:{},isConnected:true,reportValidity:()=>{validations++;return false;},querySelector:()=>null,querySelectorAll:()=>[],setAttribute(){},removeAttribute(){}};
+    assert.equal(await controls.runSubmission(form,async()=>{runs++;}),false);
+    assert.equal(await controls.runSubmission(form,async()=>{runs++;},{validate:false}),true);
+    assert.equal(validations,1);
+    assert.equal(runs,1);
+});
+
 test('la couleur personnalisee utilise un controle natif accessible dans la palette, y compris en lecture seule', () => {
     const controls = loadSharedUi().formControls;
     const markup = controls.createFieldMarkup({key:'color',id:'custom-color',label:'Couleur',inputType:'color',value:'#123456'});
@@ -22,6 +32,10 @@ test('les groupes conditionnels échappent le parent et démarrent masqués sans
     assert.doesNotMatch(markup, / onclick="/);
     assert.match(markup, /name="draft"/);
     assert.match(markup, /value="Valeur conservée"/);
+    const inline = controls.createConditionalFieldsMarkup({name:'scan_mode',value:'vlan',active:true,inline:true,fields:['<input name="vlan">']});
+    assert.match(inline, /class="shared-conditional-fields modal-grid is-inline"/);
+    assert.doesNotMatch(inline, /hidden disabled/);
+    assert.match(inline, /name="vlan"/);
 });
 
 test('les champs conservent zéro et faux, les listes comparent les valeurs et échappent les données', () => {

@@ -95,7 +95,7 @@ def prepare_mail_provider_request(*, store, settings, action_code: str, record_i
     except ValueError as exc:
         raise ProviderRequestError(str(exc)) from exc
     return {"module_code": "emails", "record_id": record_id, "action_code": action, "target_value": target,
-            "recipient": recipient, "subject": subject, "body": body, "expected_values": expected,
+            "recipient": recipient, "subject": subject, "body": body, "sender_address": str(template.get("sender_address") or ""), "expected_values": expected,
             "confirmed_values": confirmed, "reminder_due_at": due_at}
 
 

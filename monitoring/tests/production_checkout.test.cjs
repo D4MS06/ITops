@@ -8,6 +8,15 @@ const test = require("node:test");
 const project = path.resolve(__dirname, "../..");
 const bash = process.platform === "win32" ? "C:/Program Files/Git/bin/bash.exe" : "bash";
 
+test("les ressources web livrees ne contiennent aucun bandeau reserve au developpement", () => {
+    const directory = path.join(project, "monitoring/web");
+    for (const entry of fs.readdirSync(directory, {withFileTypes:true})) {
+        if (!entry.isFile() || !/\.(css|js|html)$/.test(entry.name)) continue;
+        const content = fs.readFileSync(path.join(directory, entry.name), "utf8");
+        assert.doesNotMatch(content, /SERVEUR DEV|LOCAL DEV ONLY/i, entry.name);
+    }
+});
+
 function runGit(directory, ...args) {
     return execFileSync("git", ["-C", directory, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
 }

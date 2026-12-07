@@ -4,8 +4,20 @@ from __future__ import annotations
 
 import json
 import re
+from dataclasses import replace
 
 from monitoring.services.custom_service_schema import CUSTOM_SERVICE_CREDENTIAL_PURGE_KEYS
+
+
+def mail_template_settings(settings, template: dict | None):
+    """Apply one template's sender without changing the SMTP account or global settings."""
+    from monitoring.services.provider_requests import normalize_email_address
+
+    address = str((template or {}).get("sender_address") or "").strip()
+    if not address:
+        return settings
+    address = normalize_email_address(address)
+    return replace(settings, internal_sender_address=address, provider_sender_address=address)
 
 
 def record_mail_config(service: dict) -> dict:

@@ -2,6 +2,8 @@
 
 ## Contrats communs
 
+Les boutons de parametres des modules utilisent `formControls.createSettingsActionButtonMarkup` : roue crantee du catalogue partage, contour arrondi du theme, titre et nom accessible, sans texte visible. Les actions d'espace de travail `iconOnly` avec `icon: "settings"` consomment cette meme fabrique. Le module fournit uniquement son libelle, ses attributs d'action et son etat d'autorisation.
+
 Les actions d'en-tete des espaces de travail passent par `SharedModalController.setWorkspaceActions` ; `iconOnly` et `icon` rendent une action iconique avec titre et nom accessible. La configuration d'un module personnalisable utilise une roue crantee avant Donnees du module, selon les droits existants. L'inventaire place Ajouter en premier, puis les actions de suivi, Importer / Exporter et les outils de nettoyage. Les choix de transfert sont declares par `shared_menu.importExportEntries` et ouverts par le controleur de menu partage ; chaque consommateur fournit ses permissions et ses callbacks vers les flux existants.
 
 L'accueil ne propose plus de boutons Favori, Modifier l'interface ou Tous les modules. Le menu de profil Modifier l'interface est l'entree de personnalisation ; son mode edition expose les tuiles masquees et gere leur visibilite et leur ordre. Les anciennes preferences de favoris sont conservees pour compatibilite mais ne modifient plus l'ordre du portail.
@@ -76,7 +78,13 @@ Un callback de soumission peut retourner `false` pour conserver un refus metier 
 
 Les barres d'inventaire declarent `inventoryActions` a `treeView.buildSectionMarkup`, ou utilisent `inventory.createActionsMarkup` pour un espace statique. Le contrat commun place `create` en premier avec le style primaire, puis `transfers` dans un bouton Importer / Exporter, puis les `actions` propres au domaine. Les adaptateurs fournissent seulement les capacites autorisees, libelles, identifiants et callbacks existants ; les entrees du menu passent par `shared_menu.importExportEntries` et le controleur de menu partage. Les modules systeme et personnalises consomment ce meme rendu ; ne pas recopier sa presentation dans un module.
 
+Un groupe conditionnel peut declarer `inline: true` pour occuper une cellule de la grille partagee plutot qu'une ligne entiere, sans changer ses regles de masquage et de validation. Les recherches des `SharedTreeView` filtrent sans soumettre leur formulaire parent sur Entree ; les barres d'outils ne contenant que des controles masques disparaissent automatiquement.
+
 ## API, donnees et securite
+
+Les vues configurables utilisent `services/module_views.py` et `shared_module_views.js`, avec `tile_config.linked_views`. Leur source (`records`, `history`, `audits`) détermine colonnes, regroupements et actions. La source `records` réutilise l'index d'inventaire et ne projette que les champs autorisés sélectionnés ; elle ne requiert pas d'historisation. Les libellés communs ne doivent pas reprendre le vocabulaire d'un module. Les sections du paramétrage utilisent `createFormSectionMarkup({columns:1|2|3})` pour éviter de comprimer des sections complètes dans une cellule. Un contrôle explicite emprunte la route commune de modification de fiche avec `audit_view_id`, `audit_comment`, `audit_request_id` et `history_changed_at` ; le serveur choisit le champ depuis la vue, impose la transaction, conserve le contrôle même sans changement et attribue l'auteur depuis la session. Ne pas insérer un contrôle depuis le front ni créer un moteur particulier à un module. `record_write_transaction(..., force=True)` permet aux capacités communes exigeant une transaction de réutiliser celle des écritures liées.
+
+`formControls.runSubmission` accepte `validate: false` pour une recherche auxiliaire dans un formulaire incomplet. Les soumissions d'enregistrement conservent la validation native par défaut ; cette option ne modifie aucune validation serveur.
 
 Une route FastAPI valide, applique les dependances d'acces puis delegue. Une regle metier, une normalisation ou une synchronisation vit dans un service ; la persistence vit dans un repository ou un manager. Les donnees entrantes sont validees aux frontieres. Les secrets restent dans les mecanismes existants et ne sont jamais retournes, copies dans la documentation ou journalises.
 

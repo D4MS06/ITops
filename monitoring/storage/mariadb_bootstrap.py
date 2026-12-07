@@ -337,6 +337,7 @@ class MariaDBBootstrapper:
                         subject_template VARCHAR(255) NOT NULL DEFAULT '',
                         body_template TEXT NOT NULL,
                         recipient VARCHAR(500) NOT NULL DEFAULT '',
+                        sender_address VARCHAR(254) NOT NULL DEFAULT '',
                         is_active TINYINT(1) NOT NULL DEFAULT 1,
                         is_default TINYINT(1) NOT NULL DEFAULT 0,
                         created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
@@ -772,6 +773,9 @@ class MariaDBBootstrapper:
         if not MariaDBBootstrapper._column_exists(conn, db_name=db_name, table_name="notification_templates", column_name="recipient"):
             with conn.cursor() as cursor:
                 cursor.execute("ALTER TABLE notification_templates ADD COLUMN recipient VARCHAR(500) NOT NULL DEFAULT ''")
+        if not MariaDBBootstrapper._column_exists(conn, db_name=db_name, table_name="notification_templates", column_name="sender_address"):
+            with conn.cursor() as cursor:
+                cursor.execute("ALTER TABLE notification_templates ADD COLUMN sender_address VARCHAR(254) NOT NULL DEFAULT ''")
 
     @staticmethod
     def ensure_provider_request_columns(conn, db_name: str) -> None:
@@ -1191,6 +1195,18 @@ class MariaDBBootstrapper:
                 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
                 """
             )
+
+        for column, sql_type in (("audit_comment", "TEXT NULL"), ("audit_request_id", "VARCHAR(64) NULL"),
+                                 ("audit_local_date", "DATE NULL"), ("audit_recorded_at", "DATETIME NULL")):
+            if not MariaDBBootstrapper._column_exists(conn, db_name=db_name,
+                    table_name="custom_service_record_history", column_name=column):
+                with conn.cursor() as cursor:
+                    cursor.execute(f"ALTER TABLE custom_service_record_history ADD COLUMN {column} {sql_type}")
+        if not MariaDBBootstrapper._index_exists(conn, db_name=db_name,
+                table_name="custom_service_record_history", index_name="uq_csrh_audit_request"):
+            with conn.cursor() as cursor:
+                cursor.execute("ALTER TABLE custom_service_record_history ADD UNIQUE INDEX "
+                               "uq_csrh_audit_request (service_code, audit_request_id, field_key)")
 
     @staticmethod
     def ensure_custom_service_reminder_tasks_schema(conn, db_name: str) -> None:

@@ -147,7 +147,7 @@ async function checkModuleSettings({evaluate,capture}) {
   for(const control of form.querySelectorAll('[data-map-preview-field]'))control.value='';
   form.querySelector('[name="service_map_preview_0"]').value='map_state';
   form.querySelector('[name="service_map_color_field"]').value='map_state';
-  setNoCodeServiceWizardStep(6);
+  setNoCodeServiceWizardStep(NO_CODE_SERVICE_WIZARD_STEPS.length);
   const transport=NMPSharedApi.requestJson;
   let submitted;
   NMPSharedApi.requestJson=async(path,options)=>{

@@ -8,14 +8,14 @@ from monitoring.services.automation_engine import validate_conditional_rules
 from monitoring.services.custom_service_schema import CUSTOM_SERVICE_CREDENTIAL_PURGE_KEYS, validate_record_values
 
 
-def record_write_transaction(store, *, service: dict, record_id: str, create: bool = False):
+def record_write_transaction(store, *, service: dict, record_id: str, create: bool = False, force: bool = False):
     """Share manual persistence and linked writes, without elevating background jobs."""
     rules = service.get("automation_rules")
     if rules is None:
         rules = json.loads(service.get("treeview_config") or "{}").get("automation_rules", [])
     linked_writes = any(rule.get("enabled", True) and any(
         action.get("type") == "write_linked_record" for action in rule.get("actions", [])) for rule in rules)
-    if not linked_writes:
+    if not linked_writes and not force:
         return nullcontext(store)
     return store.record_automation_transaction(service_code=service["code"], record_id=record_id, allow_missing=create)
 
