@@ -21,10 +21,12 @@ from monitoring.config.settings import NotificationSettings
 from monitoring.models.devices_model import DevicesModel
 from monitoring.services.device_deployment import is_deployed_device
 from monitoring.services.monitoring_cycle_state import MonitoringCycleState
-from monitoring.services.mail_templates import render_mail_template_text, resolve_exact_mail_template, mail_template_settings
+from monitoring.services.mail_templates import render_mail_template_text, resolve_exact_mail_template, mail_template_settings, mail_template_cc
 from monitoring.storage.mariadb_manager import MariaDBFileManager
 from monitoring.utils.logger import log_with_timestamp
 from monitoring.utils.notifications import send_alert_email
+
+_UNRESOLVED_MAIL_TEMPLATE = object()
 
 
 @dataclass
@@ -271,7 +273,7 @@ class MonitoringService:
                     notify_enabled = self.model.notify_flags.get(dtype, {}).get(str(dev.id), False)
                 if not notify_enabled:
                     continue
-                should_send, title, message = self._build_monitoring_notification_payload(
+                should_send, title, message, template = self._build_monitoring_notification_content(
                     dtype=str(dtype),
                     device=dev,
                     old_status=str(old),
@@ -284,6 +286,7 @@ class MonitoringService:
                 await self._emit_notification(
                     title=title,
                     message=message,
+                    template=template,
                     dtype=str(dtype),
                     device=dev,
                     on_notification=on_notification,
@@ -312,14 +315,21 @@ class MonitoringService:
         old_status: str,
         new_status: str,
     ) -> tuple[bool, str, str]:
+        return self._build_monitoring_notification_content(
+            dtype=dtype, device=device, old_status=old_status, new_status=new_status,
+        )[:3]
+
+    def _build_monitoring_notification_content(
+        self, *, dtype: str, device: Device, old_status: str, new_status: str,
+    ) -> tuple[bool, str, str, dict | None]:
         settings = self._notifier_settings_provider() if self._notifier_settings_provider is not None else None
         if settings is not None:
             old_norm = str(old_status or "").strip().lower()
             new_norm = str(new_status or "").strip().lower()
             if old_norm == "online" and new_norm == "offline" and not bool(getattr(settings, "monitoring_notify_on_outage", True)):
-                return False, "", ""
+                return False, "", "", None
             if old_norm == "offline" and new_norm == "online" and not bool(getattr(settings, "monitoring_notify_on_recovery", True)):
-                return False, "", ""
+                return False, "", "", None
             subject_template = str(
                 getattr(
                     settings,
@@ -345,20 +355,21 @@ class MonitoringService:
             "old_status": str(old_status or ""),
             "new_status": str(new_status or ""),
         }
+        selected = None
         if callable(getattr(self._logs_store, "find_notification_template_exact", None)) or callable(getattr(self._logs_store, "list_notification_templates", None)):
             try:
                 selected = resolve_exact_mail_template(self._logs_store, module_code="monitoring",
                                                        task_type="monitoring:status_change", include_inactive=True)
                 if selected:
                     if not selected.get("is_active"):
-                        return False, "", ""
+                        return False, "", "", selected
                     subject_template = str(selected.get("subject_template") or "")
                     body_template = str(selected.get("body_template") or "")
             except Exception as exc:
                 log_with_timestamp(f"Lecture du modèle de notification Monitoring impossible: {type(exc).__name__}", level="WARNING")
         subject = render_mail_template_text(subject_template, context).strip() or "Changement de statut"
         body = render_mail_template_text(body_template, context).strip() or f'{dtype.capitalize()} "{device.name}" est passe de {old_status} -> {new_status}'
-        return True, subject, body
+        return True, subject, body, selected
 
     async def _record_event(
         self,
@@ -389,18 +400,23 @@ class MonitoringService:
         dtype: str,
         device: Device,
         on_notification: Optional[Callable[[str, str, str, Device], object]],
+        template=_UNRESOLVED_MAIL_TEMPLATE,
     ) -> None:
         if on_notification is not None:
             await self._maybe_await(on_notification(title, message, dtype, device))
         try:
             kwargs = {}
             if self._notifier_settings_provider is not None:
-                try:
-                    template = resolve_exact_mail_template(self._logs_store, module_code="monitoring", task_type="monitoring:status_change", include_inactive=True)
-                except Exception as exc:
-                    log_with_timestamp(f"Lecture de l'expediteur Monitoring impossible: {type(exc).__name__}", level="WARNING")
-                    template = None
+                if template is _UNRESOLVED_MAIL_TEMPLATE:
+                    try:
+                        template = resolve_exact_mail_template(self._logs_store, module_code="monitoring", task_type="monitoring:status_change", include_inactive=True)
+                    except Exception as exc:
+                        log_with_timestamp(f"Lecture de l'expediteur Monitoring impossible: {type(exc).__name__}", level="WARNING")
+                        template = None
                 kwargs["settings"] = mail_template_settings(self._notifier_settings_provider(), template)
+                copies = mail_template_cc(kwargs["settings"], template)
+                if copies:
+                    kwargs["cc"] = copies
             await asyncio.to_thread(self._notifier, title, message, **kwargs)
         except Exception as exc:
             log_with_timestamp(f"Notification de monitoring non envoyee: {exc}", level="WARNING")

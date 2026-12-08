@@ -338,6 +338,7 @@ class MariaDBBootstrapper:
                         body_template TEXT NOT NULL,
                         recipient VARCHAR(500) NOT NULL DEFAULT '',
                         sender_address VARCHAR(254) NOT NULL DEFAULT '',
+                        cc VARCHAR(2000) NOT NULL DEFAULT '',
                         is_active TINYINT(1) NOT NULL DEFAULT 1,
                         is_default TINYINT(1) NOT NULL DEFAULT 0,
                         created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
@@ -356,6 +357,7 @@ class MariaDBBootstrapper:
                         target_value VARCHAR(255) NOT NULL,
                         reminder_due_at DATETIME NULL,
                         recipient VARCHAR(500) NOT NULL,
+                        cc VARCHAR(2000) NOT NULL DEFAULT '',
                         subject VARCHAR(255) NOT NULL,
                         body TEXT NOT NULL,
                         expected_values_json LONGTEXT NOT NULL,
@@ -776,10 +778,16 @@ class MariaDBBootstrapper:
         if not MariaDBBootstrapper._column_exists(conn, db_name=db_name, table_name="notification_templates", column_name="sender_address"):
             with conn.cursor() as cursor:
                 cursor.execute("ALTER TABLE notification_templates ADD COLUMN sender_address VARCHAR(254) NOT NULL DEFAULT ''")
+        if not MariaDBBootstrapper._column_exists(conn, db_name=db_name, table_name="notification_templates", column_name="cc"):
+            with conn.cursor() as cursor:
+                cursor.execute("ALTER TABLE notification_templates ADD COLUMN cc VARCHAR(2000) NOT NULL DEFAULT ''")
 
     @staticmethod
     def ensure_provider_request_columns(conn, db_name: str) -> None:
         """Bring existing request tables up to the current non-destructive schema."""
+        if not MariaDBBootstrapper._column_exists(conn, db_name=db_name, table_name="provider_requests", column_name="cc"):
+            with conn.cursor() as cursor:
+                cursor.execute("ALTER TABLE provider_requests ADD COLUMN cc VARCHAR(2000) NOT NULL DEFAULT ''")
         if not MariaDBBootstrapper._column_exists(conn, db_name=db_name, table_name="provider_requests", column_name="reminder_due_at"):
             with conn.cursor() as cursor:
                 cursor.execute("ALTER TABLE provider_requests ADD COLUMN reminder_due_at DATETIME NULL")

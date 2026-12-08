@@ -5,7 +5,8 @@ from __future__ import annotations
 import re
 from datetime import datetime
 
-from monitoring.services.mail_templates import render_mail_template_text, resolve_exact_mail_template
+from monitoring.services.mail_templates import render_mail_template_text, resolve_exact_mail_template, mail_template_cc
+from monitoring.services.mail_addresses import normalize_email_address
 
 
 MAIL_ACTIONS = {
@@ -80,6 +81,10 @@ def prepare_mail_provider_request(*, store, settings, action_code: str, record_i
         recipient = normalize_email_address(str(template.get("recipient") or getattr(settings, "provider_recipient", "") or ""))
     except ValueError as exc:
         raise ProviderRequestError("Configurez une adresse prestataire dans les paramètres d'envoi ou sur le modèle.", "conflict") from exc
+    try:
+        copies = [address for address in mail_template_cc(settings, template, sender_kind="provider") if address != recipient]
+    except ValueError as exc:
+        raise ProviderRequestError("Vérifiez les adresses en copie du modèle ou des paramètres mail.", "conflict") from exc
     address = target if action == "create" else str((record.get("values") or {}).get("address") or "").strip()
     variables = {"address": address, "account_type": str(account_type or "").strip().lower() if action == "create" else "",
                  "alias": target if action == "add_alias" else "", "note": str(note or ""),
@@ -95,15 +100,9 @@ def prepare_mail_provider_request(*, store, settings, action_code: str, record_i
     except ValueError as exc:
         raise ProviderRequestError(str(exc)) from exc
     return {"module_code": "emails", "record_id": record_id, "action_code": action, "target_value": target,
-            "recipient": recipient, "subject": subject, "body": body, "sender_address": str(template.get("sender_address") or ""), "expected_values": expected,
+            "recipient": recipient, "cc": ", ".join(copies),
+            "subject": subject, "body": body, "sender_address": str(template.get("sender_address") or ""), "expected_values": expected,
             "confirmed_values": confirmed, "reminder_due_at": due_at}
-
-
-def normalize_email_address(value: str) -> str:
-    address = str(value or "").strip().lower()
-    if len(address) > 254 or not re.fullmatch(r"[^\s@,;]+@[^\s@,;]+\.[^\s@,;]+", address):
-        raise ValueError("Adresse e-mail invalide.")
-    return address
 
 
 def mail_request_target(*, action: str, record: dict | None, target_value: str) -> str:

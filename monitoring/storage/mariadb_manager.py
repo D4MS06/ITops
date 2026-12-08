@@ -5564,6 +5564,7 @@ class MariaDBFileManager(ProviderRequestMixin):
                 "body_template": str(row.get("body_template") or ""),
                 "recipient": str(row.get("recipient") or ""),
                 "sender_address": str(row.get("sender_address") or ""),
+                "cc": str(row.get("cc") or ""),
                 "is_active": bool(row.get("is_active", True)),
                 "is_default": bool(row.get("is_default", False)),
                 "created_at": str(row.get("created_at") or ""),
@@ -5579,6 +5580,7 @@ class MariaDBFileManager(ProviderRequestMixin):
             "body_template": str(body_template or ""),
             "recipient": str(recipient or ""),
             "sender_address": str(row[11] or "") if len(row) > 11 else "",
+            "cc": str(row[12] or "") if len(row) > 12 else "",
             "is_active": bool(is_active),
             "is_default": bool(is_default),
             "created_at": str(created_at or ""),
@@ -5593,7 +5595,7 @@ class MariaDBFileManager(ProviderRequestMixin):
                 cursor.execute(
                     """
                     SELECT code, label, module_code, task_type, subject_template, body_template, recipient,
-                           is_active, is_default, created_at, updated_at, sender_address
+                           is_active, is_default, created_at, updated_at, sender_address, cc
                     FROM notification_templates
                     WHERE (%s IS NULL OR module_code = %s) AND (%s IS NULL OR (task_type = %s AND is_active = 1))
                     ORDER BY module_code, task_type, is_default DESC, label, code
@@ -5613,7 +5615,7 @@ class MariaDBFileManager(ProviderRequestMixin):
             with conn.cursor() as cursor:
                 cursor.execute(
                     """SELECT code, label, module_code, task_type, subject_template, body_template, recipient,
-                              is_active, is_default, created_at, updated_at, sender_address
+                              is_active, is_default, created_at, updated_at, sender_address, cc
                        FROM notification_templates WHERE code = %s""",
                     (normalized,),
                 )
@@ -5629,7 +5631,7 @@ class MariaDBFileManager(ProviderRequestMixin):
                 cursor.execute(
                     """
                     SELECT code, label, module_code, task_type, subject_template, body_template, recipient,
-                           is_active, is_default, created_at, updated_at, sender_address
+                           is_active, is_default, created_at, updated_at, sender_address, cc
                     FROM notification_templates
                     WHERE is_active = 1
                       AND (module_code = %s OR module_code = '')
@@ -5657,7 +5659,7 @@ class MariaDBFileManager(ProviderRequestMixin):
                 cursor.execute(
                     """
                     SELECT code, label, module_code, task_type, subject_template, body_template, recipient,
-                           is_active, is_default, created_at, updated_at, sender_address
+                           is_active, is_default, created_at, updated_at, sender_address, cc
                     FROM notification_templates
                     WHERE module_code = %s AND task_type = %s AND (%s = 1 OR is_active = 1)
                     ORDER BY is_active DESC, is_default DESC, updated_at DESC, code
@@ -5679,6 +5681,7 @@ class MariaDBFileManager(ProviderRequestMixin):
         body_template: str,
         recipient: str = "",
         sender_address: str | None = None,
+        cc: str | None = None,
         is_active: bool = True,
         is_default: bool = False,
     ) -> dict:
@@ -5695,6 +5698,8 @@ class MariaDBFileManager(ProviderRequestMixin):
             raise ValueError("Corps template obligatoire.")
         normalized_recipient = normalize_email_address(recipient) if str(recipient or "").strip() else ""
         normalized_sender = normalize_email_address(sender_address) if str(sender_address or "").strip() else ""
+        from monitoring.services.mail_addresses import normalize_email_addresses
+        normalized_cc = ", ".join(normalize_email_addresses(cc or ""))
         self._ensure_database()
         with self._connect() as conn:
             with conn.cursor() as cursor:
@@ -5710,9 +5715,9 @@ class MariaDBFileManager(ProviderRequestMixin):
                 cursor.execute(
                     """
                     INSERT INTO notification_templates(
-                        code, label, module_code, task_type, subject_template, body_template, recipient, is_active, is_default, sender_address
+                        code, label, module_code, task_type, subject_template, body_template, recipient, is_active, is_default, sender_address, cc
                     )
-                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
                     ON DUPLICATE KEY UPDATE
                         label = VALUES(label),
                         module_code = VALUES(module_code),
@@ -5721,6 +5726,7 @@ class MariaDBFileManager(ProviderRequestMixin):
                         body_template = VALUES(body_template),
                         recipient = VALUES(recipient),
                         sender_address = IF(%s, VALUES(sender_address), sender_address),
+                        cc = IF(%s, VALUES(cc), cc),
                         is_active = VALUES(is_active),
                         is_default = VALUES(is_default)
                     """,
@@ -5735,7 +5741,9 @@ class MariaDBFileManager(ProviderRequestMixin):
                         1 if bool(is_active) else 0,
                         1 if bool(is_default) else 0,
                         normalized_sender,
+                        normalized_cc,
                         sender_address is not None,
+                        cc is not None,
                     ),
                 )
                 conn.commit()

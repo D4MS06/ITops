@@ -7,17 +7,22 @@ import re
 from dataclasses import replace
 
 from monitoring.services.custom_service_schema import CUSTOM_SERVICE_CREDENTIAL_PURGE_KEYS
+from monitoring.services.mail_addresses import normalize_email_address, normalize_email_addresses
 
 
 def mail_template_settings(settings, template: dict | None):
     """Apply one template's sender without changing the SMTP account or global settings."""
-    from monitoring.services.provider_requests import normalize_email_address
-
     address = str((template or {}).get("sender_address") or "").strip()
     if not address:
         return settings
     address = normalize_email_address(address)
     return replace(settings, internal_sender_address=address, provider_sender_address=address)
+
+
+def mail_template_cc(settings, template: dict | None, *, sender_kind: str = "internal") -> list[str]:
+    """A model overrides provider defaults; internal notifications never inherit them."""
+    default = getattr(settings, "provider_cc", "") if sender_kind == "provider" else ""
+    return normalize_email_addresses((template or {}).get("cc") or default)
 
 
 def record_mail_config(service: dict) -> dict:
@@ -108,8 +113,6 @@ def record_template_fields(service, prefix, label):
 
 
 def edited_record_mail(draft, *, recipient, subject, body, approve):
-    from monitoring.services.provider_requests import normalize_email_address
-
     if not subject.strip() or not body.strip() or re.search(r"[\r\n]", subject) or len(body.encode()) > 65535:
         raise ValueError("Vérifiez le sujet et le texte du courrier.")
     if approve and (MAIL_VARIABLE.search(subject) or MAIL_VARIABLE.search(body)):
@@ -120,8 +123,6 @@ def edited_record_mail(draft, *, recipient, subject, body, approve):
 
 
 def render_record_preview(payload, record, service, load_linked, *, allow_empty_recipient=False):
-    from monitoring.services.provider_requests import normalize_email_address
-
     texts = (payload.subject_template, payload.body_template, payload.recipient)
     keys = {(m.group(1) or m.group(2)).strip() for text in texts for m in MAIL_VARIABLE.finditer(text)}
     values = {"record.id": record["id"], "module.code": record["service_code"]}

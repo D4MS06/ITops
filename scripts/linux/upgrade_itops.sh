@@ -40,9 +40,9 @@ git -C "${APP_DIR}" merge --ff-only "origin/${BRANCH}"
 bash "${APP_DIR}/scripts/linux/production_checkout.sh" "${APP_DIR}"
 
 echo "[2/6] Mise a jour des prerequis et du helper stockage"
-export DEBIAN_FRONTEND=noninteractive
-apt-get update -y
-apt-get install -y cifs-utils
+# shellcheck source=scripts/linux/runtime_dependencies.sh
+. "${APP_DIR}/scripts/linux/runtime_dependencies.sh"
+ensure_itops_system_dependencies "${APP_DIR}"
 APP_USER="${APP_USER:-$(systemctl show "${SERVICE_NAME}" -p User --value 2>/dev/null || true)}"
 APP_USER="${APP_USER:-root}"
 if [ -z "${APP_USER}" ]; then
@@ -52,9 +52,6 @@ APP_GROUP="${APP_GROUP:-$(systemctl show "${SERVICE_NAME}" -p Group --value 2>/d
 APP_GROUP="${APP_GROUP:-${APP_USER}}"
 if [ -z "${APP_GROUP}" ]; then
   APP_GROUP="${APP_USER}"
-fi
-if [ "${APP_USER}" != "root" ]; then
-  apt-get install -y sudo
 fi
 install -o root -g root -m 0750 "${APP_DIR}/scripts/linux/itops_storage_helper.py" "${STORAGE_HELPER}"
 if [ "${APP_USER}" != "root" ]; then
@@ -75,6 +72,7 @@ chmod 0770 /mnt/itops-storage
 chmod 0750 "${DATA_DIR}" "${DATA_DIR}/linked_files"
 chmod 0700 /etc/itops/smb
 if [ -f /etc/default/itops ]; then
+  ensure_itops_production_environment /etc/default/itops
   if ! grep -q '^NMP_STORAGE_HELPER=' /etc/default/itops; then
     printf "NMP_STORAGE_HELPER='%s'\n" "${STORAGE_HELPER}" >> /etc/default/itops
   fi
@@ -83,9 +81,8 @@ if [ -f /etc/default/itops ]; then
   fi
 fi
 
-echo "[3/6] Mise a jour des dependances Python"
-"${APP_DIR}/.venv/bin/pip" install --upgrade pip
-"${APP_DIR}/.venv/bin/pip" install -r "${APP_DIR}/requirements.txt"
+echo "[3/6] Mise a jour et verification des dependances Python et web"
+ensure_itops_application_dependencies "${APP_DIR}"
 
 echo "[4/6] Redemarrage du service"
 systemctl daemon-reload

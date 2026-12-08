@@ -3332,12 +3332,7 @@ function renderInventorySelectedDetail(device = ensureSelectedDevice()) {
         ...(selectedAction ? [["Double-clic", selectedAction.label || actionLabel(selectedAction.action_key)]] : []),
         ...(builtinTargets.has("teamviewer") ? [["TeamViewer", device.id_Teamviewer]] : []),
         ...(builtinTargets.has("web") ? [["URL web", device.web_url]] : []),
-        ...(builtinTargets.has("ssh") ? [["Utilisateur SSH", device.ssh_user]] : []),
     ];
-    if (typeHasCredentialsSupport(device.device_type)) {
-        details.push(["Login", device.device_login || ""]);
-        details.push(["Mot de passe", devicePasswordMask(device) || ""]);
-    }
     if (typeHasConfigSupport(device.device_type)) {
         details.push(["Cfg", hasAssignedConfigFiles(device) ? "✓" : "-"]);
     }
@@ -5384,13 +5379,6 @@ function typeSchemaSetDoubleClickAction(editor, actionKey) {
 function typeSchemaApplyPluginBlock(editor, blockKey) {
     const key = String(blockKey || "").trim().toLowerCase();
     if (key === "ssh") {
-        typeSchemaEnsureField(editor, "ssh_user", {
-            label: "Login SSH",
-            field_kind: "text",
-            required: false,
-            options: "",
-            default_value: "",
-        });
         typeSchemaEnsureAction(editor, "ssh", { label: "Ouvrir SSH", target_kind: "builtin", target_value: "ssh" }, true);
     }
     if (key === "teamviewer") {
@@ -8807,6 +8795,7 @@ async function openNetworkScanModal() {
         isKnown: (ip) => Boolean(normalizeIpKey(ip) && knownInventoryIpSet().has(normalizeIpKey(ip))),
         onAdd: async (row) => { closeModal(); await openCreateDeviceFromScanRow(row); },
         onEdit: async (row) => { closeModal(); await openEditDeviceFromScanRow(row); },
+        onWeb: (row) => runBuiltinAction(row.existingDevice || row, "web"),
         onClose: closeModal,
     });
 }

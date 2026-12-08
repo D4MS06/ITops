@@ -13,6 +13,14 @@ Prerequis : Python 3.12, MariaDB configure et les dependances de `requirements.t
 
 Ouvrir ensuite `http://localhost:8080`. Le launcher accepte `--host`, `--port` et `--reload` ; consulter `main.py` pour le contrat exact. Les valeurs d'hebergement sont chargees depuis la configuration applicative.
 
+Le bandeau d'environnement est active uniquement par une configuration locale du serveur. Sur le poste de developpement, `monitoring/config/environment.local.json` peut contenir :
+
+```json
+{"environment":"development","label":"SERVEUR DEV — Environnement de développement"}
+```
+
+Ce fichier est explicitement ignore par Git et ne doit jamais etre ajoute de force. Le mecanisme commun du bandeau peut etre livre ; son activation et son libelle local restent sur le poste. Sans fichier local valide, aucun bandeau ne s'affiche. `NMP_ENVIRONMENT=production` prime sur ce fichier et impose l'absence de bandeau ; les scripts Linux de primo-installation et de mise a jour de production ecrivent cette valeur, meme si une ancienne valeur de developpement etait presente. Le reglage ne fait pas partie des parametres applicatifs partages ni de leur export. Les routes de configuration UI transmettent seulement le libelle et interdisent sa mise en cache. Redemarrer le serveur apres installation du code du bandeau ; les modifications du fichier local sont ensuite prises en compte lors du prochain chargement de la configuration UI.
+
 ## Verification
 
 ```powershell
@@ -29,6 +37,18 @@ La recette complete de l'interface se lance avec `node scripts/verify_interface_
 `main` est la branche de reference pour le code pret a etre installe sur le serveur. La definir aussi comme branche par defaut du depot GitHub. Une petite correction peut y etre faite directement. Pour un chantier plus long, creer une branche `feature/<sujet>` depuis `main`, puis l'integrer a `main` apres verification locale. Garder les chantiers en cours sur leur branche ; ne pas les inclure dans une mise a jour du serveur par accident.
 
 Avant une mise a jour, verifier les changements, executer les tests pertinents, puis enregistrer et pousser `main` sur `origin`. Le script `scripts/linux/upgrade_itops.sh` suit `origin/main` par defaut, refuse les modifications locales des fichiers suivis sur le serveur et exige une avance rapide de la branche. Il redemarre le service `itops` et controle `http://127.0.0.1:8080/health` ; `BRANCH`, `APP_DIR`, `SERVICE_NAME` et `HEALTH_URL` restent configurables.
+
+La primo-installation (`scripts/linux/bootstrap_debian.sh`) et la mise a jour utilisent `scripts/linux/runtime_dependencies.sh`. Les paquets Debian necessaires sont declares dans `deployment/debian-packages.txt` : Python, MariaDB, proxy, stockage SMB et commandes reseau (ping, ARP, traceroute, DNS, SNMP, SSH). Le helper synchronise ces paquets, cree l'environnement Python s'il manque, applique `requirements.txt` et execute `pip check`. Il installe ensuite les ressources navigateur declarees dans `deployment/runtime-assets.json`, notamment Cesium, avant de demarrer ou redemarrer ITops. Un echec de dependance interrompt le script avant ce redemarrage. Aucun Node/npm n'est necessaire sur le serveur ; les logiciels de developpement ne sont pas installes.
+
+Cesium est epingle avec son empreinte SHA-512. Le controle local verifie les fichiers distribues, y compris les Workers, Widgets, Assets, ThirdParty et la licence. Une installation conforme n'est pas retelechargee ; une version absente, incomplete ou alteree est reinstallee depuis une archive verifiee. Pour changer de version, actualiser le manifeste et le chemin du viewer ensemble. Les anciennes versions sont conservees pour le retour arriere. Le serveur a besoin d'un acces HTTPS au registre npm lors d'un premier telechargement ; une archive conforme deja en cache permet la reinstallation hors ligne.
+
+Pour verifier uniquement les ressources web d'une installation existante, sans telechargement ni ecriture :
+
+```bash
+/opt/itops/.venv/bin/python /opt/itops/scripts/install_runtime_assets.py --root /opt/itops --check
+```
+
+Sans `--check`, la meme commande installe ou repare les ressources web. Une mise a jour complete verifie aussi les paquets systeme et Python. Les fonds IGN locaux sont des donnees geographiques propres a l'installation, a deployer separement ; ils ne sont pas remplaces par l'installateur de dependances.
 
 Pour une installation Linux existante, controler d'abord la branche et les modifications locales dans `/opt/itops`, ainsi que le port du service. Si `main` contient deja le meme code applicatif que la branche en service, on peut aligner seulement la branche Git, sans redemarrer l'application. Verifier cette equivalence avant de lancer la bascule ; conserver les anciennes branches tant que le nouvel etat n'est pas confirme.
 

@@ -5,7 +5,8 @@ const path=require('node:path');
 const vm=require('node:vm');
 function extract(file,name,context){
  const source=fs.readFileSync(path.join(__dirname,'../web',file),'utf8');
- const start=source.indexOf('function '+name+'('),end=source.indexOf('\n}',start)+2;
+ const asyncStart=source.indexOf('async function '+name+'(');
+ const start=asyncStart>=0?asyncStart:source.indexOf('function '+name+'('),end=source.indexOf('\n}',start)+2;
  vm.runInNewContext(source.slice(start,end),context);
  return context[name];
 }
@@ -14,6 +15,41 @@ function remoteContext(){
  vm.runInNewContext(fs.readFileSync(path.join(__dirname,'../web/shared_remote_actions.js'),'utf8'),{window});
  return window;
 }
+
+test('snapshot OS compatibility also preserves DSM web access on its default port',()=>{
+ const remote=remoteContext().NMPRemoteActions;
+ assert.equal(remote.builtinActionUrl({type:'nas',subtype:'DSM',ip:'192.0.2.3'},'web'),'http://192.0.2.3:5000');
+});
+
+for(const file of ['app.js','portal.js'])test(`${file}: scan web access reuses its remote handler and preserves the scan`,async()=>{
+ const window=remoteContext(),opened=[];
+ window.open=(...args)=>opened.push(args);
+ const remote=window.NMPRemoteActions;
+ let options,closed=0;
+ window.NMPNetworkScan={open:spec=>{options=spec;return {close:()=>closed++};}};
+ const context={window,state:{token:'fixture-session'},headers:()=>({}),escapeHtml:value=>value,
+  normalizeErrorMessage:value=>value,openModal:()=>{},closeModal:()=>closed++,inventoryFeedback:{},
+  shouldUseSwitchWebProxy:remote.shouldUseSwitchWebProxy,
+  switchUiProxyUrl:device=>remote.switchWebProxyUrl(device,'fixture-session'),
+  builtinActionUrl:remote.builtinActionUrl,
+  inventoryDeviceByIp:()=>null,monitoringDeviceByIp:()=>null,
+  getMonitoringDeviceRepository:()=>({loadAll:async()=>{}})};
+ const handler=file==='app.js'?'runBuiltinAction':'executeNativeMonitoringRemoteAction';
+ extract(file,handler,context);
+ const name=file==='app.js'?'openNetworkScanModal':'openMonitoringNetworkScanModal';
+ const source=fs.readFileSync(path.join(__dirname,'../web',file),'utf8');
+ const start=source.indexOf('async function '+name+'('),end=source.indexOf('\n}',start)+2;
+ vm.runInNewContext(source.slice(start,end),context);
+ await context[name](window.NMPNetworkScan.open);
+ await options.onWeb({ip:'192.0.2.2'});
+ const device={ip:'192.0.2.1',name:'Switch principal',device_type:'switch',web_url:'8443'};
+ await options.onWeb({ip:device.ip,existingDevice:device});
+ await options.onWeb({ip:device.ip,existingDevice:{...device,custom_data:{web_direct_no_proxy:'true'}}});
+ assert.deepEqual(opened.map(([url])=>url),['http://192.0.2.2',
+  '/devices/switch/Switch_principal/web-ui?token=fixture-session','http://192.0.2.1:8443']);
+ assert.ok(opened.every(([,target,features])=>target==='_blank'&&features==='noopener,noreferrer'));
+ assert.equal(closed,0);
+});
 test('native monitoring network tools declare a shared submenu without batch actions',()=>{
  const actions=extract('portal.js','nativeMonitoringDeviceActions',{
  monitoringDeviceRepository:null,window:remoteContext(),MONITORING_NETWORK_TOOLS:{ping:{label:'Ping'},dns:{label:'DNS'}}
@@ -73,4 +109,29 @@ test('native monitoring launches SSH through the same handler as the editor',asy
  await context.runNativeMonitoringRemoteAction(device);
  assert.equal(calls.length,2);
  assert.ok(calls.every(([target,key,schema])=>target===device&&key==='ssh'&&schema.actions[0]===action));
+});
+
+for(const plugin of ['remote_desktop','teamviewer','ssh'])test(`monitoring row click launches ${plugin} from the status snapshot contract`,async()=>{
+ const window=remoteContext(),calls=[];
+ const os=plugin==='ssh'?'Linux':'Windows';
+ const action={action_key:plugin,target_kind:'builtin',target_value:plugin,os_scope:os.toLowerCase()};
+ const schema={actions:[action]};
+ const inventory={id:'1',device_type:'server',device_subtype:os,ip:'192.0.2.1',id_Teamviewer:'123456789',action_double_click:plugin};
+ const snapshot={id:'1',device_type:'server',type:'server',subtype:os,ip:inventory.ip,teamviewer_id:inventory.id_Teamviewer,action_double_click:plugin};
+ const repository={get:()=>inventory,getSchema:()=>schema};
+ window.NMPSharedDeviceEditor={sshLaunchMarkup:device=>`SSH ${device.ip}`};
+ const context={window,MONITORING_NETWORK_TOOLS:{},monitoringDeviceRepository:repository,getMonitoringDeviceRepository:()=>repository,
+  executeNativeMonitoringRemoteAction:(device,status)=>calls.push({device,builtin:status.builtin}),
+  openMonitoringToolModal:(title,body)=>calls.push({title,body})};
+ const build=extract('portal.js','nativeMonitoringDeviceActions',context);
+ const button=build(snapshot,{schema}).find(row=>row.rowAction);
+ assert.equal(button.id,'remote:'+plugin);assert.equal(button.disabled,false);
+ extract('portal.js','monitoringRemoteActionsForDevice',context);
+ extract('portal.js','runNativeMonitoringRemoteActionFromEditor',context);
+ const run=extract('portal.js','runNativeMonitoringRemoteAction',context);
+ await run(snapshot,button.id.slice('remote:'.length));
+ assert.equal(calls.length,1);
+ if(plugin==='ssh')assert.equal(calls[0].body,'SSH '+inventory.ip);
+ else {assert.equal(calls[0].builtin,plugin);assert.equal(calls[0].device,snapshot);}
+ if(plugin==='teamviewer')assert.equal(window.NMPRemoteActions.builtinActionUrl(snapshot,plugin),'https://start.teamviewer.com/123456789');
 });

@@ -1,0 +1,23 @@
+# Prerequis runtime communs a la primo-installation et a la mise a jour.
+ca-certificates
+git
+python3
+python3-venv
+python3-pip
+mariadb-server
+mariadb-client
+curl
+caddy
+nginx
+openssl
+cifs-utils
+sudo
+iputils-ping
+iproute2
+net-tools
+traceroute
+dnsutils
+snmp
+openssh-client
+util-linux
+systemd

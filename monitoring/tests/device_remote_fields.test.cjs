@@ -38,7 +38,7 @@ test("les champs distants suivent les plugins actifs pour chaque systeme", () =>
     assert.equal(windows.includes("ssh_user"), false);
     assert.equal(windows.includes("web_url"), false);
     assert.equal(windows.includes("ip"), true); // Remote Desktop utilise l'IP commune.
-    assert.equal(linux.includes("ssh_user"), true);
+    assert.equal(linux.includes("ssh_user"), false);
     assert.equal(linux.includes("id_Teamviewer"), false);
     assert.equal(firmware.includes("web_url"), true);
     assert.equal(firmware.includes("ssh_user"), false);
@@ -106,6 +106,16 @@ test("la fiche utilise la section des accès et exclut les anciens champs de sec
     assert.doesNotMatch(saved, /value="secret"/);
     assert.doesNotMatch(editor.markup({ id: "2" }, schema, { passwordRevealEnabled: true }), /data-device-password-reveal/);
     assert.doesNotMatch(editor.markup({ has_device_password: true }, schema, { mode: "create", passwordRevealEnabled: true }), /data-device-password-reveal/);
+});
+
+for (const mode of ["create", "edit"]) test(`la fiche ${mode} gere le compte SSH uniquement dans le TreeView des acces`, () => {
+    const markup = window.NMPSharedDeviceEditor.markup({
+        id: mode === "edit" ? "1" : "", device_type: "server", device_subtype: "linux",
+        ssh_user: "legacy-admin", device_login: "legacy-login", has_device_password: true,
+    }, schema, { mode, remoteActionsEnabled: true });
+    assert.match(markup, /data-device-access-credentials/);
+    assert.match(markup, /data-device-remote-action="ssh"/);
+    assert.doesNotMatch(markup, /name="(?:ssh_user|device_login|device_password)"|legacy-admin|legacy-login/);
 });
 
 test("la révélation utilise le coffre de l'accès sélectionné", async () => {
@@ -227,10 +237,11 @@ test("les valeurs des plugins masques restent dans la mise a jour", () => {
     const source = fs.readFileSync(path.join(__dirname, "..", "web", "shared_device_editor.js"), "utf8");
     vm.runInNewContext(source, { window: isolatedWindow, FormData: FormDataStub });
     const form = {
-        values: { name: "nouveau nom", ip: "192.168.1.5", device_subtype: "linux", ssh_user: "root" },
+        values: { name: "nouveau nom", ip: "192.168.1.5", device_subtype: "linux" },
         querySelector: (selector) => selector.match(/\[name="([^"]+)"\]/)?.[1] in form.values ? {} : null,
     };
     const payload = isolatedWindow.NMPSharedDeviceEditor.payload(form, {
+        ssh_user: "root",
         id_Teamviewer: "123456",
         web_url: "https://example.test",
         action_double_click: "ssh",

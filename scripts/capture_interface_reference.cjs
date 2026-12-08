@@ -87,14 +87,35 @@ const scenarios = {
  setup: ''
 };
 scenarios['scan-layout'] = portalSeed + require('./interface_network_scan_reference.cjs').seed;
+scenarios['environment-banner'] = scenarios.inventory + `
+const ui=NMPSharedUi,root=document.documentElement;
+const theme=root.dataset.uiTheme;
+const config={ui_theme:theme,environment_label:'Serveur de développement — recette'};
+ui.applyThemeConfig(config);
+ui.applyThemeConfig(config);
+if(document.querySelectorAll('#runtime-environment-banner').length!==1)throw Error('Environment banner must be unique');
+const banner=document.getElementById('runtime-environment-banner');
+if(banner.textContent!==config.environment_label||banner.getBoundingClientRect().top!==0)throw Error('Environment label must be visible at the top');
+const sidebar=document.querySelector('.shared-page-sidebar');
+if(sidebar&&sidebar.getBoundingClientRect().top<banner.getBoundingClientRect().bottom)throw Error('Environment banner overlaps the sidebar');
+openModal('Fiche de recette',ui.formControls.createFieldMarkup({key:'name',label:'Nom',value:'Exemple'}));
+if(document.querySelector('.app-modal-panel').getBoundingClientRect().top<banner.getBoundingClientRect().bottom)throw Error('Environment banner overlaps a form');
+ui.applyThemeConfig({...config,environment_label:'<img onerror=alert(1)>'});
+if(banner.querySelector('img')||banner.textContent!=='<img onerror=alert(1)>')throw Error('Environment label must remain plain text');
+ui.applyThemeConfig({ui_theme:theme});
+if(document.getElementById('runtime-environment-banner')||root.hasAttribute('data-runtime-environment'))throw Error('Production configuration must remove the environment banner');
+ui.applyThemeConfig(config);
+`;
 scenarios['scan-child-layout'] = portalSeed + 'window.referenceScanChild=true;' + require('./interface_network_scan_reference.cjs').seed;
 scenarios['template-sender'] = portalSeed + `
 const template={code:'monitoring-custom',label:'Alerte switch',module_code:'monitoring',task_type:'monitoring:status_change',
- subject_template:'Alerte',body_template:'Etat du switch',sender_address:'monitoring@example.org',is_active:true};
+ subject_template:'Alerte',body_template:'Etat du switch',sender_address:'monitoring@example.org',cc:'supervision@example.org',is_active:true};
 openNotificationTemplateEditor(template);
 const form=document.getElementById('modal-notification-template-form'),sender=form.elements.sender_address;
 if(sender.type!=='email'||sender.required||sender.value!=='monitoring@example.org')throw Error('Template editor must expose an optional sender address');
 sender.value='switches@example.org';
+if(form.elements.cc.required||form.elements.cc.value!=='supervision@example.org')throw Error('Template copies must be optional and preserve the saved addresses');
+form.elements.cc.value='supervision@example.org;support@example.org';
 let saved;
 const original=requestJson;
 requestJson=async(path,options={})=>{
@@ -104,7 +125,26 @@ requestJson=async(path,options={})=>{
 };
 await submitNotificationTemplate(form,{managed:true});
 if(saved?.sender_address!=='switches@example.org')throw Error('Template sender must be included in the existing save flow');
+if(saved?.cc!=='supervision@example.org;support@example.org')throw Error('Template copies must be included in the existing save flow');
 openNotificationTemplateEditor(saved);
+`;
+scenarios['mail-cc-settings'] = portalSeed + `
+const settings={smtp_host:'smtp.example.org',provider_recipient:'provider@example.org',provider_cc:'suivi@example.org'};
+openModal('Paramètres des mails',buildNotificationSettingsMarkup(settings));
+let form=document.getElementById('modal-notification-form');
+if(form.elements.provider_cc.required||form.elements.provider_cc.value!=='suivi@example.org')throw Error('Provider copies must be optional and loaded from settings');
+form.elements.provider_cc.value='suivi@example.org;support@example.org';
+const saved=buildNotificationPatchFromForm(form);
+if(saved.provider_cc!=='suivi@example.org;support@example.org')throw Error('Settings submission lost the provider copies');
+openProviderRequestForm('create',null,{pushBack:false});
+form=document.getElementById('provider-request-form');form.elements.target_value.value='new@example.org';
+const original=requestJson;
+requestJson=async(path,options)=>path==='/provider-requests/preview'
+ ? {recipient:settings.provider_recipient,cc:saved.provider_cc,subject:'Demande de création',body:'Bonjour'} : original(path,options);
+await previewProviderRequest(form);
+if(!document.getElementById('provider-request-preview').textContent.includes(saved.provider_cc))throw Error('Request preview must display the resolved copies before sending');
+openModal('Paramètres des mails',buildNotificationSettingsMarkup({...settings,...saved}));
+if(document.querySelector('[name="provider_cc"]').value!==saved.provider_cc)throw Error('Reopening settings lost provider copies');
 `;
 scenarios['monitoring-settings'] = portalSeed + `
 openModal('Monitoring','<div id="settings-monitoring"></div>');

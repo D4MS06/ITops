@@ -1949,6 +1949,7 @@ async function openMonitoringNetworkScanModal(scan) {
         headers, escapeHtml, normalizeErrorMessage,
         resolveKnown: monitoringDeviceByIp,
         isKnown: (ip) => Boolean(monitoringDeviceByIp(ip)),
+        onWeb: (row) => executeNativeMonitoringRemoteAction(row.existingDevice || row, {builtin:"web"}),
         onAdd: async (row) => {
             scanSession?.close();
             await openNativeMonitoringDeviceCreateFromScan(row);
@@ -3996,6 +3997,9 @@ function buildNotificationTemplateEditorMarkup(template = null) {
             ${window.NMPSharedUi.formControls.createFieldMarkup({key:"sender_address",label:"Adresse e-mail de l’expéditeur (facultatif)",
                 inputType:"email",value:template?.sender_address || "",maxlength:254,
                 help:"Si vide, l’expéditeur global est utilisé. L’adresse doit être autorisée par le serveur SMTP."})}
+            ${window.NMPSharedUi.formControls.createFieldMarkup({key:"cc",label:"Copie (CC) — facultatif",
+                value:template?.cc || "",maxlength:2000,placeholder:"copie@exemple.fr, autre@exemple.fr",
+                help:"Adresses séparées par une virgule ou un point-virgule. Si vide, les courriers au prestataire utilisent la copie par défaut des paramètres mail."})}
         </div>
         <label class="field full">
             <span>Sujet du mail</span>
@@ -4135,6 +4139,9 @@ function buildNotificationSettingsMarkup(settings) {
             <div class="modal-settings-grid">
                 ${createFieldMarkup("recipients", "Adresse(s) pour les notifications", settings.recipients || "", true)}
                 <label class="field"><span>Adresse du prestataire mail</span><input name="provider_recipient" type="email" value="${escapeHtml(String(settings.provider_recipient || ""))}" placeholder="prestataire@exemple.fr"></label>
+                ${window.NMPSharedUi.formControls.createFieldMarkup({key:"provider_cc",label:"Copie (CC) des mails au prestataire — facultatif",
+                    value:settings.provider_cc || "",maxlength:2000,placeholder:"suivi@exemple.fr",
+                    help:"Adresses séparées par une virgule ou un point-virgule. Une copie renseignée dans le modèle remplace cette valeur."})}
             </div>
             <p class="muted">Pour les demandes au prestataire, une adresse définie sur un modèle de message remplace l'adresse par défaut.</p>
         </section>
@@ -4861,6 +4868,7 @@ function buildNotificationPatchFromForm(form) {
         smtp_password: String(formData.get("smtp_password") || ""),
         recipients: String(formData.get("recipients") || "").trim(),
         provider_recipient: String(formData.get("provider_recipient") || "").trim(),
+        provider_cc: String(formData.get("provider_cc") || "").trim(),
         internal_sender_name: String(formData.get("internal_sender_name") || "").trim(),
         internal_sender_address: String(formData.get("internal_sender_address") || "").trim(),
         provider_sender_name: String(formData.get("provider_sender_name") || "").trim(),
@@ -4923,6 +4931,7 @@ async function submitNotificationTemplate(form, { managed = false } = {}) {
         body_template: String(formData.get("body_template") || "").trim(),
         recipient: String(formData.get("recipient") || "").trim(),
         sender_address: String(formData.get("sender_address") || "").trim(),
+        cc: String(formData.get("cc") || "").trim(),
         is_active: form.querySelector('[name="is_active"]')?.checked ?? true,
         is_default: form.querySelector('[name="is_default"]')?.checked ?? false,
     };
@@ -20984,7 +20993,7 @@ async function previewProviderRequest(form) {
     try {
         const result = await requestJson("/provider-requests/preview", { method: "POST", body: JSON.stringify(providerRequestPayload(form)) });
         if (preview) {
-            preview.innerHTML = `<h3>Vérifier avant l'envoi</h3><dl class="detail-list"><dt>Destinataire</dt><dd>${escapeHtml(result.recipient)}</dd><dt>Objet</dt><dd>${escapeHtml(result.subject)}</dd><dt>Message</dt><dd><pre class="tool-output-pre">${escapeHtml(result.body)}</pre></dd></dl>`;
+            preview.innerHTML = `<h3>Vérifier avant l'envoi</h3><dl class="detail-list"><dt>Destinataire</dt><dd>${escapeHtml(result.recipient)}</dd>${result.cc ? `<dt>Copie (CC)</dt><dd>${escapeHtml(result.cc)}</dd>` : ""}<dt>Objet</dt><dd>${escapeHtml(result.subject)}</dd><dt>Message</dt><dd><pre class="tool-output-pre">${escapeHtml(result.body)}</pre></dd></dl>`;
             preview.hidden = false;
         }
         if (send) send.disabled = false;
@@ -21260,7 +21269,7 @@ async function openProviderRequestsModal(recordId = "", { pushBack = true, scope
             ${(request.events || []).filter(event => event.status === "quote_cancelled").map(event => `<p>Demande annulée le ${escapeHtml(event.at)} par ${escapeHtml(event.actor)}</p>`).join("")}
             ${request.resolution_note ? `<p class="muted">${escapeHtml(request.resolution_note)}</p>` : ""}
             <details><summary>Historique et message envoyé</summary>
-                <dl class="detail-list"><dt>Destinataire</dt><dd>${escapeHtml(request.recipient)}</dd><dt>Objet</dt><dd>${escapeHtml(request.subject)}</dd><dt>Message</dt><dd><pre class="tool-output-pre">${escapeHtml(request.body)}</pre></dd></dl>
+                <dl class="detail-list"><dt>Destinataire</dt><dd>${escapeHtml(request.recipient)}</dd>${request.cc ? `<dt>Copie (CC)</dt><dd>${escapeHtml(request.cc)}</dd>` : ""}<dt>Objet</dt><dd>${escapeHtml(request.subject)}</dd><dt>Message</dt><dd><pre class="tool-output-pre">${escapeHtml(request.body)}</pre></dd></dl>
                 ${(Array.isArray(request.events) ? request.events : []).map((event) => `<p>${escapeHtml(statusLabels[event.status] || event.status)} · ${escapeHtml(event.at || "")} · ${escapeHtml(event.actor || "")}${event.note ? ` — ${escapeHtml(event.note)}` : ""}</p>`).join("")}
             </details>
             ${canUpdateEmailFollowup(request) && request.status === "pending" ? `

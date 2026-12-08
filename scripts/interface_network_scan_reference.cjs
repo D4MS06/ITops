@@ -13,8 +13,9 @@ const childMode=window.referenceScanChild===true;
 const session=NMPNetworkScan.open({
  openModal:childMode?(title,bodyMarkup)=>{child=NMPSharedUi.shell.createChildModal({title,bodyMarkup});return child;}:openModal,
  onClose:()=>childMode?child.close():closeModal(),
- resolveKnown:ip=>ip==='192.0.2.1'?{id:1,name:'Switch déjà inventorié'}:null,
+ resolveKnown:ip=>ip==='192.0.2.1'?{id:1,name:'Switch déjà inventorié',ip}:null,
  onAdd:row=>scanReferenceCalls.push(['add',row.ip]),onEdit:row=>scanReferenceCalls.push(['edit',row.ip]),
+ onWeb:row=>scanReferenceCalls.push(['web',row.ip]),
 });
 const form=document.querySelector('[data-network-scan-form]'),input=name=>form.elements.namedItem(name);
 const frame=()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
@@ -30,6 +31,14 @@ await frame();
 const body=form.querySelector('#network-scan-body');
 if(!body.classList.contains('shared-treeview-body')||body.querySelectorAll('tr[data-tree-row-key]').length!==3)throw Error('Scan results must use the shared TreeView');
 if(body.querySelector('[data-tree-row-key="192.0.2.3"] [data-tree-action]')||body.querySelector('test'))throw Error('Proxy must not be added and remote strings must be escaped');
+for(const [ip,actions] of [['192.0.2.1',['web','edit']],['192.0.2.2',['add','web']]]){
+ const buttons=[...body.querySelectorAll('[data-tree-row-key="'+ip+'"] [data-tree-action]')];
+ if(JSON.stringify(buttons.map(button=>button.dataset.treeAction))!==JSON.stringify(actions))throw Error('Scan actions do not match the device state');
+ if(buttons.some(button=>!button.querySelector('.ui-action-btn-icon')||!button.getAttribute('aria-label')||button.querySelector('.ui-action-btn-label')))throw Error('Scan actions must use accessible shared icons');
+ if(!buttons.find(button=>button.dataset.treeAction==='web').querySelector('[data-icon="screen"]'))throw Error('Web access must use the shared screen icon');
+}
+body.querySelector('[data-tree-row-key="192.0.2.2"] [data-tree-action="web"]').click();await frame();
+if(JSON.stringify(scanReferenceCalls.pop())!==JSON.stringify(['web','192.0.2.2'])||!document.contains(form))throw Error('Web access must target the clicked row and keep the scan open');
 body.querySelector('[data-tree-action="add"]').click();await frame();
 body.querySelector('[data-tree-action="edit"]').click();await frame();
 if(JSON.stringify(scanReferenceCalls)!==JSON.stringify([['add','192.0.2.2'],['edit','192.0.2.1']]))throw Error('Shared row actions lost their target');
@@ -56,7 +65,7 @@ const pending=await start();session.close();await frame();
 if(!pending.signal.aborted||document.contains(form))throw Error('Closing a scan must abort the request and remove its view');
 const finalSession=NMPNetworkScan.open({
  openModal:childMode?(title,bodyMarkup)=>{child=NMPSharedUi.shell.createChildModal({title,bodyMarkup});return child;}:openModal,
- onClose:()=>childMode?child.close():closeModal(),onAdd:()=>{},onEdit:()=>{},resolveKnown:ip=>ip==='192.0.2.1'?{name:'Switch principal'}:null,
+ onClose:()=>childMode?child.close():closeModal(),onAdd:()=>{},onEdit:()=>{},onWeb:()=>{},resolveKnown:ip=>ip==='192.0.2.1'?{name:'Switch principal',ip}:null,
 });
 const finalForm=document.querySelector('[data-network-scan-form]');finalForm.requestSubmit();await frame();
 send(scanReferenceRequests.at(-1),[{type:'row',row:{ip:'192.0.2.1',hostname:'Switch principal'}},

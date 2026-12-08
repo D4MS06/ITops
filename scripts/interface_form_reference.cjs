@@ -22,13 +22,13 @@ exports.monitoringDevice = `
 `;
 exports.device = `
  window.formReference={mode:'reject',writes:0,accessWrites:0,saved:0,resolve:null};
- const device={id:'demo',device_type:'computer',name:'Poste de démonstration',ip:'192.0.2.10',device_subtype:'linux',notify:true};
+ const device={id:'demo',device_type:'computer',name:'Poste de démonstration',ip:'192.0.2.10',device_subtype:'linux',ssh_user:'legacy-user',notify:true};
  const schema={fields:[{field_key:'name'},{field_key:'ip'},{field_key:'description'},{field_key:'device_subtype',field_kind:'choice',options:'linux,windows'},{field_key:'notify'}],actions:[{action_key:'ssh',target_kind:'builtin',target_value:'ssh',label:'SSH',os_scope:'linux'}]};
  const fail=field=>Object.assign(new Error('Refus de démonstration : vérifiez la saisie.'),{status:422,fieldErrors:{[field]:'Valeur refusée par le serveur de démonstration.'}});
  const controller=window.NMPDeviceEditorController.create({repository:{load:async()=>device,loadSchema:async()=>schema,
    accessCredentials:async()=>({items:[{access:'ssh',login:'demo',has_password:false}],can_manage:true,can_reveal:false}),
    saveAccessCredentials:async(_type,_id,_access,values)=>{if('password' in values && values.password==='')throw Error('Empty password must remain absent');formReference.accessWrites++;if(formReference.mode==='reject')throw fail('login');await new Promise(r=>formReference.resolve=r);}},
-   workflow:{updateDevice:async(_type,_id,payload)=>{if(payload.notify!==true)throw Error('Checkbox value lost');formReference.writes++;if(formReference.mode==='reject')throw fail('name');await new Promise(r=>formReference.resolve=r);return {...device,...payload};}},
+   workflow:{updateDevice:async(_type,_id,payload)=>{if(payload.notify!==true)throw Error('Checkbox value lost');if(payload.ssh_user!==device.ssh_user)throw Error('Removing the legacy field must preserve existing data');formReference.writes++;if(formReference.mode==='reject')throw fail('name');await new Promise(r=>formReference.resolve=r);return {...device,...payload};}},
  });
  await controller.openEdit({device,present:({title,bodyMarkup,width})=>{openModal(title,bodyMarkup,{width,inlineHost:'portal'});return {body:appModalBody,close:reason=>closeModal(reason)};},onSaved:async()=>{formReference.saved++;}});
 `;
@@ -88,6 +88,7 @@ exports.check = async ({scenario,evaluate,send,waitUntil,capture}) => {
  if(scenario!=='device-form'&&scenario!=='admin-form') return null;
  const device=scenario==='device-form';
  if(device) {
+  await evaluate(`(()=>{const form=document.querySelector('[data-shared-device-editor]');if(form.querySelector('[name="ssh_user"],[name="device_login"],[name="device_password"]'))throw Error('Legacy credential fields must be absent');if(!form.querySelector('[data-device-access-credentials]').textContent.includes('demo'))throw Error('The access TreeView must retain the SSH login');})()`);
   await evaluate(`document.querySelector('[data-device-access-credentials] [data-tree-action="edit"]').click()`);
   await waitUntil(`!!document.querySelector('[data-shared-child-modal] form')`);
   await evaluate(`document.querySelector('[data-shared-child-modal] form').requestSubmit()`);

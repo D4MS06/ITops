@@ -4,7 +4,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 
-function fixture(load) {
+function fixture(load, {missingCesium = false} = {}) {
     let viewer, picker;
     const previewState={};
     const node=()=>({value:'',hidden:false,disabled:false,textContent:'',events:{},addEventListener(k,fn){this.events[k]=fn;},removeEventListener(k){delete this.events[k];}});
@@ -24,13 +24,23 @@ function fixture(load) {
         Color:{GRAY:'gray',WHITE:'white',fromCssColorString:color=>color},HeadingPitchRange:class{},Math:{toRadians:x=>x}};
     const window={Cesium:C,NMPSharedUi:{createFieldMarkup:spec=>JSON.stringify(spec),formControls:{setFeedbackState:(n,o)=>{n.textContent=o.message;}},shell:{createLegendMarkup:items=>JSON.stringify(items),createRecordPreviewMarkup:spec=>JSON.stringify(spec),createRecordPreview:()=>({containsPointer:p=>previewState.visible && p.x>0 && p.y>0,show:record=>{previewState.record=record;previewState.visible=true;},hide:()=>{previewState.visible=false;},destroy:()=>{previewState.destroyed=true;}}),replaceContent:(n,markup)=>{n.markup=markup;},registerViewDisposer:()=>()=>{}}}};
     window.NMPSharedApi={escapeHtml:value=>value};
-    vm.runInNewContext(fs.readFileSync(path.join(__dirname,'../web/shared_cartography.js'),'utf8'),{window,document:{currentScript:{src:'http://local/web/shared_cartography.js'},createElement:()=>({getContext:()=>({fillRect(){}}),toDataURL:()=>"data:image/png;base64,fixture"})},URL});
+    if(missingCesium)delete window.Cesium;
+    vm.runInNewContext(fs.readFileSync(path.join(__dirname,'../web/shared_cartography.js'),'utf8'),{window,document:{currentScript:{src:'http://local/web/shared_cartography.js'},head:{append:node=>node.onerror?.()},createElement:()=>({remove(){},getContext:()=>({fillRect(){}}),toDataURL:()=>"data:image/png;base64,fixture"})},URL});
     const opened=[];
     const controller=window.NMPSharedCartography.createController({root,load,openRecord(id){opened.push(id);},onInventory(){}});
     return {controller,get viewer(){return viewer;},get picker(){return picker;},previewState,root,opened,validate:window.NMPSharedCartography.validateCollection};
 }
 const feature=(id,x=7.13)=>({type:'Feature',id,geometry:{type:'Point',coordinates:[x,43.63]},properties:{record_id:id,label:id}});
 const collection=features=>({type:'FeatureCollection',features,metadata:{missing:0,invalid:0,loaded_at:'fixture'}});
+
+test('missing server assets report dependency repair without blaming workstation WebGL',async()=>{
+    const f=fixture(async()=>collection([]),{missingCesium:true});
+    await f.controller.ready;
+    const feedback=f.root.querySelector('[data-feedback]').textContent;
+    assert.match(feedback,/ressources Cesium locales.*dépendances ITops/);
+    assert.doesNotMatch(feedback,/install_cesium.ps1|WebGL/);
+    f.controller.destroy();
+});
 
 test('refresh reconciles stable ids and positions without moving the camera; invalid replies retain the snapshot',async()=>{
     let data=collection([feature('a'),feature('b')]);const f=fixture(async()=>data);await f.controller.ready;

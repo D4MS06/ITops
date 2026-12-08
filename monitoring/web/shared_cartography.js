@@ -13,7 +13,12 @@
             const script = document.createElement("script");
             script.src = `${ASSET_BASE}Cesium.js`;
             script.onload = () => resolve(window.Cesium);
-            script.onerror = () => { script.remove(); css.remove(); loading = null; reject(new Error("Cesium local indisponible. Exécutez scripts/install_cesium.ps1 sur le serveur.")); };
+            script.onerror = () => {
+                script.remove(); css.remove(); loading = null;
+                const error = new Error("Les ressources Cesium locales sont absentes ou inaccessibles. Relancez la mise à jour des dépendances ITops sur le serveur.");
+                error.name = "CesiumAssetsError";
+                reject(error);
+            };
             document.head.append(script);
         });
         return loading;
@@ -313,7 +318,9 @@
                     void consult(selectedId);
                 }, C.ScreenSpaceEventType.LEFT_CLICK);
                 await refresh();
-            } catch (error) { if (!destroyed) setFeedback(`Carte indisponible : ${error.message} Vérifiez aussi la prise en charge WebGL du poste.`, "error"); }
+            } catch (error) {
+                if (!destroyed) setFeedback(`Carte indisponible : ${error.message}${error.name === "CesiumAssetsError" ? "" : " Vérifiez aussi la prise en charge WebGL du poste."}`, "error");
+            }
         })();
         return {ready,refresh,destroy};
     }

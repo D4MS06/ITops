@@ -53,12 +53,8 @@ fi
 echo "[1/8] Installation des prerequis systeme"
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -y
-apt-get install -y git python3 python3-venv python3-pip mariadb-server mariadb-client curl caddy nginx openssl cifs-utils
-if [ "${APP_USER}" != "root" ]; then
-  apt-get install -y sudo
-fi
-systemctl enable --now mariadb
-systemctl disable --now nginx caddy >/dev/null 2>&1 || true
+# Minimum needed to fetch the shared runtime prerequisites from the repository.
+apt-get install -y --no-upgrade git ca-certificates
 
 echo "[2/8] Preparation des dossiers"
 mkdir -p "${CONFIG_DIR}" "${LOG_DIR}" "${DATA_DIR}" "${DATA_DIR}/linked_files" /opt
@@ -81,6 +77,12 @@ fi
 PRODUCTION_CHECKOUT="$(git -C "${APP_DIR}" show HEAD:scripts/linux/production_checkout.sh)"
 bash -s -- "${APP_DIR}" <<< "${PRODUCTION_CHECKOUT}"
 
+# shellcheck source=scripts/linux/runtime_dependencies.sh
+. "${APP_DIR}/scripts/linux/runtime_dependencies.sh"
+ensure_itops_system_dependencies "${APP_DIR}"
+systemctl enable --now mariadb
+systemctl disable --now nginx caddy >/dev/null 2>&1 || true
+
 echo "[3b/8] Installation helper stockage systeme"
 install -o root -g root -m 0750 "${APP_DIR}/scripts/linux/itops_storage_helper.py" "${STORAGE_HELPER}"
 if [ "${APP_USER}" != "root" ]; then
@@ -99,10 +101,8 @@ fi
 chmod 0770 /mnt/itops-storage
 chmod 0700 /etc/itops/smb
 
-echo "[4/8] Installation Python"
-python3 -m venv "${APP_DIR}/.venv"
-"${APP_DIR}/.venv/bin/pip" install --upgrade pip
-"${APP_DIR}/.venv/bin/pip" install -r "${APP_DIR}/requirements.txt"
+echo "[4/8] Installation et verification des dependances Python et web"
+ensure_itops_application_dependencies "${APP_DIR}"
 
 echo "[5/8] Configuration MariaDB"
 MYSQL_ROOT_ARGS=(-u root)
@@ -167,6 +167,7 @@ JSON
 chmod 640 "${HEBERGEMENT_CONFIG_FILE}"
 
 cat > "${ENV_FILE}" <<EOF
+NMP_ENVIRONMENT='production'
 NMP_MARIADB_HOST='${DB_HOST}'
 NMP_MARIADB_PORT='${DB_PORT}'
 NMP_MARIADB_USER='${DB_USER}'

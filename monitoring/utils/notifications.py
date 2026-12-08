@@ -7,6 +7,7 @@ from email.utils import formataddr
 from typing import Optional
 
 from monitoring.config.settings import NotificationSettings, load_settings
+from monitoring.services.mail_addresses import normalize_email_addresses
 
 
 def send_alert_email(
@@ -16,6 +17,7 @@ def send_alert_email(
     settings: Optional[NotificationSettings] = None,
     recipients: list[str] | None = None,
     sender_kind: str = "internal",
+    cc: list[str] | None = None,
 ) -> None:
     """Envoie un email d'alerte selon les parametres fournis ou charges."""
     settings = settings or load_settings()
@@ -36,6 +38,12 @@ def send_alert_email(
     sender_address = str(getattr(settings, f"{sender_kind}_sender_address", "") or "").strip()
     msg["From"] = formataddr((sender_name, sender_address or settings.user or target_recipients[0]))
     msg["To"] = ", ".join(target_recipients)
+    raw_cc = ",".join(cc) if cc is not None else (getattr(settings, "provider_cc", "") if sender_kind == "provider" else "")
+    copies = normalize_email_addresses(raw_cc)
+    primary = {address.lower() for address in target_recipients}
+    copies = [address for address in copies if address not in primary]
+    if copies:
+        msg["Cc"] = ", ".join(copies)
     msg.set_content(body)
 
     port = int(settings.smtp_port or (587 if settings.use_tls else 25))

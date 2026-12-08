@@ -50,7 +50,6 @@
         if (builtinTargets.has("teamviewer")) fields.push(field({ key: "id_Teamviewer", label: "ID TeamViewer", value: current.id_Teamviewer }));
         if (builtinTargets.has("web")) fields.push(field({ key: "web_url", label: "Adresse web", value: current.web_url, kind: "url" }));
         if (builtinTargets.has("web") && text(current.device_type).trim().toLowerCase() === "switch") fields.push(field({ key: "custom:web_direct_no_proxy", label: "Acces web direct (sans proxy)", value: current.custom_data?.web_direct_no_proxy, kind: "checkbox", wide: true }));
-        if (builtinTargets.has("ssh")) fields.push(field({ key: "ssh_user", label: "Utilisateur SSH", value: current.ssh_user }));
         customFields.forEach((definition) => {
             const key = text(definition?.field_key).trim();
             if (!key) return;

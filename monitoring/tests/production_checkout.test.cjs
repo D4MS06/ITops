@@ -8,6 +8,12 @@ const test = require("node:test");
 const project = path.resolve(__dirname, "../..");
 const bash = process.platform === "win32" ? "C:/Program Files/Git/bin/bash.exe" : "bash";
 
+test("l'activation locale du bandeau ne peut pas etre ajoutee par un git add normal", () => {
+    const relative = "monitoring/config/environment.local.json";
+    assert.equal(execFileSync("git", ["check-ignore", relative], {cwd:project, encoding:"utf8"}).trim(), relative);
+    assert.equal(execFileSync("git", ["ls-files", "--", relative], {cwd:project, encoding:"utf8"}).trim(), "");
+});
+
 test("les ressources web livrees ne contiennent aucun bandeau reserve au developpement", () => {
     const directory = path.join(project, "monitoring/web");
     for (const entry of fs.readdirSync(directory, {withFileTypes:true})) {
@@ -58,6 +64,8 @@ function fixture(t) {
         "docs/recette.md": "Documentation\n",
         "scripts/local_dev_env.ps1": "# development\n",
         "scripts/linux/itops_storage_helper.py": "# runtime\n",
+        "scripts/install_runtime_assets.py": "# runtime dependencies\n",
+        "deployment/runtime-assets.json": "{}\n",
         "deployment/sql/migration.sql": "SELECT 1;\n",
     };
     for (const [relative, text] of Object.entries(files)) write(source, relative, text);
@@ -78,6 +86,8 @@ test("le clone de production et les prochains pulls excluent les fichiers de dé
     assert.equal(fs.existsSync(path.join(server, "monitoring/api/app.py")), true);
     assert.equal(fs.existsSync(path.join(server, "monitoring/web/portal.html")), true);
     assert.equal(fs.existsSync(path.join(server, "scripts/linux/itops_storage_helper.py")), true);
+    assert.equal(fs.existsSync(path.join(server, "scripts/install_runtime_assets.py")), true);
+    assert.equal(fs.existsSync(path.join(server, "deployment/runtime-assets.json")), true);
     assert.equal(fs.existsSync(path.join(server, "deployment/sql/migration.sql")), true);
     for (const relative of ["monitoring/tests", "tests", "docs", "requirements-dev.txt", "scripts/local_dev_env.ps1"]) {
         assert.equal(fs.existsSync(path.join(server, relative)), false, relative);

@@ -4977,8 +4977,30 @@
         };
     }
 
+    function applyEnvironmentBanner(label) {
+        const root = document.documentElement;
+        let banner = document.getElementById?.("runtime-environment-banner");
+        const text = String(label || "").trim();
+        if (!text) {
+            banner?.remove();
+            delete root.dataset.runtimeEnvironment;
+            return;
+        }
+        if (!document.body?.prepend) return;
+        if (!banner) {
+            banner = document.createElement("aside");
+            banner.id = "runtime-environment-banner";
+            banner.className = "runtime-environment-banner";
+            banner.setAttribute("role", "status");
+            document.body.prepend(banner);
+        }
+        banner.textContent = text;
+        root.dataset.runtimeEnvironment = "development";
+    }
+
     function applyThemeConfig(config) {
         activeThemeConfig = config || null;
+        applyEnvironmentBanner(config?.environment_label);
         const root = document.documentElement;
         const themeKey = normalizeThemeKey((config && (config.local_ui_theme || config.ui_theme)) || "light");
         const palettes = (config && config.theme_palettes) || {};

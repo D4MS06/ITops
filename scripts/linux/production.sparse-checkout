@@ -6,4 +6,5 @@
 /monitoring/
 !/monitoring/tests/
 /scripts/linux/
+/scripts/install_runtime_assets.py
 /deployment/

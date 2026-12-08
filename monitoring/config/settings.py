@@ -119,6 +119,7 @@ class NotificationSettings:
     use_tls: bool = False
     recipients: str = ""
     provider_recipient: str = ""
+    provider_cc: str = ""
     internal_sender_name: str = ""
     internal_sender_address: str = ""
     provider_sender_name: str = ""

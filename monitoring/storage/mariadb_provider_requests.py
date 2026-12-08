@@ -14,7 +14,7 @@ from monitoring.services.provider_requests import confirmed_mail_changes, reject
 from monitoring.services.record_reminders import REMINDER_ACTION, REMINDER_NOTIFICATION_FIELD, reminder_block_reason, reminder_metadata, require_current_reminder
 
 
-_COLUMNS = ("id", "module_code", "record_id", "action_code", "target_value", "reminder_due_at", "recipient", "subject", "body", "expected_values_json", "original_values_json", "confirmed_values_json", "events_json", "requested_by", "resolved_by", "status", "resolution_note", "sent_at", "resolved_at", "created_at", "updated_at")
+_COLUMNS = ("id", "module_code", "record_id", "action_code", "target_value", "reminder_due_at", "recipient", "subject", "body", "expected_values_json", "original_values_json", "confirmed_values_json", "events_json", "requested_by", "resolved_by", "status", "resolution_note", "sent_at", "resolved_at", "created_at", "updated_at", "cc")
 _SELECT = ", ".join(_COLUMNS)
 
 _MAIL_TRANSITIONS = {
@@ -247,16 +247,18 @@ class ProviderRequestMixin:
                 cursor.execute(f"SELECT {_SELECT} FROM provider_requests WHERE id = %s", (str(request_id).strip(),))
                 return _row(cursor.fetchone())
 
-    def create_provider_request(self, *, module_code: str, record_id: str, action_code: str, target_value: str, reminder_due_at: str = "", recipient: str, subject: str, body: str, expected_values: dict, confirmed_values: dict, requested_by: str) -> dict:
+    def create_provider_request(self, *, module_code: str, record_id: str, action_code: str, target_value: str, reminder_due_at: str = "", recipient: str, subject: str, body: str, expected_values: dict, confirmed_values: dict, requested_by: str, cc: str = "") -> dict:
+        from monitoring.services.mail_addresses import normalize_email_addresses
+        cc = ", ".join(normalize_email_addresses(cc))
         request_id = uuid.uuid4().hex
         self._ensure_database()
         with self._connect() as conn:
             with conn.cursor() as cursor:
                 cursor.execute("""INSERT INTO provider_requests
-                    (id, module_code, record_id, action_code, target_value, reminder_due_at, recipient, subject, body,
+                    (id, module_code, record_id, action_code, target_value, reminder_due_at, recipient, subject, body, cc,
                      expected_values_json, original_values_json, confirmed_values_json, events_json, requested_by, status, resolution_note)
-                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, 'pending', '')""",
-                    (request_id, module_code, record_id, action_code, target_value, str(reminder_due_at or "").strip() or None, recipient, subject, body,
+                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, 'pending', '')""",
+                    (request_id, module_code, record_id, action_code, target_value, str(reminder_due_at or "").strip() or None, recipient, subject, body, cc,
                      json.dumps(expected_values, ensure_ascii=False), json.dumps(expected_values, ensure_ascii=False), json.dumps(confirmed_values, ensure_ascii=False),
                      json.dumps([_event("pending", requested_by)], ensure_ascii=False), requested_by))
                 conn.commit()

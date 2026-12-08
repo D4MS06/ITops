@@ -56,12 +56,19 @@
       ],
       searchText:row => [row.ip,row.displayName,row.vendor,row.mac,row.stateLabel].join(" "),
       getRowClassName:row => row.role === "itops_proxy" ? "" : row.exists ? "scan-row-known" : "scan-row-new",
-      rowActions:([row]) => row.role === "itops_proxy" || typeof (row.exists ? options.onEdit : options.onAdd) !== "function" ? [] : [
-        {id:row.exists ? "edit" : "add",label:row.exists ? "Modifier" : "Ajouter",presentation:"text",className:"toolbar-btn"},
-      ],
+      rowActions:([row]) => {
+        if (row.role === "itops_proxy") return [];
+        return [
+          ...(!row.exists && typeof options.onAdd === "function" ? [{id:"add",icon:"plus",label:"Ajouter l’équipement"}] : []),
+          ...(typeof options.onWeb === "function" && window.NMPRemoteActions?.canRunBuiltinAction(row.existingDevice || row,"web")
+            ? [{id:"web",icon:"screen",label:"Ouvrir l’interface web"}] : []),
+          ...(row.exists && typeof options.onEdit === "function" ? [{id:"edit",icon:"edit",label:"Modifier l’équipement"}] : []),
+        ];
+      },
       onTreeAction:async ({actionId,rows:[row]}) => {
         if (closed || row.role === "itops_proxy") return;
-        try { await (actionId === "edit" ? options.onEdit : options.onAdd)?.(row); }
+        const action = {add:options.onAdd,web:options.onWeb,edit:options.onEdit}[actionId];
+        try { await action?.(row); }
         catch (error) { if (!closed) feedback(normalize(error?.message || error),"error"); }
       },
     });

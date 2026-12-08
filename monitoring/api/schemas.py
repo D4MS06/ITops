@@ -687,6 +687,7 @@ class NotificationTemplateResponse(BaseModel):
     body_template: str = ""
     recipient: str = ""
     sender_address: str = ""
+    cc: str = ""
     is_active: bool = True
     is_default: bool = False
     created_at: str = ""
@@ -702,6 +703,7 @@ class NotificationTemplateUpsertRequest(BaseModel):
     body_template: str = Field(min_length=1)
     recipient: str = Field(default="", max_length=500)
     sender_address: str = Field(default="", max_length=254)
+    cc: str = Field(default="", max_length=2000)
     is_active: bool = True
     is_default: bool = False
 
@@ -711,6 +713,13 @@ class NotificationTemplateUpsertRequest(BaseModel):
         from monitoring.services.provider_requests import normalize_email_address
 
         return normalize_email_address(value) if value.strip() else ""
+
+    @field_validator("cc")
+    @classmethod
+    def validate_cc(cls, value: str) -> str:
+        from monitoring.services.mail_addresses import normalize_email_addresses
+
+        return ", ".join(normalize_email_addresses(value))
 
 
 class ProviderRequestPreviewInput(BaseModel):
@@ -741,6 +750,7 @@ class ProviderRequestResponse(BaseModel):
     target_value: str
     reminder_due_at: str = ""
     recipient: str
+    cc: str = ""
     subject: str
     body: str
     expected_values: dict[str, str] = Field(default_factory=dict)
@@ -958,6 +968,7 @@ class MonitoringCapabilitiesResponse(BaseModel):
 
 class UiConfigResponse(BaseModel):
     app_version: str
+    environment_label: str = ""
     ui_theme: str
     theme_colors: dict[str, str]
     theme_palettes: dict[str, dict[str, str]] = Field(default_factory=dict)
@@ -1141,6 +1152,7 @@ class SettingsResponse(BaseModel):
     use_tls: bool = False
     recipients: str = ""
     provider_recipient: str = ""
+    provider_cc: str = Field(default="", max_length=2000)
     internal_sender_name: str = ""
     internal_sender_address: str = ""
     provider_sender_name: str = ""
@@ -1215,6 +1227,13 @@ class SettingsResponse(BaseModel):
 
 
 class SettingsUpdateRequest(SettingsResponse):
+    @field_validator("provider_cc")
+    @classmethod
+    def validate_provider_cc(cls, value: str) -> str:
+        from monitoring.services.mail_addresses import normalize_email_addresses
+
+        return ", ".join(normalize_email_addresses(value))
+
     smtp_password: str = ""
     config_smb_password: str = ""
     active_directory_bind_password: str = ""

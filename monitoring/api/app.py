@@ -69,8 +69,10 @@ from monitoring.services.record_reminders import (
     require_current_reminder,
     sync_record_reminders,
 )
-from monitoring.services.mail_templates import edited_record_mail, record_template_fields, render_mail_template_text, render_record_preview, record_mail_config, validate_record_mail_config, mail_template_settings
+from monitoring.services.mail_templates import edited_record_mail, record_template_fields, render_mail_template_text, render_record_preview, record_mail_config, validate_record_mail_config, mail_template_settings, mail_template_cc
 from monitoring.services.followup_requests import sync_followup_reminder
+from monitoring.config.runtime_environment import environment_banner_label
+from monitoring.services.mail_addresses import normalize_email_addresses
 from monitoring.services.provider_requests import MAIL_ACTIONS, ProviderRequestError, normalize_email_address, prepare_mail_provider_request
 from monitoring.services.password_inventory import build_password_inventory
 from monitoring.api.schemas import (
@@ -914,11 +916,12 @@ def _execute_notification_task(services: ApiServices, task: dict) -> dict:
             raise ModuleNotificationBlocked("Aucun destinataire valide et autorisé pour cette notification. Vérifiez son paramétrage.")
         title, message, template = _render_notification_task_content(services, task)
         settings = mail_template_settings(services.settings_service.get(), template)
+        copies = mail_template_cc(settings, template)
     except ValueError:
         updater(task_id=task_id, status="blocked")
         raise
     try:
-        send_alert_email(title, message, settings=settings, recipients=recipients or None)
+        send_alert_email(title, message, settings=settings, recipients=recipients or None, cc=copies)
     except Exception:
         if task.get("trigger_field_key") == REMINDER_NOTIFICATION_FIELD or guarded_date:
             updater(task_id=task_id, status="delivery_unknown")
@@ -6516,13 +6519,16 @@ def _register_monitoring_routes(app: FastAPI, get_services, require_session, req
 def _register_ui_routes(app: FastAPI, get_services, require_session, require_websocket_session) -> None:
     @app.get("/ui/config", response_model=UiConfigResponse)
     def get_ui_config(
+        response: Response,
         api: ApiServices = Depends(get_services),
         _session=Depends(require_session),
     ) -> UiConfigResponse:
+        response.headers["Cache-Control"] = "no-store"
         return _build_ui_config_response(api.settings_service.get())
 
     @app.get("/ui/auth-config", response_model=UiConfigResponse)
-    def get_auth_ui_config(api: ApiServices = Depends(get_services)) -> UiConfigResponse:
+    def get_auth_ui_config(response: Response, api: ApiServices = Depends(get_services)) -> UiConfigResponse:
+        response.headers["Cache-Control"] = "no-store"
         settings = api.settings_service.get()
         ui_config = _build_ui_config_response(settings)
         if ui_config.watermark_enabled:
@@ -8018,6 +8024,10 @@ def _register_admin_routes(app: FastAPI, get_services, require_session) -> None:
             raise HTTPException(422, str(exc)) from exc
         if decision == "approve":
             settings = mail_template_settings(api.settings_service.get(), template)
+            try:
+                copies = mail_template_cc(settings, template, sender_kind="provider")
+            except ValueError as exc:
+                raise HTTPException(422, "Vérifiez les adresses en copie du modèle ou des paramètres mail.") from exc
             if not str(settings.smtp_host or "").strip():
                 raise HTTPException(409, "Configurez SMTP avant d’envoyer le courrier.")
             service = api.logs.get_custom_service(code=service_code)
@@ -8035,7 +8045,8 @@ def _register_admin_routes(app: FastAPI, get_services, require_session) -> None:
             return updated
         revision = payload.revision + 1
         try:
-            send_alert_email(updated["subject"], updated["body"], settings=settings, recipients=[updated["recipient"]], sender_kind="provider")
+            send_alert_email(updated["subject"], updated["body"], settings=settings, recipients=[updated["recipient"]], sender_kind="provider",
+                             cc=copies)
             outcome = "delivered"
         except Exception as exc:
             log_with_timestamp(f"Remise du courrier {updated['id']} à vérifier ({type(exc).__name__}).", level="WARNING")
@@ -9201,9 +9212,10 @@ def _register_admin_routes(app: FastAPI, get_services, require_session) -> None:
         settings = api.settings_service.get()
         if not str(getattr(settings, "smtp_host", "") or "").strip():
             raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Configurez SMTP avant d'envoyer une demande.")
-        request = creator(**{key: data[key] for key in ("module_code", "record_id", "action_code", "target_value", "reminder_due_at", "recipient", "subject", "body", "expected_values", "confirmed_values")}, requested_by=str(session.subject or ""))
+        request = creator(**{key: data[key] for key in ("module_code", "record_id", "action_code", "target_value", "reminder_due_at", "recipient", "cc", "subject", "body", "expected_values", "confirmed_values")}, requested_by=str(session.subject or ""))
         try:
-            send_alert_email(data["subject"], data["body"], settings=mail_template_settings(settings, data), recipients=[data["recipient"]], sender_kind="provider")
+            send_alert_email(data["subject"], data["body"], settings=mail_template_settings(settings, data), recipients=[data["recipient"]], sender_kind="provider",
+                             cc=normalize_email_addresses(data["cc"]))
         except Exception as exc:
             log_with_timestamp(f"Envoi demande prestataire {request['id']} échoué: {type(exc).__name__}", level="WARNING")
             raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=f"Envoi échoué. La demande {request['id']} est conservée sans changement de fiche.") from exc
@@ -13665,6 +13677,8 @@ def _register_settings_routes(app: FastAPI, get_services, require_session, requi
         )
         payload_data = payload.model_dump()
         payload_data.pop("version_token", None)
+        if "provider_cc" not in payload.model_fields_set:
+            payload_data["provider_cc"] = current_settings.provider_cc
         payload_data["provider_recipient"] = str(payload_data.get("provider_recipient") or "").strip()
         if payload_data["provider_recipient"]:
             try:
@@ -14586,8 +14600,9 @@ def _register_settings_routes(app: FastAPI, get_services, require_session, requi
         if not callable(saver):
             raise HTTPException(status_code=status.HTTP_501_NOT_IMPLEMENTED, detail="Templates notification indisponibles.")
         data = payload.model_dump()
-        if "sender_address" not in payload.model_fields_set:
-            data.pop("sender_address", None)
+        for field in ("sender_address", "cc"):
+            if field not in payload.model_fields_set:
+                data.pop(field, None)
         data["code"] = str(template_code or data.get("code") or "").strip().lower()
         try:
             row = saver(**data)
@@ -16542,6 +16557,7 @@ def _build_ui_config_response(settings: NotificationSettings) -> UiConfigRespons
     watermark_enabled = bool(watermark_path and Path(watermark_path).is_file())
     return UiConfigResponse(
         app_version=APP_VERSION,
+        environment_label=environment_banner_label(),
         ui_theme=theme.key,
         theme_colors=dict(theme.colors),
         theme_palettes=theme_palettes,

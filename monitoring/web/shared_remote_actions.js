@@ -16,7 +16,7 @@
     ].map((item) => Object.freeze(item)));
 
     function platformLabel(device) {
-        return String(device?.device_subtype || device?.type || "Autre").trim() || "Autre";
+        return String(device?.device_subtype || device?.subtype || device?.type || "Autre").trim() || "Autre";
     }
 
     function normalizePlatform(value) {
@@ -111,9 +111,13 @@
         return status.ok || (status.builtin === "ssh" && Boolean(builtinActionUrl(device, "ssh")));
     }
 
+    function teamviewerId(device) {
+        return String(device?.id_Teamviewer || device?.teamviewer_id || "").trim();
+    }
+
     function canRunBuiltinAction(device, builtin) {
         const ip = String(device?.ip || "").trim();
-        if (builtin === "teamviewer") return Boolean(String(device?.id_Teamviewer || "").trim());
+        if (builtin === "teamviewer") return Boolean(teamviewerId(device));
         if (builtin === "web") return Boolean(String(device?.web_url || "").trim() || ip);
         if (builtin === "remote_desktop") return Boolean(ip);
         if (builtin === "ssh") return Boolean(ip);
@@ -164,10 +168,10 @@
             return `ssh://${user ? `${encodeURIComponent(user)}@` : ""}${address}`;
         }
         if (builtin === "teamviewer") {
-            const id = String(device?.id_Teamviewer || "").trim();
+            const id = teamviewerId(device);
             return id ? `https://start.teamviewer.com/${encodeURIComponent(id)}` : "";
         }
-        return builtin === "web" ? resolveWebUrl({ ip: device?.ip, subtype: device?.device_subtype || device?.type, webUrl: device?.web_url }) : "";
+        return builtin === "web" ? resolveWebUrl({ ip: device?.ip, subtype: platformLabel(device), webUrl: device?.web_url }) : "";
     }
 
     function usesDirectSwitchWebAccess(device) {

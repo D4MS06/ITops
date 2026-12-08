@@ -247,7 +247,27 @@ body::before {
 .app-shell {
     position: relative;
     z-index: 1;
-    min-height: 100vh;
+    min-height: calc(100vh - var(--runtime-environment-height, 0px));
+}
+
+html[data-runtime-environment] { --runtime-environment-height: 32px; }
+html[data-runtime-environment] body { padding-top: var(--runtime-environment-height); }
+.runtime-environment-banner {
+    position: fixed;
+    inset: 0 0 auto;
+    z-index: 10000;
+    height: var(--runtime-environment-height);
+    display: block;
+    line-height: var(--runtime-environment-height);
+    text-align: center;
+    padding: 0 12px;
+    background: #ff9800;
+    color: #241400;
+    font-weight: 800;
+    font-size: 13px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
 }
 
 /* ═══════════════════════════════════════════════════
@@ -930,7 +950,7 @@ select {
 
 .workspace .menu-bar {
     position: sticky;
-    top: 0;
+    top: var(--runtime-environment-height, 0px);
     z-index: 900;
     margin-bottom: 0;
     border-radius: 0;
@@ -947,9 +967,9 @@ select {
    SETUP — Assistant première installation
    ═══════════════════════════════════════════════════ */
 /* Shared page structure: modules retain their existing workspace DOM. */
-.shared-page-shell { display: grid; grid-template-columns: 268px minmax(0, 1fr); min-height: 100vh; }
+.shared-page-shell { display: grid; grid-template-columns: 268px minmax(0, 1fr); min-height: calc(100vh - var(--runtime-environment-height, 0px)); }
 .shared-page-shell[hidden] { display: none; }
-.shared-page-sidebar { position: sticky; top: 0; height: 100vh; display: flex; flex-direction: column; padding: 20px 14px; background: var(--brand-navy); color: #C9D6E8; min-width: 0; z-index: 1000; overflow-y: auto; }
+.shared-page-sidebar { position: sticky; top: var(--runtime-environment-height, 0px); height: calc(100vh - var(--runtime-environment-height, 0px)); display: flex; flex-direction: column; padding: 20px 14px; background: var(--brand-navy); color: #C9D6E8; min-width: 0; z-index: 1000; overflow-y: auto; }
 .shared-page-brand { display: flex; align-items: center; gap: 12px; padding: 0 8px 20px; border-bottom: 1px solid #ffffff20; }
 .shared-page-brand img { width: 44px; height: 44px; object-fit: contain; background: var(--brand-logo-bg); border-radius: 8px; padding: 3px; }
 .shared-page-brand strong { display: block; color: #fff; font-size: 19px; }
@@ -1032,7 +1052,7 @@ select {
 .shared-page-menu-toggle, .shared-page-menu-close, .shared-page-quick-navigation, .shared-page-backdrop { display: none; }
 @media (max-width: 960px) {
     .shared-page-shell { grid-template-columns: minmax(0, 1fr); }
-    .shared-page-sidebar { position: fixed; top: 0; bottom: 0; left: 0; width: min(320px, calc(100vw - 32px)); height: 100dvh; visibility: hidden; transform: translateX(-100%); z-index: 3100; }
+    .shared-page-sidebar { position: fixed; top: var(--runtime-environment-height, 0px); bottom: 0; left: 0; width: min(320px, calc(100vw - 32px)); height: calc(100dvh - var(--runtime-environment-height, 0px)); visibility: hidden; transform: translateX(-100%); z-index: 3100; }
     .shared-page-shell.is-navigation-open .shared-page-sidebar { visibility: visible; transform: none; }
     .shared-page-menu-toggle, .shared-page-menu-close { display: block; min-height: 40px; padding: 8px 12px; border: 1px solid var(--control-border); border-radius: 8px; background: var(--control-bg); color: var(--control-fg); font: inherit; cursor: pointer; }
     .shared-page-menu-close { margin-top: 12px; color: #fff; background: transparent; border-color: #ffffff30; }
@@ -5245,7 +5265,7 @@ html.network-equipment-embedded #detail-panel > .runtime-strip {
 
 .app-modal {
     position: fixed;
-    inset: 0;
+    inset: var(--runtime-environment-height, 0px) 0 0;
     z-index: 1400;
     display: grid;
     place-items: center;
