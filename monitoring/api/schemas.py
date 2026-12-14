@@ -723,6 +723,7 @@ class NotificationTemplateUpsertRequest(BaseModel):
 
 
 class ProviderRequestPreviewInput(BaseModel):
+    template_code: str = Field(default="", max_length=128)
     module_code: str = "emails"
     action_code: str = Field(min_length=1, max_length=64)
     record_id: str = ""
@@ -1145,6 +1146,10 @@ class WatermarkStateResponse(BaseModel):
 
 
 class SettingsResponse(BaseModel):
+    sent_copy_enabled: bool = False
+    sent_copy_imap_host: str = Field(default="", max_length=253)
+    sent_copy_imap_port: int = Field(default=993, ge=1, le=65535)
+    sent_copy_folder: str = Field(default="Sent Items", max_length=255)
     smtp_host: str = ""
     smtp_port: int = 0
     smtp_auth_enabled: bool = False

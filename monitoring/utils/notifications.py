@@ -3,11 +3,12 @@ from __future__ import annotations
 import smtplib
 import ssl
 from email.message import EmailMessage
-from email.utils import formataddr
+from email.utils import formataddr, formatdate, make_msgid
 from typing import Optional
 
 from monitoring.config.settings import NotificationSettings, load_settings
 from monitoring.services.mail_addresses import normalize_email_addresses
+from monitoring.services.sent_mail_archive import sent_mail_archive
 
 
 def send_alert_email(
@@ -32,6 +33,8 @@ def send_alert_email(
 
     msg = EmailMessage()
     msg["Subject"] = subject
+    msg["Date"] = formatdate(localtime=True)
+    msg["Message-ID"] = make_msgid()
     if sender_kind not in {"internal", "provider"}:
         raise ValueError("Type d'expediteur invalide.")
     sender_name = str(getattr(settings, f"{sender_kind}_sender_name", "") or "").strip()
@@ -45,6 +48,14 @@ def send_alert_email(
     if copies:
         msg["Cc"] = ", ".join(copies)
     msg.set_content(body)
+
+    with sent_mail_archive(settings) as archive:
+        _send_smtp_message(msg, settings)
+        archive(msg)
+
+
+def _send_smtp_message(msg: EmailMessage, settings: NotificationSettings) -> None:
+    auth_enabled = bool(getattr(settings, "smtp_auth_enabled", False))
 
     port = int(settings.smtp_port or (587 if settings.use_tls else 25))
     server: smtplib.SMTP | None = None

@@ -23,9 +23,18 @@ class ProviderRequestError(ValueError):
         self.kind = kind
 
 
+def list_provider_templates(store, *, existing_record: bool) -> list[dict]:
+    actions = set(MAIL_ACTIONS) - {"create"} if existing_record else {"create"}
+    tasks = {f"provider:{action}" for action in actions}
+    return [
+        row for row in store.list_notification_templates(module_code="emails", limit=1000)
+        if row.get("is_active") and row.get("module_code") == "emails" and row.get("task_type") in tasks
+    ]
+
+
 def prepare_mail_provider_request(*, store, settings, action_code: str, record_id: str = "",
                                   target_value: str = "", account_type: str = "nominatif",
-                                  note: str = "", reminder_due_at: str = "", requester: str = "") -> dict:
+                                  note: str = "", reminder_due_at: str = "", requester: str = "", template_code: str = "") -> dict:
     """Prepare a Mail request without sending it or changing a record."""
     action = str(action_code or "").strip().lower()
     if action not in MAIL_ACTIONS:
@@ -74,7 +83,7 @@ def prepare_mail_provider_request(*, store, settings, action_code: str, record_i
             datetime.fromisoformat(due_at)
         except ValueError as exc:
             raise ProviderRequestError("Date de rappel invalide.") from exc
-    template = resolve_exact_mail_template(store, module_code="emails", task_type=f"provider:{action}")
+    template = resolve_exact_mail_template(store, module_code="emails", task_type=f"provider:{action}", template_code=template_code)
     if not template:
         raise ProviderRequestError(f"Configurez le modèle de demande « {MAIL_ACTIONS[action]} » avant l'envoi.", "conflict")
     try:

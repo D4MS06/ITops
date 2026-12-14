@@ -1,12 +1,40 @@
 from types import SimpleNamespace
 
+import pytest
+
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from monitoring.api.app import _execute_notification_task, _register_admin_routes
-from monitoring.services.provider_requests import confirmed_mail_changes, mail_request_changes, mail_request_target, rejected_mail_changes, render_provider_template
+from monitoring.services.provider_requests import (
+    ProviderRequestError, confirmed_mail_changes, mail_request_changes, mail_request_target,
+    prepare_mail_provider_request, rejected_mail_changes, render_provider_template,
+)
 from monitoring.services.followup_requests import require_followup_transition, sync_followup_reminder
 from monitoring.storage.mariadb_bootstrap import MariaDBBootstrapper
+
+
+def test_provider_request_uses_selected_template_and_its_addresses():
+    template = {"code": "alternate", "module_code": "emails", "task_type": "provider:create",
+                "is_active": True, "recipient": "other@example.org", "sender_address": "sender@example.org",
+                "subject_template": "Alternate {{address}}", "body_template": "Create {{address}}"}
+    store = SimpleNamespace(list_custom_service_records=lambda **kwargs: [],
+                            list_notification_templates=lambda **kwargs: [template],
+                            get_notification_template=lambda **kwargs: template if kwargs["code"] == "alternate" else None)
+    args = dict(store=store, settings=SimpleNamespace(provider_cc=""), action_code="create",
+                target_value="new@example.org", template_code="alternate")
+    result = prepare_mail_provider_request(**args)
+    assert result["subject"] == "Alternate new@example.org"
+    assert result["recipient"] == "other@example.org"
+    assert result["sender_address"] == "sender@example.org"
+    with pytest.raises(ProviderRequestError):
+        prepare_mail_provider_request(**{**args, "template_code": "missing"})
+    for key, value in (("is_active", False), ("module_code", "other"), ("task_type", "provider:delete")):
+        previous = template[key]
+        template[key] = value
+        with pytest.raises(ProviderRequestError):
+            prepare_mail_provider_request(**args)
+        template[key] = previous
 
 
 def test_mail_request_changes_keep_alias_pending_until_confirmation():
@@ -188,12 +216,15 @@ class _Store:
     def list_custom_service_records(self, *, service_code):
         return [self.record] if service_code == "emails" else []
 
-    def list_notification_templates(self, *, limit=1000):
+    def list_notification_templates(self, *, limit=1000, module_code=None):
         subject = "Alias {{alias}}" if self.template_action == "add_alias" else "Suppression {{address}}"
         body = "Créer {{alias}} pour {{address}}." if self.template_action == "add_alias" else "Merci de supprimer {{address}}.\n\nDate souhaitée : {{reminder_date}}\n\nConfirmez l'opération."
         return [{"code": "request-mail", "module_code": "emails", "task_type": f"provider:{self.template_action}", "is_active": True,
                  "is_default": True, "recipient": self.template_recipient, "subject_template": subject,
                  "body_template": body}]
+
+    def get_notification_template(self, *, code):
+        return next((row for row in self.list_notification_templates() if row["code"] == code), None)
 
     def upsert_notification_task(self, **values):
         self.tasks.append(values)
@@ -239,6 +270,18 @@ def test_preview_send_and_validation_are_separate(monkeypatch):
     _register_admin_routes(app, lambda: SimpleNamespace(logs=store, settings_service=SimpleNamespace(get=lambda: SimpleNamespace(smtp_host="smtp.example.org", provider_recipient=default_recipient["value"]))), lambda: SimpleNamespace(subject=actor["subject"]))
     client = TestClient(app)
     payload = {"action_code": "add_alias", "record_id": "mail-1", "target_value": "alias@example.org", "note": "Merci"}
+
+    catalog = client.get("/provider-requests/templates", params={"record_id": "mail-1"})
+    assert catalog.status_code == 200
+    assert [row["code"] for row in catalog.json()] == ["request-mail"]
+    assert client.get("/provider-requests/templates").json() == []
+    actor["subject"] = "reader"
+    assert client.get("/provider-requests/templates", params={"record_id": "mail-1"}).status_code == 403
+    actor["subject"] = "editor"
+    selected = client.post("/provider-requests/preview", json={**payload, "template_code": "request-mail"})
+    assert selected.status_code == 200
+    assert selected.json()["recipient"] == "provider@example.org"
+    assert client.post("/provider-requests/preview", json={**payload, "template_code": "missing"}).status_code == 409
 
     preview = client.post("/provider-requests/preview", json=payload)
     assert preview.status_code == 200

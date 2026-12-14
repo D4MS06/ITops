@@ -196,6 +196,10 @@ class NotificationSettings:
     web_server_reverse_proxy_type: str = "aucun"
     web_session_ttl_seconds: int = 900
     web_revoke_sessions_on_startup: bool = True
+    sent_copy_enabled: bool = False
+    sent_copy_imap_host: str = ""
+    sent_copy_imap_port: int = 993
+    sent_copy_folder: str = "Sent Items"
 
 
 def load_settings() -> NotificationSettings:

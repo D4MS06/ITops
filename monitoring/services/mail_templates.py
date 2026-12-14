@@ -53,31 +53,36 @@ def validate_record_mail_config(store, *, service_code: str, value: object) -> d
 
 def select_active_mail_template(rows: list[dict], *, module_code: str, task_type: str) -> dict | None:
     """Choose the default active template for one exact module and event."""
-    matches = [
+    return _select_exact_template(rows, module_code, task_type, include_inactive=False)
+
+
+def _select_exact_template(rows, module_code: str, task_type: str, *, include_inactive: bool) -> dict | None:
+    matches = (
         row for row in rows
-        if bool(row.get("is_active"))
+        if (include_inactive or row.get("is_active"))
         and str(row.get("module_code") or "").strip().lower() == module_code
         and str(row.get("task_type") or "").strip().lower() == task_type
-    ]
-    matches.sort(key=lambda row: (not bool(row.get("is_default")), str(row.get("code") or "")))
-    return matches[0] if matches else None
+    )
+    return min(matches, default=None, key=lambda row: (
+        not row.get("is_active"), not row.get("is_default"), str(row.get("code") or ""),
+    ))
 
 
-def resolve_exact_mail_template(store, *, module_code: str, task_type: str, include_inactive: bool = False) -> dict | None:
-    finder = getattr(store, "find_notification_template_exact", None)
-    if callable(finder):
-        return finder(module_code=module_code, task_type=task_type, include_inactive=include_inactive)
-    lister = getattr(store, "list_notification_templates", None)
-    if not callable(lister):
-        return None
-    rows = list(lister(limit=1000) or [])
-    if include_inactive:
-        matches = [row for row in rows
-                   if str(row.get("module_code") or "").strip().lower() == module_code
-                   and str(row.get("task_type") or "").strip().lower() == task_type]
-        matches.sort(key=lambda row: (not bool(row.get("is_active")), not bool(row.get("is_default")), str(row.get("code") or "")))
-        return matches[0] if matches else None
-    return select_active_mail_template(rows, module_code=module_code, task_type=task_type)
+def resolve_exact_mail_template(
+    store, *, module_code: str, task_type: str, include_inactive: bool = False, template_code: str = "",
+) -> dict | None:
+    if template_code:
+        row = store.get_notification_template(code=template_code)
+        rows = [row] if row else []
+    else:
+        finder = getattr(store, "find_notification_template_exact", None)
+        if callable(finder):
+            return finder(module_code=module_code, task_type=task_type, include_inactive=include_inactive)
+        lister = getattr(store, "list_notification_templates", None)
+        if not callable(lister):
+            return None
+        rows = lister(limit=1000) or []
+    return _select_exact_template(rows, module_code, task_type, include_inactive=include_inactive)
 
 
 def render_mail_template_text(template: str, variables: dict[str, str], *, strict: bool = False) -> str:

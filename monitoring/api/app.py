@@ -73,7 +73,9 @@ from monitoring.services.mail_templates import edited_record_mail, record_templa
 from monitoring.services.followup_requests import sync_followup_reminder
 from monitoring.config.runtime_environment import environment_banner_label
 from monitoring.services.mail_addresses import normalize_email_addresses
-from monitoring.services.provider_requests import MAIL_ACTIONS, ProviderRequestError, normalize_email_address, prepare_mail_provider_request
+from monitoring.services.provider_requests import (
+    MAIL_ACTIONS, ProviderRequestError, list_provider_templates, normalize_email_address, prepare_mail_provider_request,
+)
 from monitoring.services.password_inventory import build_password_inventory
 from monitoring.api.schemas import (
     NavigationEntitiesRequest,
@@ -9152,7 +9154,7 @@ def _register_admin_routes(app: FastAPI, get_services, require_session) -> None:
                 store=api.logs, settings=api.settings_service.get(),
                 action_code=action, record_id=payload.record_id,
                 target_value=payload.target_value, account_type=payload.account_type,
-                note=payload.note, reminder_due_at=payload.reminder_due_at,
+                note=payload.note, reminder_due_at=payload.reminder_due_at, template_code=payload.template_code,
                 requester=str(getattr(session, "label", "") or getattr(session, "subject", "")),
             )
         except ProviderRequestError as exc:
@@ -9161,6 +9163,12 @@ def _register_admin_routes(app: FastAPI, get_services, require_session) -> None:
                            "conflict": status.HTTP_409_CONFLICT,
                            "unavailable": status.HTTP_501_NOT_IMPLEMENTED}[exc.kind]
             raise HTTPException(status_code=status_code, detail=str(exc)) from exc
+
+    @app.get("/provider-requests/templates", response_model=list[NotificationTemplateResponse])
+    def list_provider_request_templates(record_id: str = "", api: ApiServices = Depends(get_services), session=Depends(require_session)):
+        require_custom_service_permission(api=api, session=session, service_code="emails",
+                                          permission="update" if record_id else "create")
+        return list_provider_templates(api.logs, existing_record=bool(record_id))
 
     @app.post("/provider-requests/preview")
     def preview_provider_request(payload: ProviderRequestPreviewInput, api: ApiServices = Depends(get_services), session=Depends(require_session)) -> dict:
@@ -13677,8 +13685,17 @@ def _register_settings_routes(app: FastAPI, get_services, require_session, requi
         )
         payload_data = payload.model_dump()
         payload_data.pop("version_token", None)
-        if "provider_cc" not in payload.model_fields_set:
-            payload_data["provider_cc"] = current_settings.provider_cc
+        for field in ("provider_cc", "sent_copy_enabled", "sent_copy_imap_host", "sent_copy_imap_port", "sent_copy_folder"):
+            if field not in payload.model_fields_set:
+                payload_data[field] = getattr(current_settings, field)
+        if payload_data["sent_copy_enabled"]:
+            for field in ("sent_copy_imap_host", "sent_copy_folder"):
+                value = str(payload_data[field] or "").strip()
+                if not value or any(ord(char) < 32 or ord(char) == 127 for char in value):
+                    raise HTTPException(status_code=422, detail="Serveur IMAP et dossier des éléments envoyés valides obligatoires.")
+                payload_data[field] = value
+            if not str(payload_data.get("user") or "").strip() or not (str(payload_data.get("smtp_password") or "").strip() or current_settings.password):
+                raise HTTPException(status_code=422, detail="La copie IMAP utilise l'identifiant et le mot de passe du compte SMTP.")
         payload_data["provider_recipient"] = str(payload_data.get("provider_recipient") or "").strip()
         if payload_data["provider_recipient"]:
             try:

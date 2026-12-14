@@ -4113,7 +4113,7 @@ function buildNotificationSettingsMarkup(settings) {
             <input name="smtp_auth_enabled" type="checkbox" ${authEnabled ? "checked" : ""}>
             <span>Authentification SMTP requise</span>
         </label>
-        <div class="modal-settings-grid" data-smtp-auth-fields ${authEnabled ? "" : "hidden"}>
+        <div class="modal-settings-grid" data-smtp-auth-fields ${authEnabled || settings.sent_copy_enabled ? "" : "hidden"}>
             ${createFieldMarkup("user", "Utilisateur SMTP", settings.user || "")}
             <label class="field">
                 <span>Mot de passe SMTP</span>
@@ -4124,6 +4124,16 @@ function buildNotificationSettingsMarkup(settings) {
             <input name="use_tls" type="checkbox" ${settings.use_tls ? "checked" : ""}>
             <span>Activer TLS</span>
         </label>
+        <section class="modal-section">
+            <h3>Éléments envoyés du compte Exchange</h3>
+            ${window.NMPSharedUi.formControls.createFieldMarkup({key:"sent_copy_enabled",label:"Conserver une copie de tous les mails envoyés",inputType:"checkbox",value:Boolean(settings.sent_copy_enabled),uncheckedValue:null})}
+            <div class="modal-settings-grid">
+                ${window.NMPSharedUi.formControls.createFieldMarkup({key:"sent_copy_imap_host",label:"Serveur IMAP Exchange",value:settings.sent_copy_imap_host || "",maxlength:253,placeholder:"exchange.exemple.fr"})}
+                ${window.NMPSharedUi.formControls.createFieldMarkup({key:"sent_copy_imap_port",label:"Port IMAP avec TLS",inputType:"number",value:settings.sent_copy_imap_port || 993,min:1,max:65535})}
+                ${window.NMPSharedUi.formControls.createFieldMarkup({key:"sent_copy_folder",label:"Dossier des éléments envoyés (nom IMAP)",value:settings.sent_copy_folder || "Sent Items",maxlength:255,help:"Nom exact du dossier existant : par exemple Sent Items ou Éléments envoyés."})}
+            </div>
+            <p class="muted">Utilise le compte et le mot de passe SMTP. IMAP doit être activé sur Exchange pour cette boîte ; la connexion utilise TLS avec vérification du certificat. Si la connexion IMAP ou le dossier est indisponible, l'envoi est bloqué avant SMTP.</p>
+        </section>
         <section class="modal-section">
             <h3>Identités d'expédition</h3>
             <div class="modal-settings-grid">
@@ -4773,9 +4783,9 @@ async function openRecordMailPreview(serviceCode, recordId, { reminderId = "", o
 
 const notificationTemplateContexts = new WeakMap();
 
-function openNotificationTemplateEditor(template = null, { moduleEditor = null } = {}) {
-    if (moduleEditor) {
-        const code = String(moduleEditor.code || "").trim();
+function openNotificationTemplateEditor(template = null, { moduleEditor = null, onSaved = null } = {}) {
+    if (moduleEditor || onSaved) {
+        const code = String(moduleEditor?.code || template?.module_code || "").trim();
         const seed = template || {module_code:code,task_type:"record:preview"};
         const child = window.NMPSharedUi.shell.createChildModal({title:template ? "Modifier le modèle de courrier" : "Créer un modèle de courrier",bodyMarkup:buildNotificationTemplateEditorMarkup(seed)});
         const form = child.body.querySelector("form");
@@ -4786,7 +4796,12 @@ function openNotificationTemplateEditor(template = null, { moduleEditor = null }
         form.addEventListener("submit", event => {event.preventDefault();void submitNotificationTemplate(form);});
         form.elements.module_code.disabled = true;
         form.elements.task_type.disabled = true;
-        notificationTemplateContexts.set(form, {code:template?.code || "",moduleCode:code,onSaved:async payload => {
+        notificationTemplateContexts.set(form, {code:template?.code || "",moduleCode:code,taskType:seed.task_type,onSaved:async payload => {
+            if (onSaved) {
+                child.close("saved");
+                await onSaved(payload);
+                return;
+            }
             moduleEditor.notificationTemplates = await requestJson("/notifications/templates");
             if (!moduleEditor.tile_config.record_mail.template_code) moduleEditor.tile_config.record_mail.template_code = payload.code;
             child.close("saved");
@@ -4864,6 +4879,10 @@ function buildNotificationPatchFromForm(form) {
         smtp_host: String(formData.get("smtp_host") || "").trim(),
         smtp_port: Number.isFinite(smtpPort) ? smtpPort : 0,
         smtp_auth_enabled: form.querySelector('[name="smtp_auth_enabled"]')?.checked ?? false,
+        sent_copy_enabled: form.querySelector('[name="sent_copy_enabled"]')?.checked ?? false,
+        sent_copy_imap_host: String(formData.get("sent_copy_imap_host") || "").trim(),
+        sent_copy_imap_port: Number(formData.get("sent_copy_imap_port") || 993),
+        sent_copy_folder: String(formData.get("sent_copy_folder") || "").trim(),
         user: String(formData.get("user") || "").trim(),
         smtp_password: String(formData.get("smtp_password") || ""),
         recipients: String(formData.get("recipients") || "").trim(),
@@ -4926,7 +4945,7 @@ async function submitNotificationTemplate(form, { managed = false } = {}) {
         code: normalizeNoCodeText(formData.get("code")).toLowerCase(),
         label: String(formData.get("label") || "").trim(),
         module_code: context?.moduleCode || String(formData.get("module_code") || "").trim().toLowerCase(),
-        task_type: context ? "record:preview" : String(formData.get("task_type") || "").trim().toLowerCase(),
+        task_type: context ? context.taskType : String(formData.get("task_type") || "").trim().toLowerCase(),
         subject_template: String(formData.get("subject_template") || "").trim(),
         body_template: String(formData.get("body_template") || "").trim(),
         recipient: String(formData.get("recipient") || "").trim(),
@@ -20931,24 +20950,11 @@ function providerRequestDecisionButton(requestId, action, label, resolution = ""
     });
 }
 
-function openProviderRequestActionPicker(record) {
-    if (!record) return;
-    pushModalBackSnapshot();
-    const recordId = String(record.id || "");
-    openModal("Demande au prestataire", `
-        <section class="modal-form"><p class="muted">${escapeHtml(String(record?.values?.address || ""))}</p>
-        ${["reset_password", "add_alias", "delete"].map((action) => createActionButtonMarkup({
-            className: "toolbar-btn", type: "button", action: "provider:request:open",
-            label: PROVIDER_MAIL_ACTION_LABELS[action], data: { record_id: recordId, action_code: action },
-        })).join("")}
-        ${createModalActionsMarkup({ buttons: [{ preset: "back", type: "button", action: "modal:close", label: "Retour" }] })}</section>`,
-        noCodeInlineOptions("min(620px, calc(100vw - 40px))", { inline: true }));
-}
-
 function providerRequestPayload(form) {
     const data = new FormData(form);
     return {
         module_code: "emails",
+        template_code: String(data.get("template_code") || ""),
         action_code: String(form.dataset.actionCode || ""),
         record_id: String(form.dataset.recordId || ""),
         target_value: String(data.get("target_value") || "").trim(),
@@ -20958,20 +20964,39 @@ function providerRequestPayload(form) {
     };
 }
 
-function openProviderRequestForm(action, record = null, { pushBack = true } = {}) {
+async function openProviderRequestForm(action, record = null, { pushBack = true } = {}) {
     const kind = String(action || "").trim();
     if (!PROVIDER_MAIL_ACTION_LABELS[kind]) return;
-    if (pushBack) pushModalBackSnapshot();
     const recordId = String(record?.id || "");
     const address = String(record?.values?.address || "");
+    const templates = await requestJson(`/provider-requests/templates?record_id=${encodeURIComponent(recordId)}`);
+    templates.sort((a, b) => Number(Boolean(b.is_default)) - Number(Boolean(a.is_default)) || String(a.code).localeCompare(String(b.code)));
+    const selected = templates.find(row => row.task_type === `provider:${kind}`);
+    const field = window.NMPSharedUi.formControls.createFieldMarkup;
+    const templateLabel = row => `${PROVIDER_MAIL_ACTION_LABELS[row.task_type.replace("provider:", "")]} — ${row.label}`;
+    const options = templates.map(row => ({ value: row.code, label: templateLabel(row) }));
+    if (!selected) options.unshift({ value: "", label: "Choisir un modèle actif", disabled: true });
+    if (pushBack) pushModalBackSnapshot();
     openModal("Demande au prestataire", `
         <form id="provider-request-form" class="modal-form" data-action-code="${escapeHtml(kind)}" data-record-id="${escapeHtml(recordId)}">
-            <p class="muted">${escapeHtml(PROVIDER_MAIL_ACTION_LABELS[kind])}${address ? ` — ${escapeHtml(address)}` : ""}</p>
-            ${kind === "create" || kind === "add_alias" ? `<label class="field full"><span>${kind === "create" ? "Nouvelle adresse mail" : "Nouvel alias"}</span><input name="target_value" type="email" required placeholder="nom@domaine.fr"></label>` : ""}
-            ${kind === "create" ? '<label class="field"><span>Type de compte</span><select name="account_type"><option value="nominatif">Nominatif</option><option value="generique">Générique</option><option value="technique">Technique</option><option value="partage">Partagé</option></select></label>' : ""}
-            ${kind === "delete" ? '<label class="field"><span>Rappel de suivi (facultatif)</span><input name="reminder_due_at" type="date"><small class="muted">Cette date sert uniquement à vérifier que le prestataire a traité la demande.</small></label>' : ""}
-            <label class="field full"><span>Détails</span><textarea name="note" rows="3" maxlength="2000"></textarea></label>
-            ${kind === "reset_password" ? '<p class="muted">Ne saisissez aucun mot de passe ici. Demandez une transmission par le canal sécurisé convenu avec le prestataire.</p>' : ""}
+            <p class="muted">${escapeHtml(address)}</p>
+            ${field({
+                key: "template_code", label: "Type de demande / modèle de mail", inputType: "select",
+                value: selected?.code || "", required: true, options,
+            })}
+            ${hasGlobalAdminRole() ? createActionButtonMarkup({action:"provider:request:edit-template",type:"button",label:"Modifier le modèle sélectionné",disabled:!selected}) : ""}
+            <p class="muted">La modification du modèle s'applique aussi aux prochaines demandes.</p>
+            <div data-provider-target>${window.NMPSharedUi.formControls.createFieldMarkup({key:"target_value",label:kind === "create" ? "Nouvelle adresse mail" : "Nouvel alias",inputType:"email",placeholder:"nom@domaine.fr"})}</div>
+            ${kind === "create" ? field({
+                key: "account_type", label: "Type de compte", inputType: "select", value: "nominatif",
+                options: [
+                    { value: "nominatif", label: "Nominatif" }, { value: "generique", label: "Générique" },
+                    { value: "technique", label: "Technique" }, { value: "partage", label: "Partagé" },
+                ],
+            }) : ""}
+            <div data-provider-reminder>${window.NMPSharedUi.formControls.createFieldMarkup({key:"reminder_due_at",label:"Rappel de suivi (facultatif)",inputType:"date",help:"Cette date sert uniquement à vérifier que le prestataire a traité la demande."})}</div>
+            ${field({ key: "note", label: "Détails", multiline: true, wide: true, maxlength: 2000 })}
+            <p class="muted" data-provider-password>Ne saisissez aucun mot de passe ici. Demandez une transmission par le canal sécurisé convenu avec le prestataire.</p>
             <section id="provider-request-preview" class="modal-section" hidden></section>
             <p id="provider-request-feedback" class="muted inventory-feedback"></p>
             ${createModalActionsMarkup({ buttons: [
@@ -20980,18 +21005,64 @@ function openProviderRequestForm(action, record = null, { pushBack = true } = {}
                 { className: "toolbar-btn primary-btn", type: "submit", label: "Envoyer la demande", disabled: true },
             ] })}
         </form>`, noCodeInlineOptions("min(720px, calc(100vw - 40px))", { inline: true }));
+    const form = document.getElementById("provider-request-form");
+    const updateType = () => {
+        const template = templates.find(row => row.code === form.elements.template_code.value);
+        const type = template?.task_type.replace("provider:", "") || kind;
+        form.dataset.actionCode = type;
+        const needsAddress = type === "create" || type === "add_alias";
+        form.querySelector("[data-provider-target]").hidden = !needsAddress;
+        form.elements.target_value.required = needsAddress;
+        form.elements.target_value.disabled = !needsAddress;
+        form.querySelector("[data-provider-reminder]").hidden = type !== "delete";
+        form.elements.reminder_due_at.disabled = type !== "delete";
+        form.querySelector("[data-provider-password]").hidden = type !== "reset_password";
+        const edit = form.querySelector('[data-action="provider:request:edit-template"]');
+        if (edit) edit.disabled = !template;
+        invalidateProviderPreview(form);
+        if (!template) form.querySelector("#provider-request-feedback").textContent =
+            "Aucun modèle actif pour cette demande. Vérifiez le catalogue des messages.";
+    };
+    form.elements.template_code.addEventListener("change", updateType);
+    form.querySelector('[data-action="provider:request:edit-template"]')?.addEventListener("click", () => {
+        const template = templates.find(row => row.code === form.elements.template_code.value);
+        if (template) openNotificationTemplateEditor(template, {onSaved: async payload => {
+            Object.assign(template, payload);
+            const option = Array.from(form.elements.template_code.options).find(row => row.value === template.code);
+            if (option) {
+                option.textContent = templateLabel(template);
+                if (!template.is_active) {
+                    option.remove();
+                    form.elements.template_code.value = "";
+                }
+            }
+            updateType();
+            await previewProviderRequest(form);
+        }});
+    });
+    updateType();
+}
+
+function invalidateProviderPreview(form) {
+    form.dataset.previewRevision = String(Number(form.dataset.previewRevision || 0) + 1);
+    form.querySelector("#provider-request-preview").hidden = true;
+    form.querySelector('button[type="submit"]').disabled = true;
+    if (!form.dataset.delivery) form.querySelector("#provider-request-feedback").textContent = "";
+    return form.dataset.previewRevision;
 }
 
 async function previewProviderRequest(form) {
+    if (form.dataset.delivery) return;
     const feedback = form.querySelector("#provider-request-feedback");
     const preview = form.querySelector("#provider-request-preview");
     const send = form.querySelector('button[type="submit"]');
+    if (!form.elements.template_code.value) return;
     if (!form.reportValidity()) return;
-    if (send) send.disabled = true;
-    if (preview) preview.hidden = true;
+    const revision = invalidateProviderPreview(form);
     if (feedback) feedback.textContent = "Préparation du message...";
     try {
         const result = await requestJson("/provider-requests/preview", { method: "POST", body: JSON.stringify(providerRequestPayload(form)) });
+        if (form.dataset.previewRevision !== revision || !form.isConnected) return;
         if (preview) {
             preview.innerHTML = `<h3>Vérifier avant l'envoi</h3><dl class="detail-list"><dt>Destinataire</dt><dd>${escapeHtml(result.recipient)}</dd>${result.cc ? `<dt>Copie (CC)</dt><dd>${escapeHtml(result.cc)}</dd>` : ""}<dt>Objet</dt><dd>${escapeHtml(result.subject)}</dd><dt>Message</dt><dd><pre class="tool-output-pre">${escapeHtml(result.body)}</pre></dd></dl>`;
             preview.hidden = false;
@@ -20999,6 +21070,7 @@ async function previewProviderRequest(form) {
         if (send) send.disabled = false;
         if (feedback) feedback.textContent = "";
     } catch (error) {
+        if (form.dataset.previewRevision !== revision || !form.isConnected) return;
         if (feedback) feedback.textContent = normalizeErrorMessage(error.message);
     }
 }
@@ -21006,18 +21078,25 @@ async function previewProviderRequest(form) {
 async function submitProviderRequest(form) {
     const feedback = form.querySelector("#provider-request-feedback");
     const send = form.querySelector('button[type="submit"]');
-    if (send) send.disabled = true;
+    if (!send || send.disabled || form.dataset.delivery || !form.elements.template_code.value) return;
+    form.dataset.delivery = "sending";
+    send.disabled = true;
     if (feedback) feedback.textContent = "Envoi au prestataire...";
     try {
         await requestJson("/provider-requests", { method: "POST", body: JSON.stringify(providerRequestPayload(form)) });
+        form.dataset.delivery = "sent";
         await openProviderRequestsModal(String(form.dataset.recordId || ""), { pushBack: false });
         if (state.noCodeServiceRecordContext?.service?.code === "emails") {
             await reloadNoCodeServiceRecordsPage(state.noCodeServiceRecordContext, { offset: state.noCodeServiceRecordContext.recordsPage?.offset || 0 });
         }
     } catch (error) {
+        if (form.dataset.delivery === "sent") {
+            showAppSaveFeedback({kind:"error", message:"Demande envoyée. Actualisation impossible, rechargez le suivi."});
+            return;
+        }
+        delete form.dataset.delivery;
+        invalidateProviderPreview(form);
         if (feedback) feedback.textContent = normalizeErrorMessage(error.message);
-    } finally {
-        if (send) send.disabled = false;
     }
 }
 
@@ -24050,6 +24129,7 @@ function openNoCodeRecordEditor(record = null, options = {}) {
         mode: record ? "edit" : "create",
         recordId: String(record?.id || ""),
         versionToken: String(record?.version_token || ""),
+        initialStatus: String(record?.values?.status || ""),
         values,
         credentials: {
             login: noCodeCredentialValueFromMap(record?.values || {}, "login"),
@@ -27051,7 +27131,7 @@ async function handleNoCodeModalSubmit(form) {
                 values[NO_CODE_CREDENTIAL_PASSWORD_KEY] = credentialPassword;
             }
             }
-            const previousStatus = editor.mode === "edit" ? String(editor.values?.status || "") : "";
+        const previousStatus = editor.initialStatus;
         const reminderDueAt = await resolveEmailDeleteReminderDueDate(service, "status", values.status, previousStatus);
         if (isEmailDeleteReminderTrigger(service, "status", values.status) && String(previousStatus || "").trim().toLowerCase() !== "a supprimer" && !reminderDueAt) {
             if (feedback) {
@@ -28650,7 +28730,7 @@ async function handlePortalModalClick(event) {
         return;
     }
     if (action === "provider:request:create") {
-        openProviderRequestForm("create");
+        await openProviderRequestForm("create");
         return;
     }
     if (action === "provider:settings:open") {
@@ -28661,8 +28741,8 @@ async function handlePortalModalClick(event) {
         const recordId = String(actionButton.dataset.recordId || "");
         const record = (state.noCodeServiceRecordContext?.records || []).find((row) => String(row.id || "") === recordId)
             || (String(state.noCodeRecordViewer?.record?.id || "") === recordId ? state.noCodeRecordViewer.record : null);
-        if (action === "provider:request:choose") openProviderRequestActionPicker(record);
-        else openProviderRequestForm(String(actionButton.dataset.actionCode || ""), record, { pushBack: false });
+        if (action === "provider:request:choose") await openProviderRequestForm("reset_password", record);
+        else await openProviderRequestForm(String(actionButton.dataset.actionCode || ""), record, { pushBack: false });
         return;
     }
     if (action === "provider:requests:list") {
@@ -28997,10 +29077,7 @@ appModalBody.addEventListener("change", async (event) => {
 appModalBody.addEventListener("input", (event) => {
     const form = event.target instanceof Element ? event.target.closest("#provider-request-form") : null;
     if (!(form instanceof HTMLFormElement)) return;
-    const preview = form.querySelector("#provider-request-preview");
-    const send = form.querySelector('button[type="submit"]');
-    if (preview) preview.hidden = true;
-    if (send) send.disabled = true;
+    invalidateProviderPreview(form);
 });
 
 appModalBody.addEventListener("change", async (event) => {
@@ -29334,16 +29411,16 @@ appModalBody.addEventListener("change", async (event) => {
         });
         return;
     }
-    if (target.matches('input[name="smtp_auth_enabled"]')) {
+    if (target.matches('input[name="smtp_auth_enabled"], input[name="sent_copy_enabled"]')) {
         const form = target.closest("form");
         if (form instanceof HTMLFormElement) {
             const authFields = form.querySelector("[data-smtp-auth-fields]");
             if (authFields instanceof HTMLElement && target instanceof HTMLInputElement) {
-                authFields.hidden = !target.checked;
+                authFields.hidden = !(form.elements.smtp_auth_enabled.checked || form.elements.sent_copy_enabled.checked);
             }
             const passwordInput = form.querySelector('input[name="smtp_password"]');
             if (passwordInput instanceof HTMLInputElement) {
-                if (target instanceof HTMLInputElement && !target.checked) {
+                if (!form.elements.smtp_auth_enabled.checked && !form.elements.sent_copy_enabled.checked) {
                     passwordInput.value = "";
                 }
             }

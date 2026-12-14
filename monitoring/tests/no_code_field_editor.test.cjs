@@ -4,6 +4,42 @@ const path = require("node:path");
 const test = require("node:test");
 const vm = require("node:vm");
 
+test("Emails : le rappel compare le statut saisi au statut d'ouverture", async () => {
+    const source = fs.readFileSync(path.join(__dirname, "..", "web", "portal.js"), "utf8");
+    const section = (from, to) => {
+        const start = source.indexOf(from);
+        const end = source.indexOf(to, start);
+        assert.ok(start >= 0 && end > start);
+        return source.slice(start, end);
+    };
+    const setup = section("function openNoCodeRecordEditor(", "    openModal(");
+    const helpers = section("function isEmailDeleteReminderTrigger(", "async function applyNoCodeInlineRecordValue(");
+    const submit = section("const previousStatus = editor.", "syncNoCodeRecordChildrenFromDom();");
+    const service = { code: "emails" };
+    let calls = 0;
+    const run = vm.runInNewContext(`${helpers}
+        ${setup}}
+        (async (status, next) => {
+            openNoCodeRecordEditor({id:"1", values:{status}});
+            const editor = state.noCodeRecordEditor;
+            editor.values.status = next;
+            const values = editor.values;
+            ${submit}
+            return reminderDueAt;
+        })`, {
+        service, state: { noCodeServiceRecordContext: { service } }, feedback: {},
+        noCodeCustomServiceFields: () => [{ field_key: "status" }],
+        noCodeCredentialValueFromMap: () => "", revealedNoCodeRecordPassword: () => "",
+        noCodeRecordHasStoredCredentialPassword: () => false, noCodeRecordCredentialPasswordMask: () => "",
+        requestNotificationReminderDate: () => ++calls === 1 ? "2026-12-18" : "",
+    });
+    assert.equal(await run("Supprime", "A supprimer"), "2026-12-18");
+    assert.equal(await run("A supprimer", "A supprimer"), "");
+    assert.equal(await run("Supprime", "Actif"), "");
+    assert.equal(await run("Actif", "A supprimer"), true); // Annulation avant sauvegarde
+    assert.equal(calls, 2);
+});
+
 test("modifier une règle conserve ses paramètres et les validations désactivées", () => {
     const source = fs.readFileSync(path.join(__dirname, "..", "web", "portal.js"), "utf8").replaceAll("\r\n", "\n");
     const start = source.indexOf("    const automationCards = Array.from(form.querySelectorAll");
