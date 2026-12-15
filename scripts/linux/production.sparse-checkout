@@ -7,4 +7,5 @@
 !/monitoring/tests/
 /scripts/linux/
 /scripts/install_runtime_assets.py
+/scripts/prepare_local_maps.py
 /deployment/

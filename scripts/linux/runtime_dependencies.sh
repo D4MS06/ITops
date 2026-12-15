@@ -38,5 +38,20 @@ ensure_itops_application_dependencies() {
   "${app_root}/.venv/bin/python" -m pip install --upgrade pip || return
   "${app_root}/.venv/bin/python" -m pip install -r "${app_root}/requirements.txt" || return
   "${app_root}/.venv/bin/python" -m pip check || return
-  "${app_root}/.venv/bin/python" "${app_root}/scripts/install_runtime_assets.py" --root "${app_root}"
+  "${app_root}/.venv/bin/python" "${app_root}/scripts/install_runtime_assets.py" --root "${app_root}" || return
+  ensure_itops_map_dependencies "${app_root}" "${2-/etc/default/itops}"
+}
+
+ensure_itops_map_dependencies() {
+  local app_root="$1" env_file="${2-/etc/default/itops}"
+  local -a map_options=(--ensure)
+  if [ -n "$env_file" ] && [ -f "$env_file" ]; then
+    map_options+=(--env-file "$env_file")
+  fi
+  echo "Verification des fonds IGN locaux (plan, photographie et contour communal)"
+  (
+    cd "${app_root}" || exit 1
+    umask 022
+    .venv/bin/python -m scripts.prepare_local_maps "${map_options[@]}"
+  )
 }

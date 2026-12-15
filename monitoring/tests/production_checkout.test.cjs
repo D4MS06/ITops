@@ -65,6 +65,7 @@ function fixture(t) {
         "scripts/local_dev_env.ps1": "# development\n",
         "scripts/linux/itops_storage_helper.py": "# runtime\n",
         "scripts/install_runtime_assets.py": "# runtime dependencies\n",
+        "scripts/prepare_local_maps.py": "# local maps\n",
         "deployment/runtime-assets.json": "{}\n",
         "deployment/sql/migration.sql": "SELECT 1;\n",
     };
@@ -87,6 +88,7 @@ test("le clone de production et les prochains pulls excluent les fichiers de dé
     assert.equal(fs.existsSync(path.join(server, "monitoring/web/portal.html")), true);
     assert.equal(fs.existsSync(path.join(server, "scripts/linux/itops_storage_helper.py")), true);
     assert.equal(fs.existsSync(path.join(server, "scripts/install_runtime_assets.py")), true);
+    assert.equal(fs.existsSync(path.join(server, "scripts/prepare_local_maps.py")), true);
     assert.equal(fs.existsSync(path.join(server, "deployment/runtime-assets.json")), true);
     assert.equal(fs.existsSync(path.join(server, "deployment/sql/migration.sql")), true);
     for (const relative of ["monitoring/tests", "tests", "docs", "requirements-dev.txt", "scripts/local_dev_env.ps1"]) {

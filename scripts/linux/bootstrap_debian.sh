@@ -102,7 +102,9 @@ chmod 0770 /mnt/itops-storage
 chmod 0700 /etc/itops/smb
 
 echo "[4/8] Installation et verification des dependances Python et web"
-ensure_itops_application_dependencies "${APP_DIR}"
+NMP_CARTOGRAPHY_DIR="${NMP_CARTOGRAPHY_DIR:-${APP_DIR}/.map-data}"
+export NMP_CARTOGRAPHY_DIR
+ensure_itops_application_dependencies "${APP_DIR}" ""
 
 echo "[5/8] Configuration MariaDB"
 MYSQL_ROOT_ARGS=(-u root)
@@ -181,6 +183,7 @@ NMP_SETUP_TOKEN_FILE='${SETUP_TOKEN_FILE}'
 NMP_INSTALL_ENV_PATH='${ENV_FILE}'
 NMP_AUTH_STORE_PATH='/etc/itops/auth.json'
 NMP_DATA_DIR='${DATA_DIR}'
+NMP_CARTOGRAPHY_DIR='${NMP_CARTOGRAPHY_DIR}'
 NMP_APP_USER='${APP_USER}'
 NMP_STORAGE_HELPER='${STORAGE_HELPER}'
 EOF

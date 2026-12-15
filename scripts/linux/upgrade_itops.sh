@@ -82,7 +82,7 @@ if [ -f /etc/default/itops ]; then
 fi
 
 echo "[3/6] Mise a jour et verification des dependances Python et web"
-ensure_itops_application_dependencies "${APP_DIR}"
+ensure_itops_application_dependencies "${APP_DIR}" /etc/default/itops
 
 echo "[4/6] Redemarrage du service"
 systemctl daemon-reload

@@ -117,6 +117,57 @@ def test_gps_is_optional_and_accepts_valid_wgs84(value, expected):
     assert validate_record_values(fields=fields, values={"gps_coordinates": value}, fill_defaults=False) == {"gps_coordinates": expected}
 
 
+def test_map_dependencies_install_once_repair_and_keep_manifest(tmp_path, monkeypatch):
+    import json
+    from scripts import prepare_local_maps as maps
+
+    root = tmp_path / "custom maps" / "data"
+    monkeypatch.setattr(maps, "ROOT", root)
+    requests = []
+
+    def fixture(url):
+        requests.append(url)
+        if url.startswith(maps.WMTS):
+            return b"\x89PNG\r\n\x1a\ndataIEND\xae\x42\x60\x82" if "PLANIGN" in url else b"\xff\xd8data\xff\xd9"
+        return json.dumps({"geometry": {"type": "Polygon", "coordinates": [
+            [[7.05, 43.61], [7.14, 43.61], [7.14, 43.67], [7.05, 43.61]]
+        ]}}).encode()
+
+    monkeypatch.setattr(maps, "fetch", fixture)
+    first = maps.ensure_maps(max_zoom=12)
+    assert first["downloaded"] and first["tiles"] == len(requests) - 1
+    requests.clear()
+    assert not maps.ensure_maps(max_zoom=12)["downloaded"]
+    assert not requests
+    import subprocess
+    import sys
+    env_file = tmp_path / "service.env"
+    env_file.write_text(f"NMP_CARTOGRAPHY_DIR='{root.as_posix()}'\n", encoding="utf-8")
+    check = subprocess.run(
+        [sys.executable, "-m", "scripts.prepare_local_maps", "--ensure", "--env-file", str(env_file)],
+        check=True, capture_output=True, text=True, timeout=10,
+    )
+    result = json.loads(check.stdout)
+    assert result["directory"] == str(root.resolve()) and not result["downloaded"]
+    # An installation from an earlier day must reuse all intact images.
+    manifest_path = root / "manifest.json"
+    old_version = "ign-06161-20261201-z12-wide"
+    version = json.loads(manifest_path.read_text(encoding="utf-8"))["version"]
+    (root / version).rename(root / old_version)
+    manifest_path.write_text(manifest_path.read_text(encoding="utf-8").replace(version, old_version), encoding="utf-8")
+    tile = next(root.rglob("*.png"))
+    tile.write_bytes(tile.read_bytes()[:-2])
+    manifest = (root / "manifest.json").read_bytes()
+    monkeypatch.setattr(maps, "fetch", lambda url: b"error" if url.startswith(maps.WMTS) else fixture(url))
+    with pytest.raises(ValueError, match="IGN"):
+        maps.ensure_maps(max_zoom=12)
+    assert (root / "manifest.json").read_bytes() == manifest
+    requests.clear()
+    monkeypatch.setattr(maps, "fetch", fixture)
+    assert maps.ensure_maps(max_zoom=12)["downloaded"]
+    assert len(requests) == 2 and maps.valid_tile(tile)
+
+
 def test_direct_storage_rejects_invalid_position_before_database_write(monkeypatch):
     from monitoring.storage.mariadb_manager import MariaDBFileManager
     manager = MariaDBFileManager()

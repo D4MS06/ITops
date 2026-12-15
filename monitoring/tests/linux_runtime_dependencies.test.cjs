@@ -61,6 +61,20 @@ test('application prerequisites check Python consistency before verifying browse
  assert.ok(calls[1].includes('-m pip install -r '));
  assert.equal(calls[2],'-m pip check');
  assert.ok(calls[3].includes('/scripts/install_runtime_assets.py --root '));
+ assert.equal(calls[4],'-m scripts.prepare_local_maps --ensure');
+});
+
+test('the map prerequisite can run alone without pip or Cesium',t=>{
+ const f=fixture(t);
+ execFileSync(bash,['-c','set -euo pipefail; . "$TASK_HELPER"; ensure_itops_map_dependencies "$TASK_ROOT" ""'],{env:f.env});
+ assert.deepEqual(f.log(),['-m scripts.prepare_local_maps --ensure']);
+});
+
+test('the map setup receives the service environment path without sourcing its contents',t=>{
+ const f=fixture(t);
+ fs.writeFileSync(path.join(f.root,'service.env'),'exit 19\n');
+ execFileSync(bash,['-c','set -euo pipefail; . "$TASK_HELPER"; ensure_itops_application_dependencies "$TASK_ROOT" "$TASK_ROOT/service.env"'],{env:f.env});
+ assert.match(f.log().at(-1),/^-m scripts.prepare_local_maps --ensure --env-file .*service\.env$/);
 });
 
 test('a failed package index refresh prevents installation',t=>{
@@ -90,7 +104,7 @@ test('production upgrades disable even a previously configured development envir
 });
 
 test('dependency failures stop the upgrade before service restart',t=>{
- for(const failure of ['pip install -r','pip check','install_runtime_assets.py']){
+ for(const failure of ['pip install -r','pip check','install_runtime_assets.py','scripts.prepare_local_maps']){
   const f=fixture(t);
   const result=spawnSync(bash,['-c',`set -euo pipefail
 . "$TASK_HELPER"
@@ -99,7 +113,7 @@ printf 'restart\\n' >> "$TASK_LOG"
 `],{env:{...f.env,FAIL_AT:failure},encoding:'utf8'});
   assert.equal(result.status,7,result.stderr);
   assert.ok(!f.log().includes('restart'));
-  if(failure!=='install_runtime_assets.py')assert.ok(!f.log().some(line=>line.includes('/scripts/install_runtime_assets.py')));
+  if(failure.startsWith('pip '))assert.ok(!f.log().some(line=>line.includes('/scripts/install_runtime_assets.py')));
  }
 });
 
@@ -117,5 +131,5 @@ python3() {
 ensure_itops_application_dependencies "$TASK_ROOT"
 `],{env:f.env});
  assert.equal(f.log()[0],'create venv');
- assert.ok(f.log().at(-1).includes('/scripts/install_runtime_assets.py'));
+ assert.equal(f.log().at(-1),'-m scripts.prepare_local_maps --ensure');
 });

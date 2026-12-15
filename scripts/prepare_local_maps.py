@@ -6,18 +6,32 @@ import json
 import math
 from pathlib import Path
 import shutil
+import re
+import shlex
+import time
+from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
-from monitoring.services.cartography_backgrounds import map_data_root
+from monitoring.services.cartography_backgrounds import local_backgrounds, map_data_root
 
 ROOT = map_data_root()
 WMTS = "https://data.geopf.fr/wmts"
 
 
 def fetch(url):
-    with urlopen(Request(url, headers={"User-Agent": "ITops-local-map-preparation/1.0"}), timeout=30) as response:
-        return response.read()
+    request = Request(url, headers={"User-Agent": "ITops-local-map-preparation/1.0"})
+    for attempt in range(3):
+        try:
+            with urlopen(request, timeout=30) as response:
+                content = response.read(2 * 1024 * 1024 + 1)
+                if len(content) > 2 * 1024 * 1024:
+                    raise ValueError("Réponse cartographique supérieure à 2 Mo.")
+                return content
+        except (URLError, TimeoutError) as error:
+            if attempt == 2 or (isinstance(error, HTTPError) and error.code not in {429, 500, 502, 503, 504}):
+                raise
+            time.sleep(2 ** attempt)
 
 
 def tile_xy(lon, lat, zoom):
@@ -29,10 +43,64 @@ def tile_range(bounds, zoom):
     west, south, east, north = bounds
     left, top = tile_xy(west, north, zoom)
     right, bottom = tile_xy(east, south, zoom)
+    if (right-left+1) * (bottom-top+1) > 1250:
+        raise ValueError("Emprise trop grande pour le paquet communal.")
     return [(zoom, x, y) for x in range(left, right + 1) for y in range(top, bottom + 1)]
 
 
-def prepare(*, apply=False, max_zoom=16):
+def valid_image(content, extension):
+    if extension == "png":
+        return content.startswith(b"\x89PNG\r\n\x1a\n") and content.endswith(b"IEND\xae\x42\x60\x82")
+    return content.startswith(b"\xff\xd8") and content.endswith(b"\xff\xd9")
+
+
+def valid_tile(path):
+    return (path.is_file() and path.stat().st_size <= 2 * 1024 * 1024
+            and valid_image(path.read_bytes(), path.suffix[1:]))
+
+
+def installed_tiles():
+    """Check the same manifest the viewer uses, without contacting IGN."""
+    package = local_backgrounds(ROOT)
+    layers = package["backgrounds"]
+    if {layer["id"] for layer in layers} != {"plan", "photo"} or not package.get("boundary"):
+        return 0
+    boundary = ROOT / package["boundary"]["url"].removeprefix("cartography-data/")
+    try:
+        if not json.loads(boundary.read_text(encoding="utf-8"))["geometry"]["coordinates"]:
+            return 0
+        count = 0
+        for layer in layers:
+            template = layer["url"].removeprefix("cartography-data/")
+            for zoom in range(layer["minimumLevel"], layer["maximumLevel"] + 1):
+                for z, x, y in tile_range(layer["bounds"], zoom):
+                    if not valid_tile(ROOT / template.format(z=z, x=x, y=y)):
+                        return 0
+                    count += 1
+        return count
+    except (ValueError, KeyError, TypeError, OSError):
+        return 0
+
+
+def ensure_maps(*, max_zoom=16):
+    count = installed_tiles()
+    if count:
+        return {"directory": str(ROOT), "tiles": count, "downloaded": False}
+    ROOT.mkdir(parents=True, exist_ok=True)
+    # Keep the automatic cache stable across midnight and repair older dated packages in place.
+    version = f"ign-06161-auto-z{max_zoom}-wide"
+    layers = local_backgrounds(ROOT)["backgrounds"]
+    if layers:
+        current = layers[0]["url"].split("/")[1]
+        if re.fullmatch(rf"ign-06161-[0-9]{{8}}-z{max_zoom}-wide", current):
+            version = current
+    result = prepare(apply=True, max_zoom=max_zoom, version=version)
+    if installed_tiles() != result["tiles"]:
+        raise ValueError("Fonds IGN incomplets après préparation.")
+    return {**result, "directory": str(ROOT), "downloaded": True}
+
+
+def prepare(*, apply=False, max_zoom=16, version=None):
     if not 12 <= max_zoom <= 16:
         raise ValueError("Ce paquet communal est limité aux niveaux 12 à 16.")
     commune = json.loads(fetch("https://geo.api.gouv.fr/communes/06161?format=geojson&geometry=contour&fields=nom,code"))
@@ -64,7 +132,7 @@ def prepare(*, apply=False, max_zoom=16):
         return result
     if result["disk_free_mb"] < 300:
         raise ValueError("Espace disque insuffisant pour préparer les fonds.")
-    version = f"ign-06161-{datetime.now(timezone.utc):%Y%m%d}-z{max_zoom}-wide"
+    version = version or f"ign-06161-{datetime.now(timezone.utc):%Y%m%d}-z{max_zoom}-wide"
     dataset = ROOT / version
     dataset.mkdir(parents=True, exist_ok=True)
     layers = [("plan", "Plan IGN", "GEOGRAPHICALGRIDSYSTEMS.PLANIGNV2", "png"),
@@ -73,13 +141,13 @@ def prepare(*, apply=False, max_zoom=16):
         layer_id, source_layer, extension, tile = job
         z,x,y = tile
         destination = dataset / layer_id / str(z) / str(x) / f"{y}.{extension}"
-        if destination.exists():
+        if valid_tile(destination):
             return destination.stat().st_size
         params = dict(SERVICE="WMTS", REQUEST="GetTile", VERSION="1.0.0", STYLE="normal", TILEMATRIXSET="PM",
                       TILEMATRIX=z, TILEROW=y, TILECOL=x, LAYER=source_layer,
                       FORMAT="image/png" if extension == "png" else "image/jpeg")
         content = fetch(WMTS+"?"+urlencode(params))
-        if not (content.startswith(b"\x89PNG") if extension == "png" else content.startswith(b"\xff\xd8")):
+        if not valid_image(content, extension):
             raise ValueError("Réponse IGN non reconnue comme image ; paquet non publié.")
         destination.parent.mkdir(parents=True, exist_ok=True)
         partial = destination.with_suffix(destination.suffix+".part")
@@ -94,7 +162,9 @@ def prepare(*, apply=False, max_zoom=16):
                 total += size
                 if total > 100*1024**2:
                     raise ValueError("Paquet supérieur à 100 Mo : préparation interrompue sans publication.")
-    (dataset / "commune.geojson").write_text(json.dumps(commune, ensure_ascii=False), encoding="utf-8")
+    boundary = dataset / "commune.geojson.part"
+    boundary.write_text(json.dumps(commune, ensure_ascii=False), encoding="utf-8")
+    boundary.replace(dataset / "commune.geojson")
     manifest = {"version": version, "prepared_at": datetime.now(timezone.utc).isoformat(), "bounds": bounds,"view_bounds":view_bounds,
         "source": WMTS, "commune_source": "https://geo.api.gouv.fr/communes/06161", "license": "Licence Ouverte 2.0",
         "layers": [{"id": key, "label": label, "url": f"{version}/{key}/{{z}}/{{x}}/{{y}}.{extension}",
@@ -108,7 +178,21 @@ def prepare(*, apply=False, max_zoom=16):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--apply", action="store_true")
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument("--apply", action="store_true")
+    modes.add_argument("--ensure", action="store_true")
+    parser.add_argument("--env-file", type=Path)
     parser.add_argument("--max-zoom", type=int, default=16)
     args = parser.parse_args()
-    print(json.dumps(prepare(apply=args.apply,max_zoom=args.max_zoom), ensure_ascii=False))
+    if args.env_file:
+        # Read only the map path. Never execute the service environment file.
+        for line in args.env_file.read_text(encoding="utf-8").splitlines():
+            key, sep, value = line.partition("=")
+            if sep and key.strip() == "NMP_CARTOGRAPHY_DIR":
+                paths = shlex.split(value)
+                if len(paths) > 1:
+                    parser.error("Répertoire cartographique ambigu.")
+                if paths and paths[0]:
+                    ROOT = Path(paths[0]).resolve()
+    result = ensure_maps(max_zoom=args.max_zoom) if args.ensure else prepare(apply=args.apply, max_zoom=args.max_zoom)
+    print(json.dumps(result, ensure_ascii=False))

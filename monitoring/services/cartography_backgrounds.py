@@ -9,8 +9,9 @@ def map_data_root() -> Path:
     return Path(os.environ.get("NMP_CARTOGRAPHY_DIR") or Path(__file__).resolve().parents[2] / ".map-data").resolve()
 
 
-def local_backgrounds() -> dict:
-    path = map_data_root() / "manifest.json"
+def local_backgrounds(root: Path | None = None) -> dict:
+    root = root or map_data_root()
+    path = root / "manifest.json"
     if not path.is_file():
         return {"backgrounds": []}
     try:
@@ -38,7 +39,7 @@ def local_backgrounds() -> dict:
             result["view_bounds"] = view
         if layers:
             relative = manifest["layers"][0]["url"].split("/",1)[0]+"/commune.geojson"
-            if (map_data_root() / relative).is_file():
+            if (root / relative).is_file():
                 result["boundary"] = {"url":"cartography-data/"+relative,"label":"Limite communale","color":"#e5641b"}
         return result
     except (ValueError, KeyError, TypeError, OSError):
