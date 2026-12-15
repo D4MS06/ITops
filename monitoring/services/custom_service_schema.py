@@ -190,6 +190,12 @@ def validate_record_values(*, fields: list[dict], values: dict[str, object], fil
     return cleaned
 
 
+def validate_record_patch(*, fields: list[dict], existing: dict, changes: dict) -> dict[str, str]:
+    """Validate the resulting record without rewriting fields outside the patch."""
+    validated = validate_record_values(fields=fields, values={**existing, **changes}, fill_defaults=False)
+    return retain_provided_record_values(values=changes, validated_values=validated)
+
+
 def retain_provided_record_values(*, values: dict[str, object], validated_values: dict[str, str]) -> dict[str, str]:
     """Keep only fields explicitly supplied by an update payload or import mapping."""
     provided_keys = set(values) if isinstance(values, dict) else set()

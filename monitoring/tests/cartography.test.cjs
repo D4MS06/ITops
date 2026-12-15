@@ -4,7 +4,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 
-function fixture(load, {missingCesium = false} = {}) {
+function fixture(load, {missingCesium = false, subscribe} = {}) {
     let viewer, picker;
     const previewState={};
     const node=()=>({value:'',hidden:false,disabled:false,textContent:'',events:{},addEventListener(k,fn){this.events[k]=fn;},removeEventListener(k){delete this.events[k];}});
@@ -27,7 +27,7 @@ function fixture(load, {missingCesium = false} = {}) {
     if(missingCesium)delete window.Cesium;
     vm.runInNewContext(fs.readFileSync(path.join(__dirname,'../web/shared_cartography.js'),'utf8'),{window,document:{currentScript:{src:'http://local/web/shared_cartography.js'},head:{append:node=>node.onerror?.()},createElement:()=>({remove(){},getContext:()=>({fillRect(){}}),toDataURL:()=>"data:image/png;base64,fixture"})},URL});
     const opened=[];
-    const controller=window.NMPSharedCartography.createController({root,load,openRecord(id){opened.push(id);},onInventory(){}});
+    const controller=window.NMPSharedCartography.createController({root,load,subscribe,openRecord(id){opened.push(id);},onInventory(){}});
     return {controller,get viewer(){return viewer;},get picker(){return picker;},previewState,root,opened,validate:window.NMPSharedCartography.validateCollection};
 }
 const feature=(id,x=7.13)=>({type:'Feature',id,geometry:{type:'Point',coordinates:[x,43.63]},properties:{record_id:id,label:id}});
@@ -40,6 +40,26 @@ test('missing server assets report dependency repair without blaming workstation
     assert.match(feedback,/ressources Cesium locales.*dépendances ITops/);
     assert.doesNotMatch(feedback,/install_cesium.ps1|WebGL/);
     f.controller.destroy();
+});
+
+test('module changes during a map load queue one refresh and unsubscribe on close',async()=>{
+    let notify, release, calls=0;
+    const f=fixture(async()=>{
+        calls++;
+        if(calls===2)await new Promise(resolve=>{release=resolve;});
+        return collection([feature(calls===3?'current':'old')]);
+    },{subscribe(fn){notify=fn;return ()=>{notify=null;};}});
+    await f.controller.ready;
+    const pending=notify();
+    notify();notify();
+    release();
+    await pending;
+    await new Promise(resolve=>setImmediate(resolve));
+    assert.equal(calls,3);
+    assert.equal(f.viewer.rows.has('current'),true);
+    assert.equal(f.viewer.zoomCalls,1);
+    f.controller.destroy();
+    assert.equal(notify,null);
 });
 
 test('refresh reconciles stable ids and positions without moving the camera; invalid replies retain the snapshot',async()=>{
@@ -81,6 +101,28 @@ test('destroying during a load prevents publishing into a removed workspace',asy
     let resolve;const f=fixture(()=>new Promise(r=>{resolve=r;}));
     await new Promise(r=>setImmediate(r));f.controller.destroy();resolve(collection([feature('late')]));await f.controller.ready;
     assert.equal(f.viewer.rows.size,0);assert.equal(f.viewer.destroyed,true);
+});
+
+test('refresh rebuilds the visible equipment index and keeps the active search', async()=>{
+    let data=collection([feature('a'),feature('b')]);
+    const f=fixture(async()=>data);
+    await f.controller.ready;
+    const search=f.root.querySelector('[name="map_search"]');
+    search.value='A';
+    search.events.input();
+    f.viewer.picked={id:{id:'b'}};
+    f.picker.handlers[1]({position:{x:1,y:2}});
+    assert.deepEqual(f.opened,[]);
+    data=collection([feature('b')]);
+    data.features[0].properties.label='Avenue 2';
+    data.features[0].properties.record_id='updated';
+    await f.controller.refresh();
+    assert.equal(f.viewer.rows.get('b').show,true);
+    f.picker.handlers[2]({endPosition:{x:1,y:2}});
+    assert.equal(f.previewState.record.title,'Avenue 2');
+    f.picker.handlers[1]({position:{x:1,y:2}});
+    assert.deepEqual(f.opened,['updated']);
+    f.controller.destroy();
 });
 
 test('equipment list filters names, focuses a marker and keeps non-geolocated records consultable',async()=>{

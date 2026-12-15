@@ -1253,6 +1253,7 @@ class MariaDBBootstrapper:
             )
 
         for column, sql_type in (("audit_comment", "TEXT NULL"), ("audit_request_id", "VARCHAR(64) NULL"),
+                                 ("audit_performed_by", "VARCHAR(160) NULL"),
                                  ("audit_local_date", "DATE NULL"), ("audit_recorded_at", "DATETIME NULL")):
             if not MariaDBBootstrapper._column_exists(conn, db_name=db_name,
                     table_name="custom_service_record_history", column_name=column):

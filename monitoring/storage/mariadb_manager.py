@@ -238,19 +238,30 @@ class MariaDBFileManager(ProviderRequestMixin):
         cursor.fetchone()
 
     @contextmanager
-    def record_automation_transaction(self, *, service_code: str, record_id: str, allow_missing: bool = False):
-        """Lock the active record and share one transaction with its automation actions."""
+    def record_automation_transaction(self, *, service_code: str, record_id: str | None = None,
+                                      allow_missing: bool = False, inventory_ids: list[str] | None = None):
+        """Lock one record or verify and lock the complete active module inventory."""
+        if (inventory_ids is None) == (record_id is None) or (inventory_ids is not None and allow_missing):
+            raise ValueError("Précisez une fiche ou un inventaire complet.")
         self._ensure_database()
         with self._lock, self._connect() as connection:
             try:
                 with connection.cursor() as cursor:
                     self._lock_unique_service(cursor, service_code)
-                    cursor.execute(
-                        "SELECT id FROM custom_service_records WHERE service_code=%s AND id=%s "
-                        "AND COALESCE(sync_status, 'active') <> 'trashed' FOR UPDATE",
-                        (service_code, record_id),
-                    )
-                    exists = cursor.fetchone() is not None
+                    if inventory_ids is not None:
+                        cursor.execute(
+                            "SELECT id FROM custom_service_records WHERE service_code=%s "
+                            "AND COALESCE(sync_status, 'active') <> 'trashed' ORDER BY id FOR UPDATE",
+                            (service_code,),
+                        )
+                        exists = sorted(inventory_ids) == sorted(str(row[0]) for row in cursor.fetchall())
+                    else:
+                        cursor.execute(
+                            "SELECT id FROM custom_service_records WHERE service_code=%s AND id=%s "
+                            "AND COALESCE(sync_status, 'active') <> 'trashed' FOR UPDATE",
+                            (service_code, record_id),
+                        )
+                        exists = cursor.fetchone() is not None
                 if exists or allow_missing:
                     # A request-local view also binds repositories created by _init_repositories.
                     store = copy(self)
@@ -6007,7 +6018,9 @@ class MariaDBFileManager(ProviderRequestMixin):
         history_changed_at: str = "",
         history_changed_at_by_field: dict[str, str] | None = None,
         force_history_fields: list[str] | None = None,
+        individual_controls: dict[str, str] | None = None,
         history_comment: str = "",
+        audit_performed_by: str = "",
         history_request_id: str = "",
         sync_source_kind: str = "",
         sync_target_kind: str = "",
@@ -6023,10 +6036,10 @@ class MariaDBFileManager(ProviderRequestMixin):
         service = self.get_custom_service(code=normalized_code)
         if force_history_fields:
             from monitoring.services.module_views import eligible_fields
-            allowed = {f["field_key"] for f in eligible_fields((service or {}).get("fields", [])) if f.get("field_kind") == "list"}
+            allowed = {f["field_key"] for f in eligible_fields((service or {}).get("fields", []), "audits")}
             if (not record_history or change_source != "audit" or len(force_history_fields) != 1
                     or any(key not in allowed for key in force_history_fields)
-                    or not re.fullmatch(r"[0-9a-f]{32}", history_request_id) or len(history_comment) > 4000):
+                    or not re.fullmatch(r"[0-9a-f]{32}", history_request_id) or len(history_comment) > 4000 or len(audit_performed_by) > 160):
                 raise ValueError("Contrôle de champ invalide.")
         from monitoring.services.cartography import normalize_gps_record_values
         values = normalize_gps_record_values((service or {}).get("fields", []), values)
@@ -6064,7 +6077,7 @@ class MariaDBFileManager(ProviderRequestMixin):
                         cursor.execute("SELECT id FROM custom_service_record_history WHERE service_code=%s AND audit_request_id=%s LIMIT 1",
                                        (normalized_code, history_request_id))
                         if cursor.fetchone():
-                            raise ValueError("Ce contrôle a déjà été enregistré. Actualisez la vue avant un nouveau passage.")
+                            raise ValueError("Ce contrôle a déjà été enregistré. Actualisez l’activité avant un nouveau passage.")
                     if existing:
                         self.require_no_sending_record_reminder(module_code=normalized_code, record_id=normalized_record_id, cursor=cursor)
                     if normalized_code == "demandes_de_devis" and existing:
@@ -6130,42 +6143,53 @@ class MariaDBFileManager(ProviderRequestMixin):
                                 normalized_code,
                             ),
                         )
+                    if individual_controls:
+                        from monitoring.services.module_views import individual_controls as resolve_controls
+                        if (change_source != "manual" or force_history_fields or not existing
+                                or individual_controls != resolve_controls(service, old_values, values or {})):
+                            raise ValueError("Le suivi de la fiche a changé. Rechargez le module.")
                     history_events = build_field_history_events(
                         fields=list((service or {}).get("fields") or []),
                         old_values=old_values,
                         new_values=values or {},
-                        force_fields=force_history_fields,
+                        force_fields=force_history_fields or list(individual_controls or {}),
                     )
                     history_dates_by_field = {
                         str(key or "").strip(): self._normalize_custom_service_history_changed_at(str(value or ""))
                         for key, value in dict(history_changed_at_by_field or {}).items()
                         if str(key or "").strip() and str(value or "").strip()
                     }
-                    if record_history and history_events:
+                    if (record_history or individual_controls) and history_events:
+                        history_rows = []
+                        for event in history_events:
+                            # Only the controlled field owns the audit ID, even when the comment is tracked.
+                            individual = event["field_key"] in (individual_controls or {})
+                            is_control = individual or event["field_key"] in (force_history_fields or ())
+                            if not record_history and not is_control:
+                                continue
+                            history_rows.append((
+                                normalized_code,
+                                normalized_record_id,
+                                str(event.get("field_key") or ""),
+                                str(event.get("old_value") or ""),
+                                str(event.get("new_value") or ""),
+                                history_dates_by_field.get(str(event.get("field_key") or ""), history_changed_at_iso),
+                                str(changed_by or "").strip(),
+                                "manual" if force_history_fields and not is_control else str(change_source or "").strip()[:64],
+                                (individual_controls[event["field_key"]] if individual else history_comment) if is_control else None,
+                                history_request_id if is_control and not individual else None,
+                                self._audit_local_date(history_changed_at_iso) if is_control else None,
+                                now_iso if is_control else None,
+                                (audit_performed_by.strip() or None) if is_control else None,
+                            ))
                         cursor.executemany(
                             """
                             INSERT INTO custom_service_record_history(
                                 service_code, record_id, field_key, old_value, new_value, changed_at, changed_by, change_source,
-                                audit_comment, audit_request_id, audit_local_date, audit_recorded_at
-                            ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                                audit_comment, audit_request_id, audit_local_date, audit_recorded_at, audit_performed_by
+                            ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
                             """,
-                            [
-                                (
-                                    normalized_code,
-                                    normalized_record_id,
-                                    str(event.get("field_key") or ""),
-                                    str(event.get("old_value") or ""),
-                                    str(event.get("new_value") or ""),
-                                    history_dates_by_field.get(str(event.get("field_key") or ""), history_changed_at_iso),
-                                    str(changed_by or "").strip(),
-                                    str(change_source or "").strip()[:64],
-                                    history_comment if force_history_fields else None,
-                                    history_request_id if force_history_fields else None,
-                                    self._audit_local_date(history_changed_at_iso) if force_history_fields else None,
-                                    now_iso if force_history_fields else None,
-                                )
-                                for event in history_events
-                            ],
+                            history_rows,
                         )
                     if children is not None:
                         cursor.execute("DELETE FROM custom_service_children WHERE record_id = %s", (normalized_record_id,))
@@ -6371,6 +6395,8 @@ class MariaDBFileManager(ProviderRequestMixin):
                 continue
         try:
             parsed = dt.datetime.fromisoformat(raw.replace("Z", "+00:00"))
+            if parsed.tzinfo is not None:
+                parsed = parsed.astimezone(dt.timezone.utc)
             return parsed.replace(tzinfo=None).strftime("%Y-%m-%d %H:%M:%S")
         except ValueError as exc:
             raise ValueError("Date d'historique invalide.") from exc
@@ -6381,48 +6407,64 @@ class MariaDBFileManager(ProviderRequestMixin):
         return dt.datetime.fromisoformat(changed_at).replace(tzinfo=dt.timezone.utc).astimezone(ZoneInfo("Europe/Paris")).date().isoformat()
 
     def query_custom_service_record_history(self, *, service_code: str, field_key: str, audits_only: bool,
+            result_filter: str = "",
             group_by: str = "week_author", search: str = "", author: str = "", date_from: str = "",
             date_to: str = "", limit: int = 50, offset: int = 0) -> dict:
         """Paginated common history projection; audits are explicit observations, including unchanged states."""
         safe_limit, safe_offset = max(1, min(int(limit), 500)), max(0, int(offset))
         local_date = "COALESCE(h.audit_local_date, DATE(h.changed_at))"
         week = f"DATE_SUB({local_date}, INTERVAL WEEKDAY({local_date}) DAY)"
-        clauses = ["h.service_code=%s", "h.field_key=%s", "h.change_source='audit'" if audits_only else "BINARY h.old_value<>BINARY h.new_value"]
+        clauses = ["h.service_code=%s", "h.field_key=%s", "h.audit_local_date IS NOT NULL" if audits_only else "BINARY h.old_value<>BINARY h.new_value"]
         params = [service_code, field_key]
+        if result_filter == "changed":
+            clauses.append("BINARY h.old_value<>BINARY h.new_value")
+        elif result_filter == "unchanged":
+            clauses.append("BINARY h.old_value=BINARY h.new_value")
+        if result_filter in {"all", "changed", "unchanged"}:
+            if group_by == "week_author" and not author:
+                clauses.append("COALESCE(h.changed_by,'')=''")
+            group_by = "none"
         for value, clause in ((author, "h.changed_by=%s"), (date_from, f"{local_date}>=%s"), (date_to, f"{local_date}<=%s")):
             if value:
                 clauses.append(clause)
                 params.append(value)
         if search:
-            clauses.append("(i.label_value LIKE %s OR h.record_id LIKE %s OR h.audit_comment LIKE %s)")
-            params.extend([f"%{search}%"] * 3)
+            clauses.append("(i.label_value LIKE %s OR h.record_id LIKE %s OR h.audit_comment LIKE %s OR h.audit_performed_by LIKE %s)")
+            params.extend([f"%{search}%"] * 4)
         source = ("FROM custom_service_record_history h LEFT JOIN custom_service_record_index i "
                   "ON i.record_id=h.record_id AND i.service_code=h.service_code WHERE " + " AND ".join(clauses))
         with self._lock:
             self._ensure_database()
             with self._connect() as conn, conn.cursor() as cursor:
-                cursor.execute("SELECT COUNT(*) " + source, params)
-                total = int(cursor.fetchone()[0])
-                cursor.execute(f"SELECT h.id,h.record_id,COALESCE(NULLIF(i.label_value,''),h.record_id),h.old_value,h.new_value,"
-                    f"h.changed_at,h.changed_by,COALESCE(h.audit_comment,''),{week},h.audit_recorded_at " + source +
-                    " ORDER BY h.changed_at DESC,h.id DESC LIMIT %s OFFSET %s", [*params, safe_limit, safe_offset])
-                rows = cursor.fetchall()
+                rows, total = [], 0
+                if result_filter != "summary":
+                    cursor.execute("SELECT COUNT(*) " + source, params)
+                    total = int(cursor.fetchone()[0])
+                    cursor.execute(f"SELECT h.id,h.record_id,COALESCE(NULLIF(i.label_value,''),h.record_id),h.old_value,h.new_value,"
+                        f"h.changed_at,h.changed_by,COALESCE(h.audit_comment,''),{week},h.audit_recorded_at,COALESCE(h.audit_performed_by,'') " + source +
+                        " ORDER BY h.changed_at DESC,h.id DESC LIMIT %s OFFSET %s", [*params, safe_limit, safe_offset])
+                    rows = cursor.fetchall()
                 groups = []
                 if group_by != "none":
                     by_author = "h.changed_by" if group_by == "week_author" else "''"
-                    cursor.execute(f"SELECT {week},{by_author},COUNT(*),SUM(BINARY h.old_value<>BINARY h.new_value) " + source +
+                    dates = f"GROUP_CONCAT(DISTINCT {local_date} ORDER BY {local_date})" if audits_only and result_filter == "summary" else "NULL"
+                    cursor.execute(f"SELECT {week},{by_author},COUNT(*),SUM(BINARY h.old_value<>BINARY h.new_value),{dates} " + source +
                         f" GROUP BY {week}" + (",h.changed_by" if group_by == "week_author" else "") + " ORDER BY 1 DESC,2 LIMIT 5001", params)
                     groups = cursor.fetchall()
+                    if result_filter == "summary":
+                        total = sum(int(group[2]) for group in groups)
                     if len(groups) > 5000:
                         raise ValueError("Trop de semaines à afficher : réduisez la période.")
         return {"total": total, "limit": safe_limit, "offset": safe_offset,
             "items": [{"id": str(key), "record_id": str(record), "record_label": str(label),
                        "old_value": str(old), "new_value": str(new), "changed_at": str(when),
                        "changed_by": str(actor), "audit_comment": str(note), "week": str(start),
-                       "recorded_at": str(recorded or "")} for key,record,label,old,new,when,actor,note,start,recorded in rows],
+                       "recorded_at": str(recorded or ""), "audit_performed_by": str(performer)}
+                      for key,record,label,old,new,when,actor,note,start,recorded,performer in rows],
             "groups": [{"id": f"{start}:{actor}", "week": str(start), "changed_by": str(actor),
-                        "total": int(count), "changes": int(changes), "unchanged": int(count)-int(changes)}
-                       for start,actor,count,changes in groups]}
+                        "total": int(count), "changes": int(changes), "unchanged": int(count)-int(changes),
+                        **({"audit_dates": dates.split(",")} if dates else {})}
+                       for start,actor,count,changes,dates in groups]}
 
     def list_custom_service_record_history(
         self,
@@ -6514,32 +6556,38 @@ class MariaDBFileManager(ProviderRequestMixin):
         placeholders = ",".join(["%s"] * len(ids))
         cursor.execute(
             f"""
-            SELECT h.record_id, h.field_key, h.old_value, h.new_value, h.changed_at, h.changed_by, h.change_source
-            FROM custom_service_record_history h
-            JOIN (
-                SELECT record_id, field_key, MAX(id) AS latest_id
+            SELECT ranked.record_id, ranked.field_key, changed.old_value, changed.new_value,
+                   changed.changed_at, changed.changed_by, changed.change_source,
+                   audit.audit_local_date, COALESCE(NULLIF(audit.audit_performed_by, ''), audit.changed_by),
+                   audit.audit_comment, changed.audit_local_date
+            FROM (
+                SELECT record_id, field_key, id, audit_local_date,
+                       MAX(CASE WHEN BINARY old_value <> BINARY new_value THEN id END)
+                           OVER (PARTITION BY record_id, field_key) AS change_id,
+                       ROW_NUMBER() OVER (PARTITION BY record_id, field_key
+                           ORDER BY audit_local_date DESC, changed_at DESC, id DESC) AS position_in_field
                 FROM custom_service_record_history
                 WHERE service_code = %s AND record_id IN ({placeholders})
-                GROUP BY record_id, field_key
-            ) latest ON latest.latest_id = h.id
-            ORDER BY h.record_id, h.field_key
+            ) ranked
+            LEFT JOIN custom_service_record_history changed ON changed.id = ranked.change_id
+            LEFT JOIN custom_service_record_history audit ON audit.id = ranked.id AND ranked.audit_local_date IS NOT NULL
+            WHERE ranked.position_in_field = 1
             """,
             [normalized_code, *ids],
         )
-        rows = cursor.fetchall()
         summary: dict[str, dict[str, dict[str, str]]] = {}
-        for record_id, field_key, old_value, new_value, changed_at, changed_by, change_source in rows:
-            record_key = str(record_id or "")
-            field = str(field_key or "")
-            if not record_key or not field:
+        for record_id, field_key, old, new, when, actor, source, inspection, performer, note, change_day in cursor.fetchall():
+            if not record_id or not field_key:
                 continue
-            summary.setdefault(record_key, {})[field] = {
-                "old_value": str(old_value or ""),
-                "new_value": str(new_value or ""),
-                "changed_at": str(changed_at or ""),
-                "changed_by": str(changed_by or ""),
-                "change_source": str(change_source or ""),
-            }
+            entry = summary.setdefault(str(record_id), {}).setdefault(str(field_key), {})
+            if when:
+                entry.update(old_value=str(old or ""), new_value=str(new or ""), changed_at=str(when),
+                             changed_by=str(actor or ""), change_source=str(source or ""))
+                if change_day:
+                    entry["change_local_date"] = str(change_day)
+            if inspection:
+                entry.update(last_audit_date=str(inspection), last_audit_performer=str(performer or ""),
+                             last_audit_comment=str(note or ""))
         return summary
 
     def delete_custom_service_record(self, *, service_code: str, record_id: str, changed_by: str = "") -> int:

@@ -2572,6 +2572,7 @@
         panel.setAttribute("aria-modal", "true");
         panel.setAttribute("tabindex", "-1");
         panel.style.width = requestedWidth;
+        if (options.sheetWidth) panel.style.setProperty("--sheet-width", options.sheetWidth);
         head.className = "app-modal-head";
         title.textContent = String(options.title || "");
         closeButton.className = "toolbar-btn";
@@ -2719,7 +2720,10 @@
         const constraints = ["min", "max", "step", "minlength", "maxlength", "pattern", "autocomplete", "placeholder", "inputmode", "accept"]
             .filter(name => spec[name] !== undefined).map(name => ` ${name}="${attr(spec[name])}"`).join("");
         const listId = spec.suggestions && ["email", "text", "search"].includes(kind) ? attr(id + "-suggestions") : "";
-        const attrs = `id="${attr(id)}" name="${attr(key)}"${listId ? ` aria-controls="${listId}"` : ""} aria-describedby="${attr(describedBy)}"${error ? ' aria-invalid="true"' : ""}${required ? " required" : ""}${extra}${constraints}`;
+        const treeCell = spec.treeCell === true && ["select", "text", "date", "url", "number"].includes(kind);
+        const attrs = treeCell
+            ? `class="no-code-inline-edit-control" aria-label="${attr(label)}"${required ? " required" : ""}${extra}${constraints}`
+            : `id="${attr(id)}" name="${attr(key)}"${listId ? ` aria-controls="${listId}"` : ""} aria-describedby="${attr(describedBy)}"${error ? ' aria-invalid="true"' : ""}${required ? " required" : ""}${extra}${constraints}`;
         const readonlyControl = readOnly && ["select", "checkbox", "color"].includes(kind);
         const disabledAttr = disabled || readonlyControl ? " disabled" : "";
         const mirror = readonlyControl && !disabled ? `<input type="hidden" name="${attr(key)}" value="${attr(kind === "checkbox" ? Boolean(checked) : value)}">` : "";
@@ -2736,6 +2740,7 @@
             }).join("")}</select>`
             : kind === "textarea" ? `<textarea ${attrs}${disabledAttr}${readOnly ? " readonly" : ""}>${escape(value)}</textarea>`
             : `<input ${kind === "color" ? 'class="shared-color-native" ' : ""}type="${attr(type)}" ${attrs}${type === "file" ? "" : ` value="${attr(value)}"`}${disabledAttr}${readOnly ? " readonly" : ""}>`;
+        if (treeCell) return input;
         if (kind === "color") {
             const color = window.NMPSharedIcons.color(value, "#64748b");
             const palette = COLOR_PRESETS.map(([color, name]) => createActionButtonMarkup({
@@ -4003,9 +4008,9 @@
         const primary=card.primaryAction;
         const navigation=primary?` data-dashboard-primary-action="${defaultEscape(primary.id)}" role="link" tabindex="${card.disabled?-1:0}" aria-disabled="${Boolean(card.disabled)}" aria-label="${defaultEscape(primary.label || card.title || id)}"`:'';
         return `<article class="dash-card panel shared-overview-card${card.disabled ? ' module-ghost' : ' clickable'}" data-dashboard-card-id="${defaultEscape(id)}"${navigation}${data}${/^#[\da-f]{6}$/i.test(card.color || "") ? ` style="--dashboard-module-color:${card.color}"` : ""}>
-            <div class="shared-overview-card-heading"><div><h2 class="dash-card-title" title="${defaultEscape(card.title || id)}">${defaultEscape(card.title || id)}</h2><p class="dash-card-sub">${defaultEscape(card.description || "")}</p></div>${card.visualMarkup || ""}</div>
+            <div class="shared-overview-card-heading"><div><h2 class="dash-card-title" title="${defaultEscape(card.title || id)}">${defaultEscape(card.title || id)}</h2><p class="dash-card-sub" title="${defaultEscape(card.description || "")}">${defaultEscape(card.description || "")}</p></div>${card.visualMarkup || ""}</div>
             <div class="shared-overview-metrics"><div class="shared-overview-totals">${metrics.filter(metric=>!metric.action).map(metric=>
-                `<p class="shared-overview-metric" data-metric-status="${defaultEscape(metric.status)}"><strong>${defaultEscape(metric.text)}</strong><span>${defaultEscape(metric.label || "")}</span></p>`
+                `<p class="shared-overview-metric" data-metric-status="${defaultEscape(metric.status)}"><strong>${defaultEscape(metric.text)}</strong><span title="${defaultEscape(metric.label || "")}">${defaultEscape(metric.label || "")}</span></p>`
             ).join('')}</div><div class="shared-overview-shortcuts">${metrics.filter(metric=>metric.action).map(metric => {
                 const label = `${metric.text} ${metric.label || ""}`.trim();
                 return action({ id: metric.action, label, title: `${card.title || id} : ${label}`, ariaLabel: `${card.title || id} : ${label}`, compact:true, disabled: card.disabled || metric.disabled || metric.status !== "ready", primary: metric.attention && metric.value > 0 });

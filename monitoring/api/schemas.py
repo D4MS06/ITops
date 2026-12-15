@@ -578,8 +578,24 @@ class CustomServiceRecordChildResponse(BaseModel):
     sort_order: int = 0
 
 
+class ModuleAuditItem(BaseModel):
+    record_id: str = Field(min_length=1, max_length=128)
+    version_token: str = Field(min_length=1, max_length=128)
+    value: str = Field(min_length=1)
+    comment: str = Field(default="", max_length=4000)
+    request_id: str = Field(min_length=1, max_length=64)
+
+
+class ModuleAuditBatch(BaseModel):
+    comment_field_key: str = Field(default="", max_length=128)
+    performed_by: str = Field(default="", max_length=160)
+    history_changed_at: str = Field(min_length=1, max_length=64)
+    items: list[ModuleAuditItem] = Field(min_length=1)
+
+
 class CustomServiceRecordUpsertRequest(BaseModel):
     audit_view_id: str = Field(default="", max_length=64)
+    audit_performed_by: str = Field(default="", max_length=160)
     audit_comment: str = Field(default="", max_length=4000)
     audit_request_id: str = Field(default="", max_length=64)
     values: dict[str, str] = Field(default_factory=dict)

@@ -31,8 +31,11 @@ test('inventory controls show escaped labels and submit stable entity codes', ()
     }
     const column = { field_key: 'entite', kind: 'list', options: 'ecole,mairie', option_labels: { ecole: 'École <primaire>' } };
     const inline = scope.buildNoCodeInlineRecordControl({}, column, 'ecole');
-    assert.match(inline, /value="ecole" selected>École &lt;primaire>/);
-    assert.doesNotMatch(inline, /<primaire>/);
+    assert.match(inline, /value="ecole" selected>École &lt;primaire&gt;/);
+    assert.doesNotMatch(inline, /<primaire>|shared-field-label|data-field-error/);
+    assert.match(inline, /aria-label="Modifier entite"/);
+    assert.match(inline, /data-no-code-inline-field="entite"/);
+    assert.match(inline, /data-original-value="ecole"/);
     const batch = scope.buildNoCodeBatchFieldUpdateMarkup({ column, selectedRows: [{ id: 'one' }] });
     assert.match(batch, /value="ecole">École &lt;primaire>/);
     assert.equal(scope.formatNoCodeRecordDisplayValue('ecole', column), 'École <primaire>');

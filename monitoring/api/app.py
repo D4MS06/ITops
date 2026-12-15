@@ -25,6 +25,7 @@ from datetime import datetime, timedelta, timezone
 from queue import Empty, Queue
 from contextlib import asynccontextmanager, nullcontext, suppress
 from dataclasses import dataclass
+from copy import copy
 from pathlib import Path
 from typing import Callable, Optional
 import threading
@@ -129,6 +130,7 @@ from monitoring.api.schemas import (
     BootstrapPasswordRequest,
     CustomServiceRecordResponse,
     CustomServiceRecordUpsertRequest,
+    ModuleAuditBatch,
     CustomServiceResponse,
     CustomServiceDeleteImpactResponse,
     CustomServiceRelationImpactResponse,
@@ -262,6 +264,7 @@ from monitoring.services.custom_service_schema import (
     normalize_service_code,
     normalize_service_fields,
     retain_provided_record_values,
+    validate_record_patch,
     retain_values_for_missing_record_fields,
     validate_record_values,
 )
@@ -11480,7 +11483,7 @@ def _register_admin_routes(app: FastAPI, get_services, require_session) -> None:
 
     @app.get("/admin/custom-services/{service_code}/views/{view_id}")
     def get_custom_service_view(service_code: str, view_id: str, response: Response,
-            search: str = "", author: str = "", date_from: str = "", date_to: str = "",
+            result_filter: str = "", search: str = "", author: str = "", date_from: str = "", date_to: str = "",
             limit: int = 50, offset: int = 0,
             api: ApiServices = Depends(get_services), session=Depends(require_session)):
         from monitoring.services.module_views import load_view
@@ -11488,7 +11491,7 @@ def _register_admin_routes(app: FastAPI, get_services, require_session) -> None:
         require_custom_service_permission(api=api, session=session, service_code=service["code"], permission="read")
         response.headers["Cache-Control"] = "no-store"
         try:
-            return load_view(api.logs, service, view_id, search=search[:200], author=author[:191],
+            return load_view(api.logs, service, view_id, result_filter=result_filter, search=search[:200], author=author[:191],
                              date_from=date_from, date_to=date_to, limit=limit, offset=offset)
         except ValueError as exc:
             raise HTTPException(422, str(exc)) from exc
@@ -12115,6 +12118,47 @@ def _register_admin_routes(app: FastAPI, get_services, require_session) -> None:
         return CustomServiceRecordResponse(**_custom_service_record_response(api, rows[0],service_code=code,
             credentials_enabled=bool(service.get("credentials_enabled")),include_credentials=False))
 
+    @app.post("/admin/custom-services/{service_code}/views/{view_id}/audits")
+    def save_module_audits(service_code: str, view_id: str, payload: ModuleAuditBatch,
+                           api: ApiServices = Depends(get_services), session=Depends(require_session)):
+        from monitoring.services.module_views import AuditInventoryConflict, save_audit_batch
+        service = _get_custom_service_or_404(api, service_code)
+        for permission in ("read", "update"):
+            require_custom_service_permission(api=api, session=session, service_code=service["code"], permission=permission)
+
+        batch_api = copy(api)
+        locked_service = None
+
+        def save_item(store, field_key, item):
+            nonlocal locked_service
+            if locked_service is None:
+                # The inventory transaction holds the module lock for the entire batch.
+                batch_api.logs = store
+                locked_service = _get_custom_service_or_404(batch_api, service_code)
+            values = {field_key: item.value}
+            if payload.comment_field_key:
+                values[payload.comment_field_key] = item.comment.strip()
+            request = CustomServiceRecordUpsertRequest(
+                values=values, version_token=item.version_token, audit_view_id=view_id,
+                audit_comment=item.comment.strip(), audit_request_id=item.request_id, audit_performed_by=payload.performed_by,
+                history_changed_at=payload.history_changed_at, confirm_history_changes=True,
+            )
+            row = _update_service_record(
+                service_code, item.record_id, request, batch_api, session, locked_service=locked_service,
+            )
+            return {"id": item.record_id, "version_token": _custom_service_record_version_token(row),
+                    "value": row["values"].get(field_key, ""),
+                    "comment": row["values"].get(payload.comment_field_key, "") if payload.comment_field_key else ""}
+
+        try:
+            return {"items": save_audit_batch(
+                api.logs, service, view_id, payload.items, save_item, comment_key=payload.comment_field_key,
+            )}
+        except AuditInventoryConflict as exc:
+            raise HTTPException(409, str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
+
     @app.put("/admin/custom-services/{service_code}/records/{record_id}", response_model=CustomServiceRecordResponse)
     def update_admin_custom_service_record(
         service_code: str,
@@ -12123,23 +12167,26 @@ def _register_admin_routes(app: FastAPI, get_services, require_session) -> None:
         api: ApiServices = Depends(get_services),
         session=Depends(require_session),
     ) -> CustomServiceRecordResponse:
+        return _update_service_record(service_code, record_id, payload, api, session)
+
+    def _update_service_record(service_code, record_id, payload, api, session, *, locked_service=None):
         saver = getattr(api.logs, "save_custom_service_record", None)
         lister = getattr(api.logs, "list_custom_service_records", None)
         if not callable(saver) or not callable(lister):
             raise HTTPException(status_code=status.HTTP_501_NOT_IMPLEMENTED, detail="Gestion des donnees service indisponible.")
-        service = _get_custom_service_or_404(api, service_code)
+        service = locked_service if locked_service is not None else _get_custom_service_or_404(api, service_code)
         normalized_service_code = str(service.get("code") or service_code)
         require_custom_service_permission(api=api, session=session, service_code=normalized_service_code, permission="update")
         audit = {}
         if payload.audit_view_id:
             from monitoring.services.module_views import audit_options
             try:
-                audit = audit_options(service, payload)
+                audit = audit_options(service, payload, complete_batch=locked_service is not None)
             except ValueError as exc:
                 raise HTTPException(422, str(exc)) from exc
         credentials_enabled = bool(service.get("credentials_enabled", False))
         include_credentials = can_view_custom_service_credentials(api=api, session=session, service_code=normalized_service_code)
-        rows = lister(service_code=normalized_service_code)
+        rows = lister(service_code=normalized_service_code, record_id=record_id)
         existing = next((row for row in rows if str(row.get("id") or "") == str(record_id or "")), None)
         if existing is None:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Fiche introuvable.")
@@ -12158,7 +12205,11 @@ def _register_admin_routes(app: FastAPI, get_services, require_session) -> None:
                     detail="L'identifiant Active Directory est gere par la synchronisation et ne peut pas etre modifie.",
                 )
         try:
-            normalized_values = validate_record_values(fields=service_fields, values=dict(payload.values or {}), fill_defaults=False)
+            if audit:
+                normalized_values = validate_record_patch(fields=service_fields, existing=existing.get("values") or {},
+                                                          changes=payload.values)
+            else:
+                normalized_values = validate_record_values(fields=service_fields, values=dict(payload.values or {}), fill_defaults=False)
             normalized_values.update(
                 _extract_custom_service_credential_values(
                     dict(payload.values or {}),
@@ -12177,10 +12228,22 @@ def _register_admin_routes(app: FastAPI, get_services, require_session) -> None:
         if credentials_enabled and submitted_credential_keys.intersection(dict(payload.values or {})):
             require_custom_service_permission(api=api, session=session, service_code=normalized_service_code, permission="credentials_manage")
         _validate_custom_service_conditional_rules(service, merged_values)
+        from monitoring.services.module_views import individual_controls, validate_observation_time
+        observations = {} if audit else individual_controls(service, existing.get("values") or {}, merged_values)
+        history_options = audit
+        if observations:
+            if payload.history_changed_at:
+                try:
+                    validate_observation_time(payload.history_changed_at)
+                except ValueError as exc:
+                    raise HTTPException(422, str(exc)) from exc
+            history_options = {"individual_controls": observations,
+                               "audit_performed_by": payload.audit_performed_by.strip()}
         history_events = build_field_history_events(
             fields=service_fields,
             old_values=dict(existing.get("values") or {}),
             new_values=merged_values,
+            force_fields=audit.get("force_history_fields"),
         )
         skip_history_changes = bool(payload.skip_history_changes)
         if history_events and not bool(payload.confirm_history_changes) and not skip_history_changes:
@@ -12210,7 +12273,9 @@ def _register_admin_routes(app: FastAPI, get_services, require_session) -> None:
         resolved = None
         if normalized_service_code == "emails" and not audit:
             completion = mail_completion_action(old_status, new_status)
-        with record_write_transaction(api.logs, service=service, record_id=record_id, force=bool(audit or completion)) as store:
+        transaction = nullcontext(api.logs) if locked_service is not None else record_write_transaction(
+            api.logs, service=service, record_id=record_id, force=bool(audit or observations or completion))
+        with transaction as store:
             if store is None:
                 raise HTTPException(404, "Fiche introuvable.")
             if store is not api.logs:
@@ -12220,8 +12285,8 @@ def _register_admin_routes(app: FastAPI, get_services, require_session) -> None:
                 if audit:
                     try:
                         current_service = store.get_custom_service(code=normalized_service_code)
-                        audit = audit_options(current_service, payload)
-                        validate_record_values(fields=current_service.get("fields", []), values=payload.values, fill_defaults=False)
+                        history_options = audit_options(current_service, payload)
+                        validate_record_values(fields=current_service.get("fields", []), values=merged_values, fill_defaults=False)
                     except ValueError as exc:
                         raise HTTPException(422, str(exc)) from exc
             try:
@@ -12234,17 +12299,22 @@ def _register_admin_routes(app: FastAPI, get_services, require_session) -> None:
                     record_history=not skip_history_changes,
                     changed_by=session.subject,
                     history_changed_at=str(payload.history_changed_at or ""),
-                    **audit,
+                    **history_options,
                 )
             except ValueError as exc:
                 raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
             changed_key = next((str(event.get("field_key") or "") for event in history_events if str(event.get("old_value") or "") != str(event.get("new_value") or "")), "")
+            if not changed_key and observations:
+                changed_key = next((key for key in observations if existing["values"].get(key) != merged_values.get(key)), "")
             row = _execute_custom_service_automation_event(
                 store, service=service, record=row,
                 event={"type": "field_changed" if changed_key else "record_updated", "field_key": changed_key, "source": "audit" if audit else "manual", "updated_at": str(row.get("updated_at") or "")},
                 old_values=dict(existing.get("values") or {}), actor=session.subject,
                 authorize=lambda code, permission: require_custom_service_permission(api=api, session=session, service_code=code, permission=permission),
             )
+            if observations:
+                current, = store.list_custom_service_records(service_code=normalized_service_code, record_id=record_id)
+                row = {**row, "history_summary": current.get("history_summary", {})}
             if completion:
                 resolved = store.complete_provider_request_from_record(
                     record_id=record_id, action=completion, previous=existing["values"],
@@ -12272,6 +12342,8 @@ def _register_admin_routes(app: FastAPI, get_services, require_session) -> None:
                     reminder_due_at="",
                 )
         _sync_custom_service_date_notification_tasks(api, service=service, record=row)
+        if locked_service is not None:
+            return row
         return CustomServiceRecordResponse(
             **_custom_service_record_response(
                 api,

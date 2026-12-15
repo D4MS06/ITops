@@ -78,10 +78,10 @@
             </figure>
         </section>`;
     }
-    function createController({root, load, openRecord, onInventory}) {
+    function createController({root, load, openRecord, onInventory, subscribe}) {
         const ui = window.NMPSharedUi;
         const feedback = root.querySelector("[data-feedback]") || root.querySelector(".inventory-feedback");
-        let destroyed = false, viewer, picker, unregister, snapshot, selectedId, busy = false, C, preview, removeCameraListener, openingRecord = false;
+        let destroyed = false, viewer, picker, unregister, snapshot, selectedId, busy = false, pendingRefresh = false, C, preview, removeCameraListener, openingRecord = false;
         const entities = new Map();
         function pickEquipment(position, size = 3) {
             const hit = viewer.scene.pick(position,size,size);
@@ -120,11 +120,16 @@
         const search = root.querySelector('[name="map_search"]');
         const refreshButton = root.querySelector('[data-action="map:refresh"]');
         const setFeedback = (message, kind = "info") => ui.formControls.setFeedbackState(feedback, {message,kind});
-        const allItems = () => snapshot?.items || (snapshot?.features || []).map(f=>({id:f.id,...f.properties,location:"located"}));
-        const matchingItems = () => allItems().filter(item=>item.label.toLocaleLowerCase().includes(search.value.trim().toLocaleLowerCase()))
-            .sort((a,b)=>a.label.localeCompare(b.label,"fr",{numeric:true}));
+        const byLabel = new Intl.Collator("fr", {numeric:true});
+        const visibleItems = new Map();
+        let sortedItems = [];
+        function indexEquipment(data) {
+            const items = data.items ?? data.features.map(f=>({...f.properties,id:f.id,location:"located"}));
+            sortedItems = items.map(item=>({item, name:item.label.toLocaleLowerCase("fr")}))
+                .sort((a,b)=>byLabel.compare(a.item.label,b.item.label));
+        }
         const showSelection = () => {
-            const item = matchingItems().find(item=>item.id === selectedId);
+            const item = visibleItems.get(selectedId);
             const panel = root.querySelector("[data-map-selection]");
             panel.hidden = !item;
             root.querySelector("[data-map-label]").textContent = item ? `${item.label}${item.location === "missing" ? " — sans position GPS" : item.location === "invalid" ? " — position GPS invalide" : ""}` : "";
@@ -134,11 +139,16 @@
         };
         function filter() {
             preview?.hide();
-            const query = search.value.trim().toLocaleLowerCase();
-            for (const feature of snapshot?.features || []) entities.get(feature.id).show = feature.properties.label.toLocaleLowerCase().includes(query);
-            const items = matchingItems();
-            if (!items.some(item=>item.id === selectedId)) selectedId = undefined;
-            ui.shell.replaceContent(root.querySelector("[data-map-picker]"), equipmentField(items,selectedId));
+            const query = search.value.trim().toLocaleLowerCase("fr");
+            visibleItems.clear();
+            for (const {item, name} of sortedItems) {
+                const visible = name.includes(query);
+                const marker = entities.get(item.id);
+                if (marker && marker.show !== visible) marker.show = visible;
+                if (visible) visibleItems.set(item.id, item);
+            }
+            if (!visibleItems.has(selectedId)) selectedId = undefined;
+            ui.shell.replaceContent(root.querySelector("[data-map-picker]"), equipmentField([...visibleItems.values()],selectedId));
             showSelection(); viewer?.scene.requestRender();
         }
         function applyBackground(id) {
@@ -206,7 +216,8 @@
             } else home(true);
         }
         async function refresh() {
-            if (destroyed || busy || !viewer) return;
+            if (destroyed || !viewer) return;
+            if (busy) { pendingRefresh = true; return; }
             busy = true; refreshButton.disabled = true;
             setFeedback("Chargement des équipements…", "loading");
             try {
@@ -223,7 +234,10 @@
                         entities.set(feature.id, entity);
                     } else { entity.position = position; entity.label.text = feature.properties.label; entity.point.color = color; }
                 }
-                const first = !snapshot; snapshot = data; filter();
+                const first = !snapshot;
+                snapshot = data;
+                indexEquipment(data);
+                filter();
                 configureBackgrounds(data);
                 renderLegend();void configureBoundary(data);
                 const loaded = new Date(data.metadata.loaded_at);
@@ -236,7 +250,11 @@
                 }
             } catch (error) {
                 if (!destroyed) setFeedback(`${error.message}${snapshot ? ` Dernières données conservées (${snapshot.metadata.loaded_at}).` : ""}`, "error");
-            } finally { busy = false; if (!destroyed) refreshButton.disabled = false; }
+            } finally {
+                busy = false;
+                if (!destroyed) refreshButton.disabled = false;
+                if (pendingRefresh && !destroyed) { pendingRefresh = false; void refresh(); }
+            }
         }
         async function click(event) {
             const action = event.target.closest("[data-action]")?.dataset.action;
@@ -254,14 +272,11 @@
                 if (action === "map:home" || action === "map:oblique") home();
                 if (action === "map:vertical") defaultView();
                 if (action === "map:inventory") await onInventory();
-                if (action === "map:record") {
-                    const item = matchingItems().find(item=>item.id === selectedId);
-                    if (item) await consult(item.id);
-                }
+                if (action === "map:record") await consult(selectedId);
             } catch (error) { if (!destroyed) setFeedback(error.message, "error"); }
         }
         async function consult(id) {
-            const item = matchingItems().find(item=>item.id === id);
+            const item = visibleItems.get(id);
             if (!item || destroyed || openingRecord) return;
             openingRecord = true; preview?.hide();
             try { await openRecord(item.record_id); }
@@ -269,13 +284,18 @@
             finally { openingRecord = false; }
         }
         function hidePreview() { preview?.hide(); }
+        const unsubscribe = subscribe?.(refresh);
         function destroy() {
             if (destroyed) return;
             destroyed = true; boundarySequence++; root.removeEventListener("click", click); search.removeEventListener("input", filter);
             root.removeEventListener("change", selectEquipment);
             root.querySelector("[data-map-canvas]").removeEventListener("pointerleave", hidePreview);
             removeCameraListener?.(); removeImageryError?.(); preview?.destroy();
-            unregister?.(); picker?.destroy(); viewer?.destroy(); entities.clear();
+            unsubscribe?.(); unregister?.(); picker?.destroy(); viewer?.destroy();
+            entities.clear();
+            visibleItems.clear();
+            sortedItems = [];
+            snapshot = null;
         }
         unregister = ui.shell.registerViewDisposer(root, destroy);
         root.addEventListener("click", click); search.addEventListener("input", filter);
@@ -305,7 +325,7 @@
                 removeCameraListener = viewer.camera.moveStart.addEventListener(hidePreview);
                 picker.setInputAction(position=>{
                     const id = pickEquipment(position.endPosition,22);
-                    const item = allItems().find(item=>item.id === id);
+                    const item = visibleItems.get(id);
                     if (!item || !entities.get(id)?.show) {
                         if (!preview.containsPointer(position.endPosition)) hidePreview();
                         return;

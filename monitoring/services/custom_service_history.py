@@ -12,14 +12,13 @@ def build_field_history_events(
     new_source = new_values if isinstance(new_values, dict) else {}
     events: list[dict[str, str]] = []
     for field in list(fields or []):
-        if not bool((field or {}).get("track_history", False)):
-            continue
         field_key = str((field or {}).get("field_key") or "").strip()
-        if not field_key:
+        forced = field_key in (force_fields or ())
+        if not field_key or (not forced and not field.get("track_history")):
             continue
         old_value = str(old_source.get(field_key) or "")
         new_value = str(new_source.get(field_key) or "")
-        if old_value == new_value and field_key not in (force_fields or []):
+        if old_value == new_value and not forced:
             continue
         events.append(
             {

@@ -5,10 +5,11 @@ const path=require('node:path');
 const vm=require('node:vm');
 const {loadSharedUi}=require('./shared_ui_test_helpers.cjs');
 
-function api(){
+function api(setup=()=>{}){
  const window={},document={addEventListener(){}};
  loadSharedUi(window,document);
- vm.runInNewContext(fs.readFileSync(path.join(__dirname,'../web/shared_module_views.js'),'utf8'),{window,document});
+ setup(window.NMPSharedUi);
+ vm.runInNewContext(fs.readFileSync(path.join(__dirname,'../web/shared_module_views.js'),'utf8'),{window,document,crypto:require("node:crypto")});
  return window.NMPModuleViews;
 }
 
@@ -19,6 +20,16 @@ test('view editor offers tracked fields and never copies sensitive field definit
   {field_key:'untracked',label:'Not tracked',field_kind:'list',track_history:false},
  ],[{id:'weekly',label:'Audit <weekly>',source:'audits',field_key:'status'}]);
  assert.match(html,/Etat &lt;test&gt;/);
+ assert.match(html,/Activité 1/);
+ assert.match(html,/Nom de l’activité/);
+ assert.match(html,/Afficher cette activité dans le module/);
+ assert.match(html,/Retirer cette activité/);
+ assert.match(html,/Ajouter une activité liée/);
+ assert.doesNotMatch(html,/\bvues?\b/i);
+ assert.match(html,/value="untracked"/);
+ const history=api().editorMarkup([{field_key:'not_tracked',label:'Simple',field_kind:'list',track_history:false}],
+    [{id:'changes',label:'Historique',source:'history'}]);
+ assert.doesNotMatch(history,/value="not_tracked"/);
  assert.match(html,/Audit &lt;weekly&gt;/);
  assert.doesNotMatch(html,/NEVER-EXPOSE|INTERNAL-DEFAULT|api_token|<weekly>/);
  assert.match(html,/Par semaine et auteur/);
@@ -43,4 +54,76 @@ test('record views offer module fields without tracking and no audit-only settin
 
 test('view reader empty editor keeps existing configuration untouched',()=>{
  assert.equal(api().readEditor({querySelector:()=>null}),undefined);
+});
+
+test('audit table requires write access and creation enabled',()=>{
+ const views=api(), view={source:'audits',allow_create:true};
+ assert.match(views.markup(view,{canUpdate:true}),/data-audit-feedback/);
+ assert.doesNotMatch(views.markup(view),/data-audit-work/);
+ assert.doesNotMatch(views.markup({...view,allow_create:false},{canUpdate:true}),/data-audit-work/);
+});
+
+test('one batch includes unchanged records, modified statuses and comments, preserving drafts on cancel and conflict',async()=>{
+ const trees=[],listeners={},writes=[];
+ const views=api(ui=>{
+   ui.treeView.SharedTreeView=class {
+     constructor(options){trees.push(options);}
+     render(){} setFilters(){} destroy(){}
+   };
+   ui.shell.registerViewDisposer=()=>()=>{};
+   ui.formControls.setFeedbackState=()=>{};
+ });
+ const root={querySelector:()=>root,value:'',scrollIntoView(){},
+   addEventListener:(name,fn)=>{listeners[name]=fn;},removeEventListener(){}};
+ const service={fields:[{field_key:'status',label:'Statut',options:'OK,HS'}]};
+ const view={id:'audit',source:'audits',field_key:'status',allow_create:true};
+ let decision='cancel',conflict=true;
+ const controller=views.createController({root,service,view,canUpdate:true,
+   createRecordTree:options=>{trees.push({...options,getColumns:()=>options.adaptColumns([])});return {render(){},destroy(){}};},
+   loadAuditRecords:async()=>['a','b','c'].map(id=>({id,label:id,version_token:'v1',history_summary:{status:{last_audit_date:'2025-12-03'}},values:{status:'OK'}})),
+   formatDate:value=>value,
+   confirmAudit:async()=>({decision,changedAt:'2026-01-01T10:00:00Z'}),
+   saveBatch:async data=>{
+     writes.push(data);
+     if(conflict)throw Error('Conflit');
+     return {items:data.items.map(item=>({id:item.record_id,value:item.value,version_token:'v2'}))};
+   },
+   load:async()=>({items:[],groups:[],total:0})});
+ await controller.openAudit();
+ const tree=trees.at(-1),[a,b,c]=tree.getRows();
+ assert.equal(c.lastAuditDate,'2025-12-03');
+ const save=async()=>{
+   listeners.click({target:{closest:key=>key==='[data-mv-runtime]'?{dataset:{mvRuntime:'save-audit'}}:null}});
+   await new Promise(resolve=>setImmediate(resolve));
+ };
+ assert.equal(tree.rowActions,undefined);
+ assert.equal(a.value,'OK');
+ assert.match(tree.getColumns()[1].renderCell(a),/data-audit-id="a"/);
+ listeners.input({target:{dataset:{auditId:'b',auditPart:'note'},value:'test'}});
+ listeners.change({type:'change',target:{dataset:{auditId:'a',auditPart:'value'},value:'HS'}});
+ await save();
+ assert.equal(writes.length,0);
+ decision='history';
+ await save();
+ assert.equal(writes.length,1);
+ assert.equal(a.initial,'OK');
+ assert.equal(b.note,'test');
+ conflict=false;
+ await save();
+ assert.equal(writes.length,2);
+ assert.equal(writes[1].history_changed_at,'2026-01-01T10:00:00Z');
+ assert.equal(writes[1].items.length,3);
+ assert.equal(writes[1].items[2].record_id,'c');
+ assert.equal(writes[1].items[2].value,'OK');
+ assert.equal(c.lastAuditDate,'2026-01-01');
+ assert.equal(writes[1].items[0].value,'HS');
+ assert.equal(writes[1].items[1].comment,'test');
+ assert.equal(a.initial,'HS');
+ assert.equal(a.version_token,'v2');
+ assert.equal(b.note,'');
+ await save();
+ assert.equal(writes.length,3);
+ assert.equal(writes[2].items.length,3);
+ assert.notEqual(writes[2].items[2].request_id,writes[1].items[2].request_id);
+ controller.destroy();
 });

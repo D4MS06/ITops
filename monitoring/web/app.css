@@ -4010,10 +4010,10 @@ button.relation-summary-chip {
     min-width: 120px;
     min-height: 32px;
     padding: 6px 8px;
-    border: 1px solid color-mix(in srgb, var(--border-subtle) 86%, var(--accent) 14%);
+    border: 1px solid color-mix(in srgb, var(--line) 86%, var(--accent) 14%);
     border-radius: 6px;
-    background: var(--surface-main);
-    color: var(--text-main);
+    background: var(--tree-bg);
+    color: var(--tree-fg);
     font: inherit;
 }
 
@@ -5196,16 +5196,33 @@ html.network-equipment-embedded #detail-panel > .runtime-strip {
 .shared-overview-card-heading { display: flex; justify-content: space-between; align-items: center; gap: 10px; }
 .shared-overview-card-heading > div:not(.dash-card-visual) { flex: 1; min-width: 0; }
 .shared-overview-card .dash-card-title { margin: 0 0 8px; font-size: 1rem; line-height: 1.5rem; text-transform: none; letter-spacing: normal; white-space: nowrap; }
-.shared-overview-card .dash-card-sub { margin: 0; font-size: .85rem; }
+.shared-overview-card .dash-card-sub { margin: 0; font-size: .85rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .shared-overview-card .dash-card-visual { position: static; width: 30px; height: 30px; margin: 0; flex: 0 0 30px; }
 .shared-overview-card.system-module-card { padding-right: 22px; }
-.shared-overview-metrics { display: grid; align-content: start; gap: 6px; min-height: 64px; }
-.shared-overview-totals { display: flex; align-items: baseline; flex-wrap: wrap; gap: 10px; }
-.shared-overview-shortcuts { display: flex; flex-wrap: wrap; gap: 4px; }
-.shared-overview-card .shared-overview-shortcut { min-height: 26px; padding: 3px 7px; font-size: .72rem; line-height: 1.25; }
-.shared-overview-metric { display: flex; flex-direction: column; gap: 4px; margin: 0; }
-.shared-overview-metric strong { font-size: 1.5rem; }
-.shared-overview-metric span { color: var(--muted); font-size: .8rem; }
+/* Reserve the same space for totals with or without indicator shortcuts. */
+.shared-overview-metrics { display: grid; grid-template-columns: minmax(0, 1fr); block-size: 4rem; }
+.shared-overview-totals { display: flex; align-items: start; gap: 10px; }
+.shared-overview-metric { display: flex; flex-direction: column; gap: 4px; margin: 0; min-width: 0; }
+.shared-overview-metric strong { font-size: 1.5rem; line-height: 1.2; }
+.shared-overview-metric span {
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    overflow: hidden;
+    overflow-wrap: anywhere;
+    color: var(--muted);
+    font-size: .8rem;
+    line-height: 1.15;
+}
+.shared-overview-metrics:has(.shared-overview-shortcut) { grid-template-rows: 1.875rem 1fr; }
+.shared-overview-metrics:has(.shared-overview-shortcut) .shared-overview-metric {
+    flex-direction: row;
+    align-items: center;
+    gap: 8px;
+}
+.shared-overview-shortcuts { display: flex; align-items: start; gap: 4px; overflow-x: auto; scrollbar-width: thin; }
+.shared-overview-shortcuts:empty { display: none; }
+.shared-overview-card .shared-overview-shortcut { flex: none; white-space: nowrap; min-height: 26px; padding: 3px 7px; font-size: .72rem; line-height: 1.25; }
 .shared-overview-metric[data-metric-status="unavailable"] strong, .shared-overview-metric[data-metric-status="loading"] strong { font-size: 1rem; color: var(--muted); }
 .shared-overview-card-actions { margin-top: auto; padding-top: 8px; border-top: 1px solid var(--line); }
 .shared-overview-card [data-dashboard-card-action="favorite"] { margin-left: auto; }

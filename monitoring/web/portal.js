@@ -420,7 +420,7 @@ const NO_CODE_SERVICE_WIZARD_STEPS = [
     { value: 3, label: "Documents" },
     { value: 4, label: "Automatisations" },
     { value: 5, label: "Relations" },
-    { value: 6, label: "Vues liées" },
+    { value: 6, label: "Activités Liées" },
     { value: 7, label: "Recapitulatif" },
 ];
 const NO_CODE_CREDENTIAL_LOGIN_KEY = "device_login";
@@ -1212,9 +1212,43 @@ function consumeModalServiceDirty(serviceCode) {
     return dirty;
 }
 
-function markModalImpactedViewsDirty(serviceCode) {
+const moduleChanges = new EventTarget();
+let moduleChannel;
+try {
+    if (window.BroadcastChannel) moduleChannel = new BroadcastChannel("itops-module-changes");
+} catch { /* La synchronisation locale reste disponible en navigation restreinte. */ }
+
+async function refreshModuleInventory(context) {
+    const position = window.NMPSharedUi.shell.captureViewState(appModalBody);
+    await reloadNoCodeServiceRecordsPage(context);
+    if (state.noCodeServiceRecordContext === context && appModalBody.querySelector("#service-records-body")) {
+        window.NMPSharedUi.shell.restoreViewState(appModalBody, position);
+    }
+}
+
+moduleChannel?.addEventListener("message", ({data}) => {
+    if (!state.token || typeof data !== "string" || !findNoCodeService(data)) return;
+    markModalImpactedViewsDirty(data, false);
+    const context = state.noCodeServiceRecordContext;
+    if (context?.service?.code === data && appModalBody.querySelector("#service-records-body")) {
+        void refreshModuleInventory(context).catch(window.NMPSharedUi.dialogs.reportActionError);
+    }
+});
+
+function markModalImpactedViewsDirty(serviceCode, broadcast = true) {
     const code = normalizeNoCodeText(serviceCode).toLowerCase();
+    if (!code) return;
     markModalServiceDirty(code);
+    for (const snapshot of state.modalBackStack || []) {
+        if (snapshot.type === "service-records" && snapshot.noCodeServiceRecordContext?.service?.code === code) {
+            snapshot.reloadRecords = true;
+        }
+    }
+    for (const key of Object.keys(state.linkedRecordViewCache || {})) {
+        if (key.startsWith(code + ":")) delete state.linkedRecordViewCache[key];
+    }
+    moduleChanges.dispatchEvent(new Event(code));
+    if (broadcast) moduleChannel?.postMessage(code);
     if (["emails", "services", "utilisateurs"].includes(code)) {
         markModalDirectoryDirty();
     }
@@ -1338,6 +1372,11 @@ async function restoreModalBackSnapshot(snapshot) {
     state.noCodeRecordCreationContext = null;
     state.directoryInheritedModuleLinkContext = null;
     const type = String(snapshot?.type || "");
+    if (type === "module-activity" && modalController?.hasWorkspace) {
+        closeModal();
+        await snapshot.restore();
+        return true;
+    }
     if (type === "notification-tasks") {
         await openNotificationTasksModal();
         return true;
@@ -1404,7 +1443,7 @@ async function restoreModalBackSnapshot(snapshot) {
             state.directoryRecordEditor = null;
             state.noCodeRecordEditor = null;
             state.noCodeRecordViewer = null;
-            if (consumeModalServiceDirty(serviceCode)) {
+            if (consumeModalServiceDirty(serviceCode) || snapshot.reloadRecords) {
                 await openNoCodeServiceRecords(serviceCode, { inline: true });
             } else {
                 renderNoCodeServiceRecordsModal({ inline: true });
@@ -1689,10 +1728,24 @@ async function openActiveModuleView(viewId) {
     const base=`/admin/custom-services/${encodeURIComponent(service.code)}`;
     const controller=window.NMPModuleViews.createController({root:appModalBody.querySelector('[data-module-view-runtime]'),service,view,canUpdate,
         load:query=>request(`${base}/views/${encodeURIComponent(view.id)}?${new URLSearchParams(query)}`,{cache:'no-store'}),
-        getRecord:async id=>{const row=await request(`${base}/records/${encodeURIComponent(id)}`);return {...row,label:noCodeRecordPrimaryLabel(service,row)};},
-        searchRecords:async search=>{const page=await fetchNoCodeServiceRecordsPage(service.code,{search,limit:50,offset:0,showGlobalLoading:false});return {...page,items:page.items.map(row=>({...row,label:noCodeRecordPrimaryLabel(service,row)}))};},
-        saveRecord:(id,payload)=>request(`${base}/records/${encodeURIComponent(id)}`,{method:'PUT',body:JSON.stringify(payload)}),
-        openRecord:id=>openLinkedNoCodeRecordFromSummary(service.code,id),
+        createRecordTree:options=>new ModuleRecordsTreeView({service},{
+            columnsForTree:()=>noCodeRecordColumns(service).map(column=>({
+                ...column,value:row=>formatNoCodeRecordDisplayValue(noCodeRecordColumnValue(row,column),column),
+            })),
+            ...options,
+        }),
+        loadAuditRecords:async()=>{
+            const page=await fetchAllNoCodeServiceRecords(service.code);
+            return page.items.map(row=>({...row,label:noCodeRecordPrimaryLabel(service,row)}));
+        },
+        formatDate:formatNoCodeDisplayDate,
+        confirmAudit:changes=>confirmNoCodeTrackedRecordChanges(changes,{auditLabel:changes.length===1?'1 fiche':changes.length+' fiches'}),
+        saveBatch:async payload=>{
+            const result=await request(`${base}/views/${encodeURIComponent(view.id)}/audits`,{method:'POST',body:JSON.stringify(payload)});
+            if(state.token===token)markModalImpactedViewsDirty(service.code);
+            return result;
+        },
+        openRecord:(id,restore)=>openLinkedNoCodeRecordFromSummary(service.code,id,restore),
         onInventory:()=>{state.noCodeServiceRecordContext=context;return openNoCodeServiceRecords(service.code);},
     });
     await controller.refresh();
@@ -1708,6 +1761,10 @@ async function openActiveModuleCartography() {
         {presentation:"workspace",inlineHost:"portal"});
     window.NMPSharedCartography.createController({
         root:appModalBody.querySelector(".shared-cartography"),
+        subscribe:refresh=>{
+            moduleChanges.addEventListener(service.code,refresh);
+            return ()=>moduleChanges.removeEventListener(service.code,refresh);
+        },
         load:async()=>{
             const data = await requestJson(`/admin/custom-services/${encodeURIComponent(service.code)}/cartography?${new URLSearchParams({filters:JSON.stringify(filters)})}`,{cache:"no-store",errorPresentation:"inline"});
             if (state.token !== token) throw new Error("La session a changé.");
@@ -2455,7 +2512,7 @@ function listFromMaybeArray(value) {
     return Array.isArray(value) ? value : [];
 }
 
-function formatNoCodeHistoryDate(value) {
+function formatNoCodeHistoryDate(value, timeZone = undefined) {
     const raw = String(value || "").trim();
     if (!raw) {
         return "";
@@ -2465,6 +2522,7 @@ function formatNoCodeHistoryDate(value) {
         return raw;
     }
     return new Date(parsed).toLocaleString("fr-FR", {
+        timeZone,
         year: "numeric",
         month: "2-digit",
         day: "2-digit",
@@ -2573,27 +2631,73 @@ function formatNoCodeRecordDisplayValue(value, column) {
     return window.NMPSharedUi.listValues.label(column, value);
 }
 
-function noCodeRecordHistoryTooltip(row, column) {
+function noCodeRecordHistoryTooltip(row, column, service) {
     const fieldKey = String(column?.field_key || "").trim();
-    if (!fieldKey || !Boolean(column?.track_history)) {
-        return "";
+    const summary = row?.history_summary?.[fieldKey];
+    if (!fieldKey || !summary) return "";
+    const lines = [];
+    if (column.track_history && summary.changed_at) {
+        const when = (summary.change_local_date || summary.change_source === "audit")
+            ? formatNoCodeHistoryDate(summary.changed_at.replace(" ", "T") + "Z", "Europe/Paris")
+            : formatNoCodeHistoryDate(summary.changed_at);
+        const previous = formatNoCodeRecordDisplayValue(summary.old_value || "", column);
+        const current = formatNoCodeRecordDisplayValue(summary.new_value || "", column);
+        if (when) lines.push(`Dernier changement : ${when}`);
+        if (previous || current) lines.push(`${previous || "(vide)"} → ${current || "(vide)"}`);
     }
-    const summary = row?.history_summary && typeof row.history_summary === "object"
-        ? row.history_summary[fieldKey]
-        : null;
-    const changedAt = formatNoCodeHistoryDate(summary?.changed_at || "");
-    if (!changedAt) {
-        return "";
+    const hasAudit = service?.tile_config?.linked_views?.some(view =>
+        view.enabled !== false && (view.source || "audits") === "audits" && view.field_key === fieldKey);
+    if (hasAudit && summary.last_audit_date) {
+        if (lines.length) lines.push("");
+        lines.push(`Dernière inspection : ${formatNoCodeDisplayDate(summary.last_audit_date)}`);
+        if (summary.last_audit_performer) lines.push(`Réalisée par : ${summary.last_audit_performer}`);
+        if (summary.last_audit_comment) lines.push(`Commentaire : ${summary.last_audit_comment}`);
     }
-    const oldValue = formatNoCodeRecordDisplayValue(summary?.old_value || "", column);
-    const newValue = formatNoCodeRecordDisplayValue(summary?.new_value || "", column);
-    return [
-        `Depuis le ${changedAt}`,
-        oldValue && newValue ? `Changement: ${oldValue} -> ${newValue}` : "",
-    ].filter(Boolean).join("\n");
+    return lines.join("\n");
 }
 
-class ServiceRecordsTreeView extends (window.NMPSharedUi?.treeView?.SharedTreeView || class {}) {
+class ModuleRecordsTreeView extends (window.NMPSharedUi?.treeView?.SharedTreeView || class {}) {
+    constructor(context, {adaptColumns = columns => columns, columnsForTree = () => recordColumnsForContext(context), ...options}) {
+        super({
+            searchThreshold: 0,
+            emptyMessage: "Aucune fiche",
+            getRowFormatting: () => context?.service?.tile_config?.row_formatting,
+            responsive: true,
+            getRowKey: (row) => String(row?.id || row?.record_id || ""),
+            getColumns: () => {
+                const dynamicCols = columnsForTree()
+                    .map((column, index) => ({
+                        ...column,
+                        priority: index === 0 ? "primary" : "secondary",
+                        key: String(column?.key || ""),
+                        label: String(column?.label || ""),
+                        sortable: true,
+                    }));
+                if(!options.rowActions)return adaptColumns(dynamicCols);
+                return [...adaptColumns(dynamicCols), { key: "actions", label: "Actions", actions: true, sortable: false, hideable: false }];
+            },
+            searchText: (row) => {
+                const columns = columnsForTree();
+                const values = [
+                    noCodeRecordSearchText(context.service, row),
+                    String(row?.updated_at || ""),
+                    ...columns.map((column) => String(noCodeRecordColumnValue(row, column) || "")),
+                    ...(Array.isArray(row?.children) ? row.children.map((child) => `${child?.name || ""} ${child?.code || ""}`) : []),
+                ];
+                return values.join(" ").toLowerCase();
+            },
+            compareRows: (column, direction, left, right) => {
+                if (context?.recordsPage?.source === "query" && context?.serverSort === column) return 0;
+                const columns = columnsForTree();
+                const columnsByKey = new Map(columns.map((entry) => [String(entry.key || ""), entry]));
+                return noCodeRecordCompareByColumn(columnsByKey, column, direction, left, right);
+            },
+            ...options,
+        });
+    }
+}
+
+class ServiceRecordsTreeView extends ModuleRecordsTreeView {
     constructor(context) {
         const headElement = document.getElementById("service-records-head");
         const bodyElement = document.getElementById("service-records-body");
@@ -2605,7 +2709,7 @@ class ServiceRecordsTreeView extends (window.NMPSharedUi?.treeView?.SharedTreeVi
         if (context) {
             context.sort = sortState;
         }
-        super({
+        super(context, {
             headElement: headElement instanceof HTMLElement ? headElement : null,
             bodyElement: bodyElement instanceof HTMLElement ? bodyElement : null,
             searchInput: searchInput instanceof HTMLInputElement ? searchInput : null,
@@ -2614,11 +2718,7 @@ class ServiceRecordsTreeView extends (window.NMPSharedUi?.treeView?.SharedTreeVi
             renderHead: true,
             manageSortBinding: true,
             manageSearchBinding: true,
-            searchThreshold: 0,
-            emptyMessage: "Aucune fiche",
             selectable: true,
-            getRowFormatting: () => context?.service?.tile_config?.row_formatting,
-            responsive: true,
             selectedRowKeys: Array.isArray(context?.selectedRecordKeys) ? context.selectedRecordKeys : [],
             batchActionsElement: document.getElementById("service-records-batch-actions"),
             rowActions: ([row]) => noCodeRecordRowActions(context, row),
@@ -2672,33 +2772,6 @@ class ServiceRecordsTreeView extends (window.NMPSharedUi?.treeView?.SharedTreeVi
             },
             getRows: () => noCodeRecordRowsForContext(context),
             getSearchQuery: () => context?.recordsPage?.source === "query" ? "" : context.searchQuery,
-            getColumns: () => {
-                const dynamicCols = recordColumnsForContext(context)
-                    .map((column, index) => ({
-                        ...column,
-                        priority: index === 0 ? "primary" : "secondary",
-                        key: String(column?.key || ""),
-                        label: String(column?.label || ""),
-                        sortable: true,
-                    }));
-                return [...dynamicCols, { key: "actions", label: "Actions", actions: true, sortable: false, hideable: false }];
-            },
-            searchText: (row) => {
-                const columns = recordColumnsForContext(context);
-                const values = [
-                    noCodeRecordSearchText(context.service, row),
-                    String(row?.updated_at || ""),
-                    ...columns.map((column) => String(noCodeRecordColumnValue(row, column) || "")),
-                    ...(Array.isArray(row?.children) ? row.children.map((child) => `${child?.name || ""} ${child?.code || ""}`) : []),
-                ];
-                return values.join(" ").toLowerCase();
-            },
-            compareRows: (column, direction, left, right) => {
-                if (context?.recordsPage?.source === "query" && context?.serverSort === column) return 0;
-                const columns = recordColumnsForContext(context);
-                const columnsByKey = new Map(columns.map((entry) => [String(entry.key || ""), entry]));
-                return noCodeRecordCompareByColumn(columnsByKey, column, direction, left, right);
-            },
             onSortChanged: (sort) => {
                 const column = recordColumnsForContext(context).find((entry) => String(entry.key || "") === sort.column);
                 const isCustomService = !findNoCodeRelationSystemEntity(context?.service?.code || "");
@@ -2709,13 +2782,12 @@ class ServiceRecordsTreeView extends (window.NMPSharedUi?.treeView?.SharedTreeVi
                     scheduleNoCodeServiceRecordsPageReload(context, { offset: 0 });
                 }
             },
-            getRowKey: (row) => String(row?.id || row?.record_id || ""),
             renderRowCells: (row, index) => {
                 const columns = recordColumnsForContext(context);
                 const valueCells = columns
                     .map((column) => {
                         const value = String(noCodeRecordColumnValue(row, column) || "");
-                        const tooltip = noCodeRecordHistoryTooltip(row, column);
+                        const tooltip = noCodeRecordHistoryTooltip(row, column, context.service);
                         const inlineEditable = noCodeRecordColumnAllowsInlineEdit(context?.service || null, column);
                         const cellClass = [
                             tooltip ? "no-code-history-cell" : "",
@@ -12610,11 +12682,11 @@ function buildNoCodeFieldEditorAccordionMarkup(draft) {
             </label>
             <label class="check-field">
                 <input id="service-field-track-history" type="checkbox" ${draft?.track_history ? "checked" : ""}>
-                <span>Historiser les changements</span>
+                <span>Historiser les changements hors contrôle</span>
             </label>
             <label class="check-field">
                 <input id="service-field-inline-editable" type="checkbox" ${draft?.inline_editable ? "checked" : ""}>
-                <span>Modifiable directement dans le tableau</span>
+                <span>Modifiable directement dans le tableau de l’inventaire</span>
             </label>
             <label id="service-field-batch-editable-wrap" class="check-field" ${fieldKind === "list" ? "" : "hidden"}>
                 <input id="service-field-batch-editable" type="checkbox" ${draft?.batch_editable ? "checked" : ""}>
@@ -15215,7 +15287,7 @@ function buildNoCodeServiceRecapStepMarkup(editor) {
             <p class="muted">${escapeHtml([
                 editor.is_technical ? "Module technique (tuile masquee par defaut)" : (editor.is_active ? "Service actif" : "Service inactif"),
                 `${fields.length} champ(s)`,
-                (editor.tile_config?.linked_views || []).length ? `Vues liées : ${(editor.tile_config.linked_views || []).map(view=>`${view.label}${view.enabled === false ? ' (masquée)' : ''}`).join(', ')}` : "",
+                (editor.tile_config?.linked_views || []).length ? `Activités Liées : ${(editor.tile_config.linked_views || []).map(view=>`${view.label}${view.enabled === false ? ' (masquée)' : ''}`).join(', ')}` : "",
                 noCodeRecordMailConfig({tile_config:editor.tile_config}).enabled ? "Courriers depuis les fiches activés" : "Courriers depuis les fiches désactivés",
                 hiddenFieldsCount ? `${hiddenFieldsCount} champ(s) supplementaire(s) masque(s) dans l'apercu` : "",
                 editor.child_enabled ? `Sous-liste: ${editor.child_label || "Elements lies"}` : "",
@@ -19488,30 +19560,29 @@ function buildNoCodeInlineRecordControl(row, column, value) {
     if (!fieldKey) {
         return escapeHtml(String(value || ""));
     }
-    const commonAttrs = [
-        `data-no-code-inline-field="${escapeHtml(fieldKey)}"`,
-        `data-original-value="${escapeHtml(String(value || ""))}"`,
-        `aria-label="${escapeHtml(`Modifier ${String(column?.label || fieldKey)}`)}"`,
-    ].join(" ");
     const kind = normalizeNoCodeKind(column?.kind || "text");
+    const data = { no_code_inline_field: fieldKey, original_value: String(value ?? "") };
+    const spec = { treeCell: true, label: `Modifier ${column?.label || fieldKey}`, data };
     if (kind === "list") {
-        const currentValue = String(value || "").trim();
+        const current = String(value ?? "").trim();
         const options = parseNoCodeOptions(column?.options || "");
-        if (currentValue && !options.some((option) => option.toLowerCase() === currentValue.toLowerCase())) {
-            options.unshift(currentValue);
-        }
-        const optionsMarkup = options.map((option) => {
-            const selected = currentValue.toLowerCase() === option.toLowerCase();
-            return `<option value="${escapeHtml(option)}" ${selected ? "selected" : ""}>${escapeHtml(window.NMPSharedUi.listValues.label(column, option))}</option>`;
-        }).join("");
-        return `
-            <select class="no-code-inline-edit-control" ${commonAttrs}>
-                <option value="" ${currentValue ? "" : "selected"}></option>
-                ${optionsMarkup}
-            </select>
-        `;
+        const match = options.find(option => option.toLowerCase() === current.toLowerCase());
+        if (current && !match) options.unshift(current);
+        return window.NMPSharedUi.formControls.createFieldMarkup({
+            ...spec, inputType: "select", value: match || current,
+            options: [{value: "", label: ""}, ...options.map(option => ({
+                value: option, label: window.NMPSharedUi.listValues.label(column, option),
+            }))],
+        });
     }
-    return `<input class="no-code-inline-edit-control" ${commonAttrs} type="${escapeHtml(noCodeRecordInputType(kind))}"${noCodeDateInputAttributes(kind)} value="${escapeHtml(noCodeRecordInputValue(kind, value))}">`;
+    if (kind === "date") {
+        spec.autocomplete = "off";
+        data.no_code_date_input = true;
+    }
+    if (kind === "decimal") Object.assign(spec, {step: "any", inputmode: "decimal"});
+    return window.NMPSharedUi.formControls.createFieldMarkup({
+        ...spec, inputType: noCodeRecordInputType(kind), value: noCodeRecordInputValue(kind, value),
+    });
 }
 
 function buildNoCodeRecordsQuickFiltersMarkup(context) {
@@ -20232,8 +20303,9 @@ function mergeNoCodeInlineHistorySummary(updatedRecord, previousRecord, fieldKey
     };
     const trackedChange = (Array.isArray(trackedChanges) ? trackedChanges : [])
         .find((row) => String(row?.key || "").trim() === String(fieldKey || "").trim());
-    if (noCodeHistoryDecisionKind(historyDecision) === "history" && trackedChange) {
+    if (!updatedRecord?.history_summary?.[fieldKey] && noCodeHistoryDecisionKind(historyDecision) === "history" && trackedChange) {
         merged[String(fieldKey || "").trim()] = {
+            ...merged[String(fieldKey || "").trim()],
             old_value: String(trackedChange.oldValue || ""),
             new_value: String(trackedChange.newValue || ""),
             changed_at: noCodeHistoryDecisionChangedAt(historyDecision) || String(updatedRecord?.updated_at || new Date().toISOString()),
@@ -20313,11 +20385,15 @@ async function applyNoCodeInlineRecordValue(control) {
         ...(record?.values && typeof record.values === "object" ? record.values : {}),
         [fieldKey]: nextValue,
     };
+    const {keys, commentKey} = window.NMPModuleViews.individualTracking(service);
+    const editComment = keys.has(fieldKey) && commentKey;
     const trackedChanges = noCodeTrackedRecordChanges(service, recordId, values)
         .filter((row) => String(row?.key || "").trim() === fieldKey);
     let historyDecision = { decision: "none", changedAt: "" };
     if (trackedChanges.length) {
-        historyDecision = await confirmNoCodeTrackedRecordChanges(trackedChanges);
+        historyDecision = await confirmNoCodeTrackedRecordChanges(trackedChanges, {
+            comment: editComment ? String(values[commentKey] ?? "") : undefined,
+        });
         if (noCodeHistoryDecisionKind(historyDecision) === "cancel") {
             control.value = originalValue;
             if (feedback) {
@@ -20335,7 +20411,9 @@ async function applyNoCodeInlineRecordValue(control) {
         values: {
             ...(sourceRecord?.values && typeof sourceRecord.values === "object" ? sourceRecord.values : {}),
             [fieldKey]: nextValue,
+            ...(editComment && historyDecision.comment !== undefined ? {[commentKey]:historyDecision.comment} : {}),
         },
+        audit_performed_by: historyDecision.performedBy || "",
         children: (Array.isArray(sourceRecord?.children) ? sourceRecord.children : []).map((row, index) => ({
             name: normalizeNoCodeText(row?.name),
             code: normalizeNoCodeText(row?.code),
@@ -20354,23 +20432,23 @@ async function applyNoCodeInlineRecordValue(control) {
             body: JSON.stringify(buildPayloadForRecord(sourceRecord)),
         },
     );
+    async function applySavedRecord(updated, previous) {
+        markModalImpactedViewsDirty(serviceCode);
+        if (context !== state.noCodeServiceRecordContext) return;
+        const enriched = mergeNoCodeInlineHistorySummary(updated, previous, fieldKey, trackedChanges, historyDecision);
+        replaceNoCodeServiceRecordInContext(context, enriched);
+        try {
+            await refreshModuleInventory(context);
+            if (feedback) feedback.textContent = "Fiche mise à jour.";
+        } catch (error) {
+            if (context !== state.noCodeServiceRecordContext) return;
+            renderNoCodeServiceRecordsTable();
+            if (feedback) feedback.textContent = "Fiche enregistrée. Actualisation impossible. " + normalizeErrorMessage(error.message);
+        }
+    }
     control.disabled = true;
     try {
-        const updated = await saveRecord({ ...record, values, children });
-        const hadActiveFilters = noCodeServiceRecordsHasActiveFilters(context);
-        const enriched = mergeNoCodeInlineHistorySummary(updated, record, fieldKey, trackedChanges, historyDecision);
-        replaceNoCodeServiceRecordInContext(context, enriched);
-        if (hadActiveFilters) {
-            clearNoCodeServiceRecordsFilters(context);
-            await reloadNoCodeServiceRecordsPage(context, { offset: 0 });
-        } else {
-            renderNoCodeServiceRecordsTable();
-        }
-        if (feedback) {
-            feedback.textContent = hadActiveFilters
-                ? "Fiche mise a jour. Filtres reinitialises pour afficher toutes les fiches."
-                : "Fiche mise a jour.";
-        }
+        await applySavedRecord(await saveRecord({ ...record, values, children }), record);
     } catch (error) {
         control.disabled = false;
         control.value = originalValue;
@@ -20380,11 +20458,10 @@ async function applyNoCodeInlineRecordValue(control) {
                 await reloadNoCodeServiceRecordsPage(context);
                 const freshRecord = findNoCodeServiceRecordInContext(context, recordId);
                 const freshValue = String((freshRecord?.values || {})[fieldKey] || "").trim();
-                if (freshRecord && freshValue === originalValue) {
+                const unchangedComment = !editComment || (freshRecord?.values?.[commentKey] ?? "") === (record.values?.[commentKey] ?? "");
+                if (freshRecord && freshValue === originalValue && unchangedComment) {
                     const updated = await saveRecord(freshRecord);
-                    replaceNoCodeServiceRecordInContext(context, mergeNoCodeInlineHistorySummary(updated, freshRecord, fieldKey, trackedChanges, historyDecision));
-                    renderNoCodeServiceRecordsTable();
-                    feedback.textContent = "Fiche mise a jour apres rechargement de la version serveur.";
+                    await applySavedRecord(updated, freshRecord);
                     return;
                 }
                 feedback.textContent = "La fiche a ete modifiee depuis le chargement de la liste. Vue rechargee: verifie la valeur puis recommence si necessaire.";
@@ -20536,8 +20613,10 @@ async function submitNoCodeBatchFieldUpdateForm(form) {
         return;
     }
     let historyDecision = { decision: "none", changedAt: "" };
-    if (column.track_history) {
+    const linked = window.NMPModuleViews.individualTracking(context.service).includes(fieldKey);
+    if (column.track_history || linked) {
         historyDecision = await confirmNoCodeTrackedRecordChanges([{
+            linked,
             label: String(column.label || fieldKey),
             oldValue: "valeurs actuelles",
             newValue: value,
@@ -20576,6 +20655,7 @@ async function submitNoCodeBatchFieldUpdateForm(form) {
                         confirm_history_changes: Boolean(column.track_history) && noCodeHistoryDecisionKind(historyDecision) === "history",
                         skip_history_changes: Boolean(column.track_history) && noCodeHistoryDecisionKind(historyDecision) === "skip",
                         history_changed_at: noCodeHistoryDecisionChangedAt(historyDecision),
+                        audit_performed_by: historyDecision.performedBy || "",
                         version_token: String(row?.version_token || ""),
                     }),
                 },
@@ -23651,13 +23731,12 @@ async function reloadNoCodeServiceRecordsPage(context, options = {}) {
     renderNoCodeServiceRecordsPagination();
 }
 
-async function openLinkedNoCodeRecordFromSummary(serviceCode, recordId) {
+async function openLinkedNoCodeRecordFromSummary(serviceCode, recordId, restoreActivity = null) {
     const normalizedCode = normalizeNoCodeText(serviceCode).toLowerCase();
     const normalizedRecordId = String(recordId || "").trim();
     if (!normalizedCode || !normalizedRecordId) {
         return;
     }
-    pushModalBackSnapshot();
     let service = findNoCodeRelationEntity(normalizedCode);
     if (!service) {
         await loadAdministrationData({
@@ -23676,6 +23755,7 @@ async function openLinkedNoCodeRecordFromSummary(serviceCode, recordId) {
     if (!record) {
         throw new Error("Fiche introuvable.");
     }
+    pushModalBackSnapshot(restoreActivity ? {type:"module-activity",restore:restoreActivity} : undefined);
     state.directoryRecordEditor = null;
     state.noCodeServiceRecordContext = createLinkedRecordViewContext(service, record);
     state.noCodeRecordEditor = null;
@@ -24536,12 +24616,12 @@ async function syncNoCodeRecordRelationSelections({ serviceCode, recordId, selec
 }
 
 function noCodeTrackedRecordChanges(service, recordId, nextValues) {
-    const fields = noCodeCustomServiceFields(service).filter((field) => Boolean(field?.track_history));
+    const tracking = window.NMPModuleViews.individualTracking(service);
+    const fields = noCodeCustomServiceFields(service).filter(field => field.track_history || tracking.includes(field.field_key));
     if (!fields.length || !recordId) {
         return [];
     }
-    const records = Array.isArray(state.noCodeServiceRecordContext?.records) ? state.noCodeServiceRecordContext.records : [];
-    const existing = records.find((row) => String(row?.id || "") === String(recordId || "")) || null;
+    const existing = findNoCodeServiceRecordInContext(state.noCodeServiceRecordContext, recordId);
     const oldValues = existing?.values && typeof existing.values === "object" ? existing.values : {};
     const source = nextValues && typeof nextValues === "object" ? nextValues : {};
     return fields
@@ -24557,6 +24637,7 @@ function noCodeTrackedRecordChanges(service, recordId, nextValues) {
             }
             return {
                 key,
+                linked: tracking.includes(key),
                 label: String(field?.label || key).trim(),
                 oldValue,
                 newValue,
@@ -24565,39 +24646,50 @@ function noCodeTrackedRecordChanges(service, recordId, nextValues) {
         .filter(Boolean);
 }
 
-async function confirmNoCodeTrackedRecordChanges(changes) {
+async function confirmNoCodeTrackedRecordChanges(changes, {auditLabel = "", comment} = {}) {
+    const now = new Date();
+    const individual = Array.isArray(changes) && changes.some(change => change.linked);
+    const audit = Boolean(auditLabel) || individual;
     const rows = (Array.isArray(changes) ? changes : []).slice(0, 8);
     if (!rows.length) {
         return { decision: "none", changedAt: "" };
     }
-    const suffix = changes.length > rows.length ? `\n... +${changes.length - rows.length} autre(s) champ(s)` : "";
-    const details = rows.map((row) => `${row.label}: "${row.oldValue || "(vide)"}" -> "${row.newValue || "(vide)"}"`);
-    if (suffix) {
-        details.push(suffix.trim());
+    const details = rows.map(row => `${row.label} · ${row.oldValue || "(vide)"} → ${row.newValue || "(vide)"}`);
+    const remaining = changes.length - rows.length;
+    if (remaining > 0) {
+        const unit = auditLabel ? "fiche" : "champ";
+        details.push(`+ ${remaining} ${unit}${remaining > 1 ? "s" : ""}`);
     }
     return new Promise((resolve) => {
-        const dialog = document.createElement("div");
-        dialog.className = "itops-confirm-overlay";
-        dialog.innerHTML = `
-            <div class="app-modal-panel itops-confirm-panel" role="dialog" aria-modal="true" aria-labelledby="no-code-history-confirm-title">
-                <div class="app-modal-head">
-                    <h2 id="no-code-history-confirm-title">Historiser le changement</h2>
-                    <button class="app-modal-close" type="button" data-history-decision="cancel" aria-label="Fermer">x</button>
-                </div>
-                <div class="app-modal-body itops-confirm-body">
-                    <p class="muted">Ce champ est configure avec un historique. Choisissez comment enregistrer ce changement.</p>
+        let result = {decision: "cancel", changedAt: ""};
+        const modal = window.NMPSharedUi.shell.createChildModal({
+            presentation: "dialog",
+            width: "min(620px, calc(100vw - 40px))",
+            title: individual ? "Mettre à jour la fiche" : audit ? "Confirmer le contrôle" : "Historiser le changement",
+            onClose: () => resolve(result),
+            bodyMarkup: `
+                    <p class="muted">${audit ? `${individual ? "Enregistrer cette mise à jour" : "Enregistrer l’audit de " + escapeHtml(auditLabel)} le <strong data-audit-day>${now.toLocaleDateString("fr-FR")}</strong> ?` : "Ce champ est historisé. Choisissez comment enregistrer ce changement."}</p>
                     <div class="itops-confirm-details">
                         ${details.map((item) => `<div>${escapeHtml(item)}</div>`).join("")}
                     </div>
-                    <label class="check-field itops-dialog-check">
-                        <input type="checkbox" data-history-advanced>
-                        <span>Parametre avance</span>
-                    </label>
+                    ${individual && comment !== undefined ? window.NMPSharedUi.formControls.createFieldMarkup({
+                        key: "record_comment", label: "Commentaire", value: comment, multiline: true, maxlength: 4000,
+                    }) : ""}
+                    ${audit ? window.NMPSharedUi.formControls.createFieldMarkup({
+                        key: "audit_performed_by", label: "Réalisé par (facultatif)", maxlength: 160,
+                        placeholder: "Nom de la personne ayant effectué le contrôle",
+                        help: "Sans précision, le compte connecté sera affiché.",
+                    }) : ""}
+                    ${window.NMPSharedUi.formControls.createFieldMarkup({
+                        key: "history_advanced", label: "Options avancées", inputType: "checkbox",
+                        uncheckedValue: null, data: {history_advanced: "1"},
+                    })}
                     <div class="modal-settings-grid" data-history-advanced-panel hidden>
-                        <label class="field">
-                            <span>Date du changement</span>
-                            <input type="datetime-local" data-history-changed-at value="${escapeHtml(formatNoCodeDateTimeLocalValue())}">
-                        </label>
+                        ${window.NMPSharedUi.formControls.createFieldMarkup({
+                            key: "history_changed_at", label: audit ? "Date du contrôle" : "Date du changement",
+                            inputType: "datetime-local", value: formatNoCodeDateTimeLocalValue(now),
+                            data: {history_changed_at: "1"},
+                        })}
                     </div>
                     <div class="modal-actions">
                         ${createActionButtonMarkup({
@@ -24606,7 +24698,7 @@ async function confirmNoCodeTrackedRecordChanges(changes) {
                             label: "Annuler",
                             attrs: { "data-history-decision": "cancel" },
                         })}
-                        ${createActionButtonMarkup({
+                        ${audit ? "" : createActionButtonMarkup({
                             className: "toolbar-btn",
                             type: "button",
                             label: "Changer uniquement",
@@ -24619,23 +24711,36 @@ async function confirmNoCodeTrackedRecordChanges(changes) {
                             attrs: { "data-history-decision": "history" },
                         })}
                     </div>
-                </div>
-            </div>
-        `;
+            `,
+        });
+        const dialog = modal.body;
+        dialog.classList.add("itops-confirm-body");
         const cleanup = (decision) => {
-            const changedAtInput = dialog.querySelector("[data-history-changed-at]");
-            const advancedInput = dialog.querySelector("[data-history-advanced]");
-            const changedAt = advancedInput instanceof HTMLInputElement
-                && advancedInput.checked
-                && changedAtInput instanceof HTMLInputElement
-                ? String(changedAtInput.value || "").trim()
-                : "";
-            dialog.remove();
-            resolve({ decision, changedAt: decision === "history" ? changedAt : "" });
+            const input = dialog.querySelector("[data-history-changed-at]");
+            const advanced = dialog.querySelector("[data-history-advanced]").checked;
+            const changedAt = advanced && decision === "history" ? input.value : "";
+            if (audit && decision === "history") {
+                if (advanced && !input.reportValidity()) return;
+                result = {
+                    decision,
+                    performedBy: dialog.querySelector('[name="audit_performed_by"]').value.trim(),
+                    comment: dialog.querySelector('[name="record_comment"]')?.value,
+                    changedAt: (changedAt ? new Date(changedAt) : now).toISOString(),
+                };
+            } else {
+                result = {decision, changedAt};
+            }
+            modal.close(decision);
         };
         const syncAdvanced = () => {
             const advancedInput = dialog.querySelector("[data-history-advanced]");
             const enabled = advancedInput instanceof HTMLInputElement && advancedInput.checked;
+            if (audit) {
+                const input = dialog.querySelector("[data-history-changed-at]");
+                input.required = enabled;
+                const date = enabled ? new Date(input.value) : now;
+                dialog.querySelector("[data-audit-day]").textContent = Number.isFinite(date.getTime()) ? date.toLocaleDateString("fr-FR") : "…";
+            }
             const panel = dialog.querySelector("[data-history-advanced-panel]");
             if (panel instanceof HTMLElement) {
                 panel.hidden = !enabled;
@@ -24648,7 +24753,7 @@ async function confirmNoCodeTrackedRecordChanges(changes) {
         };
         dialog.addEventListener("change", (event) => {
             const target = event.target;
-            if (target instanceof HTMLInputElement && target.matches("[data-history-advanced]")) {
+            if (target instanceof HTMLInputElement && target.matches("[data-history-advanced], [data-history-changed-at]")) {
                 syncAdvanced();
             }
         });
@@ -24663,12 +24768,7 @@ async function confirmNoCodeTrackedRecordChanges(changes) {
             }
             cleanup(String(button.getAttribute("data-history-decision") || "cancel"));
         });
-        document.body.appendChild(dialog);
         syncAdvanced();
-        const primary = dialog.querySelector(".primary-btn");
-        if (primary instanceof HTMLElement) {
-            primary.focus();
-        }
     });
 }
 
@@ -27342,6 +27442,7 @@ async function handleNoCodeModalSubmit(form) {
             confirm_history_changes: trackedChanges.length > 0 && noCodeHistoryDecisionKind(historyDecision) === "history",
             skip_history_changes: trackedChanges.length > 0 && noCodeHistoryDecisionKind(historyDecision) === "skip",
             history_changed_at: noCodeHistoryDecisionChangedAt(historyDecision),
+            audit_performed_by: historyDecision.performedBy || "",
             reminder_due_at: reminderDueAt,
             relation_links: editor.mode === "edit" ? {} : relationSelections,
             version_token: String(editor.versionToken || ""),

@@ -17,16 +17,14 @@ def configure(*, module: str, field: str, label: str, view_id: str = "audits-heb
     if not service or store.is_system_custom_service_code(module):
         raise ValueError("Choisissez un module personnalisé existant.")
     fields = [dict(f) for f in service.get("fields", [])]
-    tracked = next((f for f in fields if f["field_key"] == field and f.get("field_kind") == "list"), None)
-    if tracked is None:
+    if not any(f["field_key"] == field and f.get("field_kind") == "list" for f in fields):
         raise ValueError("Choisissez un champ liste du module.")
-    tracked["track_history"] = True
     config = json.loads(service.get("treeview_config") or "{}")
     tile = config.setdefault("tile", {})
     views = list(tile.get("linked_views") or [])
     existing = next((v for v in views if v.get("id") == view_id), None)
     if existing and (existing.get("field_key") != field or existing.get("source") != "audits"):
-        raise ValueError("Une autre vue utilise cet identifiant ; aucune configuration n'a été remplacée.")
+        raise ValueError("Une autre activité utilise cet identifiant ; aucune configuration n'a été remplacée.")
     if not existing:
         views.append({"id":view_id,"label":label,"source":"audits","field_key":field,
                       "group_by":"week_author","columns":DEFAULT_COLUMNS,"enabled":True,"allow_create":True})
