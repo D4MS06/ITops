@@ -117,6 +117,32 @@ def test_gps_is_optional_and_accepts_valid_wgs84(value, expected):
     assert validate_record_values(fields=fields, values={"gps_coordinates": value}, fill_defaults=False) == {"gps_coordinates": expected}
 
 
+def test_production_map_bundle_is_complete_offline(tmp_path, monkeypatch):
+    from scripts import prepare_local_maps as maps
+
+    monkeypatch.setattr(maps, "ROOT", tmp_path / "empty")
+    monkeypatch.setattr(maps, "fetch", lambda url: pytest.fail("Unexpected network access"))
+    first = maps.ensure_maps()
+    assert first["source"] == "archive" and first["tiles"] == 2314
+    assert {layer["id"] for layer in maps.local_backgrounds(maps.ROOT)["backgrounds"]} == {"photo", "plan"}
+    second = maps.ensure_maps()
+    assert not second["downloaded"] and "source" not in second
+    assert second["tiles"] == first["tiles"]
+
+
+def test_corrupt_map_archive_does_not_replace_manifest(tmp_path, monkeypatch):
+    from scripts import prepare_local_maps as maps
+
+    monkeypatch.setattr(maps, "ROOT", tmp_path)
+    archive = tmp_path / "broken.tar.gz"
+    archive.write_bytes(b"truncated")
+    manifest = tmp_path / "manifest.json"
+    manifest.write_bytes(b"{}")
+    with pytest.raises(ValueError, match="SHA-256"):
+        maps.install_bundle(archive, {"sha256": "0" * 64})
+    assert manifest.read_bytes() == b"{}"
+
+
 def test_map_dependencies_install_once_repair_and_keep_manifest(tmp_path, monkeypatch):
     import json
     from scripts import prepare_local_maps as maps
@@ -166,6 +192,28 @@ def test_map_dependencies_install_once_repair_and_keep_manifest(tmp_path, monkey
     monkeypatch.setattr(maps, "fetch", fixture)
     assert maps.ensure_maps(max_zoom=12)["downloaded"]
     assert len(requests) == 2 and maps.valid_tile(tile)
+
+    def simulate_404(url):
+        if url.startswith(maps.WMTS) and "FORMAT=image/png" not in url:
+            raise maps.HTTPError(url, 404, "Not Found", {}, None)
+        return fixture(url)
+
+    tile.unlink()
+    monkeypatch.setattr(maps, "fetch", simulate_404)
+    assert maps.ensure_maps(max_zoom=12)["downloaded"]
+    assert maps.valid_tile(tile)
+    tile.unlink()
+    before = manifest_path.read_bytes()
+    def unavailable(url):
+        if url.startswith(maps.WMTS):
+            raise maps.HTTPError(url, 404, "Not Found", {}, None)
+        return fixture(url)
+
+    monkeypatch.setattr(maps, "fetch", unavailable)
+    with pytest.raises(RuntimeError, match=r"IGN plan [0-9]+/[0-9]+/[0-9]+ : HTTP Error 404") as error:
+        maps.ensure_maps(max_zoom=12)
+    assert "TILECOL=" in str(error.value)
+    assert manifest_path.read_bytes() == before
 
 
 def test_direct_storage_rejects_invalid_position_before_database_write(monkeypatch):

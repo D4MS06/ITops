@@ -9,13 +9,18 @@ import shutil
 import re
 import shlex
 import time
+import sys
+import tarfile
+from tempfile import TemporaryDirectory
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
 from monitoring.services.cartography_backgrounds import local_backgrounds, map_data_root
+from scripts.install_runtime_assets import contained, sha256
 
 ROOT = map_data_root()
+DEPLOYMENT = Path(__file__).resolve().parents[1] / "deployment"
 WMTS = "https://data.geopf.fr/wmts"
 
 
@@ -59,13 +64,14 @@ def valid_tile(path):
             and valid_image(path.read_bytes(), path.suffix[1:]))
 
 
-def installed_tiles():
+def installed_tiles(root=None):
     """Check the same manifest the viewer uses, without contacting IGN."""
-    package = local_backgrounds(ROOT)
+    root = root or ROOT
+    package = local_backgrounds(root)
     layers = package["backgrounds"]
     if {layer["id"] for layer in layers} != {"plan", "photo"} or not package.get("boundary"):
         return 0
-    boundary = ROOT / package["boundary"]["url"].removeprefix("cartography-data/")
+    boundary = root / package["boundary"]["url"].removeprefix("cartography-data/")
     try:
         if not json.loads(boundary.read_text(encoding="utf-8"))["geometry"]["coordinates"]:
             return 0
@@ -74,7 +80,7 @@ def installed_tiles():
             template = layer["url"].removeprefix("cartography-data/")
             for zoom in range(layer["minimumLevel"], layer["maximumLevel"] + 1):
                 for z, x, y in tile_range(layer["bounds"], zoom):
-                    if not valid_tile(ROOT / template.format(z=z, x=x, y=y)):
+                    if not valid_tile(root / template.format(z=z, x=x, y=y)):
                         return 0
                     count += 1
         return count
@@ -82,11 +88,55 @@ def installed_tiles():
         return 0
 
 
+def install_bundle(archive, spec):
+    """Validate the entire offline package before publishing the local manifest."""
+    if sha256(archive) != spec["sha256"]:
+        raise ValueError("Empreinte SHA-256 du paquet IGN incorrecte. Vérifiez le dépôt de déploiement.")
+    version = spec["version"]
+    if not re.fullmatch(r"ign-06161-[0-9]{8}-z16-wide", version):
+        raise ValueError("Version de fonds IGN invalide.")
+    if shutil.disk_usage(ROOT).free < 100 * 1024**2:
+        raise ValueError("100 Mo libres nécessaires pour installer les fonds IGN.")
+    with TemporaryDirectory(dir=ROOT, prefix=".ign-") as directory:
+        stage = Path(directory)
+        with tarfile.open(archive, "r:gz") as bundle:
+            for member in bundle:
+                if not member.isfile() or not (member.name == "manifest.json" or member.name.startswith(version + "/")):
+                    raise ValueError("Entrée inattendue dans le paquet IGN.")
+                path = contained(stage, member.name)
+                path.parent.mkdir(parents=True, exist_ok=True)
+                with bundle.extractfile(member) as source, path.open("xb") as target:
+                    shutil.copyfileobj(source, target)
+        manifest = stage / "manifest.json"
+        # Keep the existing dataset available to readers until the manifest switches.
+        destination = ROOT / version
+        if destination.exists():
+            replacement = version + "-" + stage.name.removeprefix(".ign-")
+            data = json.loads(manifest.read_text(encoding="utf-8"))
+            data["version"] = replacement
+            for layer in data["layers"]:
+                layer["url"] = replacement + "/" + layer["url"].split("/", 1)[1]
+            manifest.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+            (stage / version).rename(stage / replacement)
+            destination = ROOT / replacement
+        if installed_tiles(stage) != spec["tiles"]:
+            raise ValueError("Paquet IGN local incomplet.")
+        (stage / destination.name).rename(destination)
+        manifest.replace(ROOT / "manifest.json")
+    return {"directory": str(ROOT), "tiles": spec["tiles"], "downloaded": False, "source": "archive"}
+
+
 def ensure_maps(*, max_zoom=16):
     count = installed_tiles()
     if count:
         return {"directory": str(ROOT), "tiles": count, "downloaded": False}
     ROOT.mkdir(parents=True, exist_ok=True)
+    if max_zoom == 16:
+        spec = json.loads((DEPLOYMENT / "runtime-assets.json").read_text(encoding="utf-8"))["maps"]
+        archive = contained(DEPLOYMENT, spec["archive"])
+        if archive.is_file():
+            print("Installation des fonds IGN depuis le paquet local vérifié.", file=sys.stderr)
+            return install_bundle(archive, spec)
     # Keep the automatic cache stable across midnight and repair older dated packages in place.
     version = f"ign-06161-auto-z{max_zoom}-wide"
     layers = local_backgrounds(ROOT)["backgrounds"]
@@ -146,7 +196,23 @@ def prepare(*, apply=False, max_zoom=16, version=None):
         params = dict(SERVICE="WMTS", REQUEST="GetTile", VERSION="1.0.0", STYLE="normal", TILEMATRIXSET="PM",
                       TILEMATRIX=z, TILEROW=y, TILECOL=x, LAYER=source_layer,
                       FORMAT="image/png" if extension == "png" else "image/jpeg")
-        content = fetch(WMTS+"?"+urlencode(params))
+        url = WMTS + "?" + urlencode(params)
+        try:
+            try:
+                content = fetch(url)
+            except HTTPError as error:
+                if error.code != 404:
+                    raise
+                error.close()
+                # Retry the same tile with the literal MIME separator used by WMTS clients.
+                url = WMTS + "?" + urlencode(params, safe="/")
+                print(f"IGN HTTP 404 : nouvelle tentative {layer_id} {z}/{x}/{y}", file=sys.stderr)
+                content = fetch(url)
+        except (URLError, TimeoutError) as error:
+            raise RuntimeError(
+                f"IGN {layer_id} {z}/{x}/{y} : {error}\n{url}\n"
+                "Les tuiles valides sont conservées. Relancez la préparation pour reprendre."
+            ) from None
         if not valid_image(content, extension):
             raise ValueError("Réponse IGN non reconnue comme image ; paquet non publié.")
         destination.parent.mkdir(parents=True, exist_ok=True)
@@ -158,6 +224,8 @@ def prepare(*, apply=False, max_zoom=16, version=None):
     total = 0
     with ThreadPoolExecutor(max_workers=4) as executor:
         for offset in range(0,len(jobs),16):
+            if offset % 256 == 0:
+                print(f"Fonds IGN : {offset}/{len(jobs)} tuiles vérifiées", file=sys.stderr)
             for size in executor.map(download, jobs[offset:offset+16]):
                 total += size
                 if total > 100*1024**2:

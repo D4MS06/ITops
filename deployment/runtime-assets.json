@@ -1,4 +1,10 @@
 {
+  "maps": {
+    "archive": "itops-fonds-ign-06161.tar.gz",
+    "sha256": "ed603220757f34139168d2e61f290d9cca69c2429448f3009d7c00a3f32f8823",
+    "version": "ign-06161-20261207-z16-wide",
+    "tiles": 2314
+  },
   "cesium": {
     "version": "1.147.0",
     "url": "https://registry.npmjs.org/cesium/-/cesium-1.147.0.tgz",

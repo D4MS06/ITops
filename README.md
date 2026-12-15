@@ -40,7 +40,7 @@ Avant une mise a jour, verifier les changements, executer les tests pertinents, 
 
 La primo-installation (`scripts/linux/bootstrap_debian.sh`) et la mise a jour utilisent `scripts/linux/runtime_dependencies.sh`. Les paquets Debian necessaires sont declares dans `deployment/debian-packages.txt` : Python, MariaDB, proxy, stockage SMB et commandes reseau (ping, ARP, traceroute, DNS, SNMP, SSH). Le helper synchronise ces paquets, cree l'environnement Python s'il manque, applique `requirements.txt` et execute `pip check`. Il installe ensuite les ressources navigateur declarees dans `deployment/runtime-assets.json`, notamment Cesium, avant de demarrer ou redemarrer ITops. Un echec de dependance interrompt le script avant ce redemarrage. Aucun Node/npm n'est necessaire sur le serveur ; les logiciels de developpement ne sont pas installes.
 
-Les fonds locaux Plan IGN et Vue aérienne IGN de Villeneuve-Loubet sont vérifiés après Cesium. La première installation et les réparations nécessitent un accès HTTPS à `geo.api.gouv.fr` et `data.geopf.fr`, ainsi que 300 Mo libres. Le paquet reste hors Git, dans `.map-data` ou le répertoire `NMP_CARTOGRAPHY_DIR` du service. Voir [Cartographie autonome](docs/modules/cartographie_3d.md).
+Les fonds locaux Plan IGN et Vue aérienne IGN de Villeneuve-Loubet sont vérifiés après Cesium. Le dépôt inclut une archive IGN de 73 Mo avec empreinte SHA-256. Prévoir 100 Mo libres supplémentaires pour son installation. Les tuiles sont extraites dans `.map-data` ou le répertoire `NMP_CARTOGRAPHY_DIR` du service, sans accès à IGN. Voir [Cartographie autonome](docs/modules/cartographie_3d.md).
 
 Cesium est epingle avec son empreinte SHA-512. Le controle local verifie les fichiers distribues, y compris les Workers, Widgets, Assets, ThirdParty et la licence. Une installation conforme n'est pas retelechargee ; une version absente, incomplete ou alteree est reinstallee depuis une archive verifiee. Pour changer de version, actualiser le manifeste et le chemin du viewer ensemble. Les anciennes versions sont conservees pour le retour arriere. Le serveur a besoin d'un acces HTTPS au registre npm lors d'un premier telechargement ; une archive conforme deja en cache permet la reinstallation hors ligne.
 
@@ -50,7 +50,7 @@ Pour verifier uniquement les ressources web d'une installation existante, sans t
 /opt/itops/.venv/bin/python /opt/itops/scripts/install_runtime_assets.py --root /opt/itops --check
 ```
 
-Sans `--check`, la meme commande installe ou repare les ressources web. Une mise a jour complete verifie aussi les paquets systeme et Python. Les fonds IGN locaux sont des donnees geographiques propres a l'installation, a deployer separement ; ils ne sont pas remplaces par l'installateur de dependances.
+Sans `--check`, la meme commande installe ou repare les ressources web. Une mise a jour complete verifie aussi les paquets systeme et Python. La vérification des fonds IGN est une étape distincte du même script de dépendances Linux.
 
 Pour une installation Linux existante, controler d'abord la branche et les modifications locales dans `/opt/itops`, ainsi que le port du service. Si `main` contient deja le meme code applicatif que la branche en service, on peut aligner seulement la branche Git, sans redemarrer l'application. Verifier cette equivalence avant de lancer la bascule ; conserver les anciennes branches tant que le nouvel etat n'est pas confirme.
 
