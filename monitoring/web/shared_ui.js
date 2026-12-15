@@ -2661,6 +2661,47 @@
     });
 
     let fieldSequence = 0;
+    function setFieldSuggestions(input, values) {
+        const list = input.ownerDocument.getElementById(input.getAttribute("aria-controls"));
+        if (!list) return;
+        const prefix = input.value.trim().toLowerCase();
+        const matches = prefix ? values.filter(value => value.toLowerCase().startsWith(prefix)) : [];
+        list.hidden = !prefix || matches.some(value => value.toLowerCase() === prefix);
+        if (list.hidden) {
+            list.replaceChildren();
+            return;
+        }
+        list.innerHTML = matches.map(value => createActionButtonMarkup({
+            type: "button", className: "toolbar-btn shared-field-suggestion", label: value, value,
+        })).join("") || '<span class="shared-field-help">Aucune correspondance</span>';
+        list.onclick = event => {
+            const button = event.target.closest("button");
+            if (!button || input.disabled || input.readOnly) return;
+            input.value = button.value;
+            list.hidden = true;
+            input.focus();
+            input.dispatchEvent(new Event("input", { bubbles: true }));
+            input.dispatchEvent(new Event("change", { bubbles: true }));
+        };
+        input.onkeydown = list.onkeydown = event => {
+            if (list.hidden) return;
+            if (event.key === "Escape") {
+                list.hidden = true;
+                input.focus();
+            } else if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+                const buttons = Array.from(list.querySelectorAll("button"));
+                if (!buttons.length) return;
+                const index = buttons.indexOf(event.target);
+                const next = index + (event.key === "ArrowDown" ? 1 : -1);
+                (next < 0 ? input : buttons[Math.min(next, buttons.length - 1)]).focus();
+            } else {
+                return;
+            }
+            event.preventDefault();
+            event.stopPropagation();
+        };
+    }
+
     function createFieldMarkup(spec = {}) {
         const { key, label, value = "", wide = false, multiline = false, options, data = {}, help = "", error = "", required = false, readOnly = false, disabled = false } = spec;
         const escape = typeof spec.escapeHtml === "function" ? spec.escapeHtml : defaultEscape;
@@ -2677,7 +2718,8 @@
             .map(([name, content]) => ` data-${name.replaceAll("_", "-")}="${attr(content)}"`).join("");
         const constraints = ["min", "max", "step", "minlength", "maxlength", "pattern", "autocomplete", "placeholder", "inputmode", "accept"]
             .filter(name => spec[name] !== undefined).map(name => ` ${name}="${attr(spec[name])}"`).join("");
-        const attrs = `id="${attr(id)}" name="${attr(key)}" aria-describedby="${attr(describedBy)}"${error ? ' aria-invalid="true"' : ""}${required ? " required" : ""}${extra}${constraints}`;
+        const listId = spec.suggestions && ["email", "text", "search"].includes(kind) ? attr(id + "-suggestions") : "";
+        const attrs = `id="${attr(id)}" name="${attr(key)}"${listId ? ` aria-controls="${listId}"` : ""} aria-describedby="${attr(describedBy)}"${error ? ' aria-invalid="true"' : ""}${required ? " required" : ""}${extra}${constraints}`;
         const readonlyControl = readOnly && ["select", "checkbox", "color"].includes(kind);
         const disabledAttr = disabled || readonlyControl ? " disabled" : "";
         const mirror = readonlyControl && !disabled ? `<input type="hidden" name="${attr(key)}" value="${attr(kind === "checkbox" ? Boolean(checked) : value)}">` : "";
@@ -2706,6 +2748,9 @@
                 attrs:{style:`--swatch-color:${color}`,popovertarget:`${id}-palette`,"aria-describedby":describedBy}});
             const custom = `<label class="shared-color-custom" for="${attr(id)}">Couleur personnalisée…${input}</label>`;
             return `<div class="field${wide ? " wide" : ""}" data-shared-field="${attr(key)}" data-shared-color-picker><label for="${attr(id)}-preview">${caption}</label>${mirror}${preview}<div id="${attr(id)}-palette" class="shared-color-palette" data-color-palette popover="auto"><div class="shared-color-presets" role="group" aria-label="Couleurs pr&#233;d&#233;finies">${palette}</div>${custom}</div>${messages}</div>`;
+        }
+        if (listId) {
+            return `<div class="field${wide ? " wide" : ""}" data-shared-field="${attr(key)}"><label for="${attr(id)}">${caption}</label>${input}<div id="${listId}" class="shared-field-suggestions" role="group" aria-label="Suggestions" hidden></div>${messages}</div>`;
         }
         return `<label class="field${wide ? " wide" : ""}" data-shared-field="${attr(key)}" for="${attr(id)}">${caption}${mirror}${input}${messages}</label>`;
     }
@@ -3257,6 +3302,7 @@
                         </div>
                     ` : ""}
                     <div class="modal-actions">
+                        ${options.linkLabel ? createActionButtonMarkup({ className: "itops-confirm-link", type: "button", label: options.linkLabel, attrs: { "data-itops-confirm-link": true } }) : ""}
                         ${showCancel ? createActionButtonMarkup({ className: "toolbar-btn", type: "button", label: cancelLabel, attrs: { "data-itops-confirm-cancel": true } }) : ""}
                         ${createActionButtonMarkup({ className: danger ? "danger-btn" : "primary-btn", type: "button", label: confirmLabel, attrs: { "data-itops-confirm-ok": true } })}
                     </div>
@@ -3267,7 +3313,7 @@
                 if (settled) return; settled = true;
                 dialog.remove();
                 lifecycle?.destroy();
-                resolve(Boolean(value));
+                resolve(value);
             };
             dialog.addEventListener("click", (event) => {
                 const target = event.target;
@@ -3276,6 +3322,10 @@
                 }
                 if (target.closest("[data-itops-confirm-cancel]")) {
                     cleanup(false);
+                    return;
+                }
+                if (options.linkLabel && target.closest("[data-itops-confirm-link]")) {
+                    cleanup("link");
                     return;
                 }
                 if (target.closest("[data-itops-confirm-ok]")) {
@@ -5111,6 +5161,7 @@
             updateIconPickerColor,
             enhanceFormControls,
             setReadOnly: setControlsReadOnly,
+            setFieldSuggestions,
             createFieldMarkup,
             createFormSectionMarkup,
             createConditionalFieldsMarkup,

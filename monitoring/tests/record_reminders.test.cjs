@@ -18,7 +18,6 @@ test("les libellés de relance gardent leurs accents dans le résumé, les choix
         escapeHtml: value => String(value ?? ""),
         createActionButtonMarkup: options => options.label || "",
         createIconActionButtonMarkup: () => "",
-        noCodeAutomationTriggerFieldOptions: () => ({ usesField: false, markup: "" }),
         noCodeRelationDrafts: () => [],
         normalizeNoCodeKind: value => value || "text",
     };
@@ -26,7 +25,7 @@ test("les libellés de relance gardent leurs accents dans le résumé, les choix
         vm.runInNewContext(source.match(new RegExp("^const " + name + " = .*;", "m"))[0], context);
     }
     for (const name of ["noCodeAutomationMailTemplates", "noCodeReminderTemplateOptions", "noCodeAutomationTriggerSettings",
-        "noCodeRecordDocumentEntries", "noCodeServiceDocumentFieldKey", "describeAutomationRule", "buildCompactNoCodeServiceAutomationsStepMarkup"]) {
+        "noCodeRecordDocumentEntries", "noCodeServiceDocumentFieldKey", "noCodeAutomationTriggerFieldOptions", "describeAutomationRule", "buildCompactNoCodeServiceAutomationsStepMarkup"]) {
         load(name, context);
     }
     const editor = { code: "quotes", fields: [], notificationTemplates: [], tile_config: { documents: {
@@ -42,6 +41,19 @@ test("les libellés de relance gardent leurs accents dans le résumé, les choix
     assert.equal(scope.label, "Courriers concernés");
     assert.equal(scope.options[0].label, "Depuis l’activation de la règle");
     assert.equal(scope.options[1].label, "Inclure aussi les courriers déjà envoyés");
+    const triggerOptions = () => fields.find(field => field.data?.automation_trigger).options;
+    assert.equal(triggerOptions().some(option => option.value === "provider_creation_sent"), false);
+    assert.match(markup, /Ajouter une action/);
+    fields.length = 0;
+    const email = context.buildCompactNoCodeServiceAutomationsStepMarkup({
+        code: "emails", fields: [], automation_rules: [{id:"provider", enabled:true,
+            trigger:{type:"provider_creation_sent"}, actions:[{type:"ensure_request_record"}]}],
+    });
+    assert.match(email, /Demande de création envoyée au prestataire/);
+    assert.match(email, /Créer ou rattacher la fiche en attente/);
+    assert.match(email, /Règle active/);
+    assert.equal(triggerOptions().some(option => option.value === "provider_creation_sent"), true);
+    assert.doesNotMatch(email, /Ajouter une action/);
 });
 
 test("les modèles de relance utilisent le catalogue approuvé sans devenir des e-mails automatiques", () => {

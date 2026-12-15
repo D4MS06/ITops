@@ -6,7 +6,7 @@ import pytest
 
 from monitoring.config.settings import NotificationSettings
 from monitoring.config.settings_codec import build_notification_settings_kwargs, build_settings_payload
-from monitoring.services.sent_mail_archive import _mailbox_argument
+from monitoring.services.sent_mail_archive import ArchivePreflightError, _mailbox_argument
 from monitoring.utils.notifications import send_alert_email
 
 
@@ -70,8 +70,10 @@ def test_all_sender_kinds_archive_same_message_after_smtp(monkeypatch, kind):
 @pytest.mark.parametrize("failure", [{"login_error": True}, {"folder_status": "NO"}])
 def test_imap_preflight_failure_blocks_delivery(monkeypatch, failure):
     settings, events, copies, deliveries = setup_transports(monkeypatch, **failure)
-    with pytest.raises(RuntimeError, match="Aucun mail envoyé") as error:
+    with pytest.raises(ArchivePreflightError, match="Aucun mail envoyé") as error:
         send_alert_email("Subject", "Body", settings=settings)
+    expected = "Authentification IMAP" if "login_error" in failure else "Dossier IMAP"
+    assert expected in str(error.value)
     assert "secret" not in str(error.value)
     assert "logout" in events
     assert copies == deliveries == []

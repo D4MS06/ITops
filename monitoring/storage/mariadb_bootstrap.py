@@ -5,6 +5,7 @@ import json
 from hashlib import pbkdf2_hmac
 from typing import List
 
+from monitoring.services.provider_requests import EMAIL_STATUS_OPTIONS
 from monitoring.services.text_encoding import repair_legacy_utf8_mojibake
 from monitoring.storage.json_manager import JSONFileManager
 from monitoring.utils.logger import log_with_timestamp
@@ -745,6 +746,7 @@ class MariaDBBootstrapper:
             manager._ensure_auth_rbac_rows(conn)
             MariaDBBootstrapper.ensure_technical_accounts_service_rows(conn)
             MariaDBBootstrapper.ensure_email_service_rows(conn)
+            MariaDBBootstrapper.ensure_email_creation_automation(conn)
             MariaDBBootstrapper.ensure_provider_mail_templates(conn)
             manager._sync_custom_service_auth_modules(conn)
             MariaDBBootstrapper.ensure_system_relation_rows(conn)
@@ -1885,6 +1887,32 @@ class MariaDBBootstrapper:
         conn.commit()
 
     @staticmethod
+    def ensure_email_creation_automation(conn) -> None:
+        """Install the editable default once, preserving later changes and removal."""
+        from monitoring.services.automation_engine import normalize_rule
+
+        with conn.cursor() as cursor:
+            cursor.execute("INSERT IGNORE INTO app_data_migrations(code, applied_at) VALUES (%s, UTC_TIMESTAMP())",
+                           ("email_provider_creation_rule_v1",))
+            if not cursor.rowcount:
+                return
+            cursor.execute("SELECT treeview_config FROM custom_services WHERE code='emails' FOR UPDATE")
+            row = cursor.fetchone()
+            if not row:
+                raise ValueError("Module Emails introuvable.")
+            config = json.loads(row[0] or "{}")
+            rules = config.setdefault("automation_rules", [])
+            if not any(rule.get("trigger", {}).get("type") == "provider_creation_sent" for rule in rules):
+                rules.append(normalize_rule({
+                    "id": "email-provider-creation", "enabled": True,
+                    "trigger": {"type": "provider_creation_sent"},
+                    "actions": [{"type": "ensure_request_record"}],
+                }))
+                cursor.execute("UPDATE custom_services SET treeview_config=%s, updated_at=UTC_TIMESTAMP() WHERE code='emails'",
+                               (json.dumps(config, ensure_ascii=False),))
+        conn.commit()
+
+    @staticmethod
     def ensure_email_service_rows(conn) -> None:
         now_iso = dt.datetime.now(dt.timezone.utc).replace(microsecond=0).strftime("%Y-%m-%d %H:%M:%S")
         email_fields = [
@@ -1895,7 +1923,7 @@ class MariaDBBootstrapper:
             # assign a service.  Keep this legacy free-text value visible so
             # existing data is never discarded, but make its purpose clear.
             ("service_reference", "Référence de service (historique)", "text", 0, "", "", 40, 1, 1, 0, "", "Utilisez la relation « Service assigné » pour les nouvelles affectations.", 0, 1, 0),
-            ("status", "Statut", "list", 0, "Actif,A supprimer,Supprime", "Actif", 50, 1, 1, 0, "", "", 0, 1, 1),
+            ("status", "Statut", "list", 0, ",".join(EMAIL_STATUS_OPTIONS), "Actif", 50, 1, 1, 0, "", "", 0, 1, 1),
             ("notes", "Notes", "text", 0, "", "", 60, 0, 1, 0, "", "", 0, 0, 0),
         ]
         with conn.cursor() as cursor:

@@ -20,9 +20,9 @@ TRIGGER_TYPES = frozenset({
     "date", "record_created", "record_updated", "field_changed",
     "relation_created", "relation_deleted", "import_completed",
     "synchronization_completed", "inactivity", "threshold", "document_linked", "mail_prepared", "mail_sent",
-    "mail_followup",
+    "mail_followup", "provider_creation_sent",
 })
-ACTION_TYPES = frozenset({"set_field", "set_field_from_event", "notify", "email", "create_task", "add_relation", "remove_relation", "write_linked_record", "show_information", "request_mail_reminder"})
+ACTION_TYPES = frozenset({"set_field", "set_field_from_event", "notify", "email", "create_task", "add_relation", "remove_relation", "write_linked_record", "show_information", "request_mail_reminder", "ensure_request_record"})
 
 
 def _text(value: object) -> str:
@@ -80,6 +80,11 @@ def normalize_rule(row: dict, fields_by_key: dict[str, dict] | None = None) -> d
         kind = _text(item.get("type")).lower()
         if kind not in ACTION_TYPES:
             raise ValueError("Type d'action d'automatisation inconnu.")
+        if kind == "ensure_request_record" or trigger_type == "provider_creation_sent":
+            if kind != "ensure_request_record" or trigger_type != "provider_creation_sent" or len(actions) != 1:
+                raise ValueError("Une demande de création envoyée nécessite une seule action de création ou de rattachement.")
+            item = {"type": kind}
+            trigger = {"type": trigger_type, "field_key": "", "offset_days": 0}
         if kind == "request_mail_reminder":
             if trigger_type != "mail_followup" or not _text(source.get("id")):
                 raise ValueError("Une relance nécessite une règle identifiée et le déclencheur de suivi d’un courrier envoyé.")
@@ -187,7 +192,10 @@ def validate_conditional_rules(rules: list[dict] | None, values: dict) -> list[s
 
 def normalize_rules(rows: list[dict] | None, fields: list[dict] | None = None) -> list[dict]:
     fields_by_key = {_text(field.get("field_key")): dict(field) for field in list(fields or []) if _text(field.get("field_key"))}
-    return [normalize_rule(dict(row or {}), fields_by_key) for row in list(rows or [])]
+    rules = [normalize_rule(dict(row or {}), fields_by_key) for row in list(rows or [])]
+    if sum(rule["trigger"]["type"] == "provider_creation_sent" for rule in rules) > 1:
+        raise ValueError("Une seule règle de création de fiche par demande est autorisée.")
+    return rules
 
 
 def condition_matches(condition: dict, values: dict, old_values: dict) -> bool:
@@ -207,6 +215,8 @@ def condition_matches(condition: dict, values: dict, old_values: dict) -> bool:
 def trigger_matches(trigger: dict, event: dict, values: dict, old_values: dict, today: date | None = None) -> bool:
     kind = _text(trigger.get("type")).lower()
     event_type = TRIGGER_ALIASES.get(_text(event.get("type")).lower(), _text(event.get("type")).lower())
+    if event_type == "provider_creation_sent" or kind == "provider_creation_sent":
+        return kind == event_type
     if kind == "record_updated" and event_type == "field_changed":
         event_type = "record_updated"
     if kind in {"record_created", "record_updated", "field_changed", "relation_created", "relation_deleted", "import_completed", "synchronization_completed", "document_linked", "mail_prepared", "mail_sent"}:

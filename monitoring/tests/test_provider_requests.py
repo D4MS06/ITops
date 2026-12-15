@@ -1,3 +1,4 @@
+from contextlib import nullcontext
 from types import SimpleNamespace
 
 import pytest
@@ -233,7 +234,7 @@ class _Store:
         self.cancelled_tasks.append(values)
 
     def create_provider_request(self, **values):
-        row = {"id": "request-1", **values, "status": "pending", "resolved_by": "", "resolution_note": ""}
+        row = {"id": f"request-{len(self.requests) + 1}", **values, "status": "pending", "resolved_by": "", "resolution_note": ""}
         self.requests[row["id"]] = row
         return row
 
@@ -258,6 +259,168 @@ class _Store:
 
     def list_provider_requests(self, *, module_code, record_id="", limit=1000):
         return [row for row in self.requests.values() if (not module_code or row["module_code"] == module_code) and (not record_id or row["record_id"] == record_id)]
+
+
+@pytest.mark.parametrize("status", ["pending", "sent", "partial", "cancelled", "rejected"])
+def test_planned_deletion_checks_open_followups(status):
+    store = _Store()
+    store.template_action = "delete"
+    store.record["values"]["status"] = "A supprimer"
+    store.requests["previous"] = {
+        "module_code": "emails", "record_id": "mail-1", "action_code": "delete",
+        "target_value": "alice@example.org", "status": status,
+    }
+    args = dict(store=store, settings=SimpleNamespace(provider_cc=""), action_code="delete", record_id="mail-1")
+    if status in {"cancelled", "rejected"}:
+        assert prepare_mail_provider_request(**args)["expected_values"] == {
+            "status": "A supprimer", "address": "alice@example.org",
+        }
+    else:
+        with pytest.raises(ProviderRequestError, match="demande identique"):
+            prepare_mail_provider_request(**args)
+
+
+@pytest.mark.parametrize("action", ["delete", "create", "reset_password"])
+def test_group_sends_one_message_for_all_selected_accounts(monkeypatch, action):
+    sent = []
+    monkeypatch.setattr("monitoring.api.app.send_alert_email", lambda subject, body, **kw: sent.append((subject, body)))
+    store = _Store()
+    store.template_action = action
+    store.record["values"]["type_compte"] = "partage"
+    records = [store.record, {"id": "mail-2", "values": {
+        "address": "bob@example.org", "status": "Actif", "type_compte": "technique",
+    }}]
+    store.list_custom_service_records = lambda **kwargs: records
+    store.record_automation_transaction = lambda **kwargs: nullcontext(store)
+    template = store.list_notification_templates()[0]
+    template.update(subject_template="Demande {{address}}", body_template="Bonjour,\n{{address}}\nMerci.")
+    store.get_notification_template = lambda **kwargs: template
+    app = FastAPI()
+    settings = SimpleNamespace(smtp_host="smtp.example.org", provider_cc="")
+    api = SimpleNamespace(logs=store, settings_service=SimpleNamespace(get=lambda: settings))
+    _register_admin_routes(app, lambda: api, lambda: SimpleNamespace(subject="editor"))
+    client = TestClient(app)
+    targets = [{"record_id": row["id"], "target_value": row["values"]["address"]} for row in records]
+    payload = {"action_code": action, "targets": targets, "template_code": "request-mail", "note": "Détails communs"}
+    for invalid in ([targets[0], targets[0]], [targets[0], {**targets[1], "record_id": "missing"}]):
+        assert client.post("/provider-requests", json={**payload, "targets": invalid}).status_code in (404, 422)
+    if action == "create":
+        records[0]["values"]["alias"] = "other@example.org; BOB@example.org"
+        assert client.post("/provider-requests/preview", json=payload).status_code == 409
+        records[0]["values"]["alias"] = ""
+    if action == "delete":
+        records[1]["values"]["status"] = "Supprime"
+        blocked = client.post("/provider-requests", json=payload)
+        assert blocked.status_code == 409
+        assert "déjà supprimé" in blocked.json()["detail"]
+        records[1]["values"]["status"] = "A supprimer"
+    preview = client.post("/provider-requests/preview", json=payload)
+    assert preview.status_code == 200
+    assert not sent and not store.requests
+    message = preview.json()
+    assert message["body"].count("Détails communs") == 1
+    for target in targets:
+        assert message["body"].count(target["target_value"]) == 1
+    if action == "create":
+        assert "alice@example.org (partage)" in message["body"]
+        assert "bob@example.org (technique)" in message["body"]
+    response = client.post("/provider-requests", json=payload)
+    assert response.status_code == 201
+    assert sent == [(message["subject"], message["body"])]
+    assert len(set(response.json()["followup_ids"])) == 2
+    assert {row["record_id"] for row in store.requests.values() if row["status"] == "sent"} == {"mail-1", "mail-2"}
+    assert client.post("/provider-requests", json=payload).status_code == 409
+    assert len(sent) == 1
+
+
+def test_manual_account_must_identify_exactly_one_primary_address():
+    store = _Store()
+    store.template_action = "delete"
+    store.record["values"]["alias"] = "alias@example.org"
+    args = dict(store=store, settings=SimpleNamespace(provider_cc=""), action_code="delete")
+    for address in ("alias@example.org", "unknown@example.org", "invalid"):
+        with pytest.raises(ProviderRequestError):
+            prepare_mail_provider_request(**args, account_address=address)
+    with pytest.raises(ProviderRequestError, match="fiche a changé"):
+        prepare_mail_provider_request(**args, account_address="alice@example.org", record_id="stale")
+    store.list_custom_service_records = lambda **kwargs: [store.record, {**store.record, "id": "other"}]
+    with pytest.raises(ProviderRequestError, match="Plusieurs fiches"):
+        prepare_mail_provider_request(**args, account_address="alice@example.org")
+
+
+@pytest.mark.parametrize("action", ["reset_password", "add_alias", "delete"])
+def test_deleted_account_blocks_manual_changes(action):
+    store = _Store()
+    store.record["values"]["status"] = "Supprime"
+    with pytest.raises(ProviderRequestError, match="déjà supprimé"):
+        prepare_mail_provider_request(store=store, settings=SimpleNamespace(), action_code=action,
+                                      account_address="alice@example.org",
+                                      target_value="new@example.org" if action == "add_alias" else "")
+
+
+@pytest.mark.parametrize("account_status", ["Création en attente", "Création refusée"])
+@pytest.mark.parametrize("action", ["delete", "reset_password", "add_alias"])
+def test_unconfirmed_creation_blocks_other_operations(account_status, action):
+    store = _Store()
+    store.record["values"]["status"] = account_status
+    with pytest.raises(ProviderRequestError, match="pas confirmée"):
+        prepare_mail_provider_request(store=store, settings=SimpleNamespace(), action_code=action,
+                                      record_id="mail-1", target_value="new@example.org" if action == "add_alias" else "")
+
+
+def test_open_creation_blocks_an_alias_with_the_same_address():
+    store = _Store()
+    store.requests["creation"] = dict(module_code="emails", record_id="", action_code="create",
+                                      target_value="team@example.org", status="sent")
+    with pytest.raises(ProviderRequestError, match="incompatible"):
+        prepare_mail_provider_request(store=store, settings=SimpleNamespace(), action_code="add_alias",
+                                      account_address="alice@example.org", target_value="team@example.org")
+
+
+def test_address_change_cannot_be_overridden_on_deletion():
+    with pytest.raises(ValueError, match="Adresse modifiée"):
+        confirmed_mail_changes(action="delete", target_value="alice@example.org",
+                               current={"address": "bob@example.org"}, expected={"address": "alice@example.org"},
+                               confirmed={"status": "Supprime"}, accept_current=True)
+
+
+def test_selected_creation_preserves_record_and_checks_permissions():
+    store = _Store()
+    store.template_action = "create"
+    store.record["values"].update(status="Supprime", type_compte="partage", alias="team@example.org")
+    app = FastAPI()
+    api = SimpleNamespace(logs=store, settings_service=SimpleNamespace(get=lambda: SimpleNamespace(provider_cc="")))
+    _register_admin_routes(app, lambda: api, lambda: SimpleNamespace(subject="editor"))
+    client = TestClient(app)
+    payload = {"action_code": "create", "record_id": "mail-1", "target_value": "alice@example.org"}
+    response = client.post("/provider-requests/preview", json=payload)
+    assert response.status_code == 200
+    data = response.json()
+    assert data["record_id"] == "mail-1"
+    assert data["expected_values"]["type_compte"] == "partage"
+    assert data["confirmed_values"] == {"status": "Actif"}
+    assert store.record["values"]["status"] == "Supprime"
+    assert client.post("/provider-requests/preview", json={**payload, "record_id": "missing"}).status_code == 404
+    for permission in ("create", "update"):
+        store.subject_has_module_permission = lambda **kwargs: kwargs["permission"] != permission
+        assert client.post("/provider-requests/preview", json=payload).status_code == 403
+
+
+@pytest.mark.parametrize("action", ["create", "reset_password", "delete"])
+def test_selected_address_must_still_match(action):
+    with pytest.raises(ValueError, match="changé"):
+        mail_request_target(action=action, record=_Store().record, target_value="changed@example.org")
+
+
+def test_verified_creation_requires_create_permission():
+    store = _Store()
+    store.requests["pending"] = {"module_code": "emails", "action_code": "create", "status": "pending", "record_id": ""}
+    store.subject_has_module_permission = lambda **kw: kw["permission"] == "update"
+    app = FastAPI()
+    _register_admin_routes(app, lambda: SimpleNamespace(logs=store), lambda: SimpleNamespace(subject="editor"))
+    response = TestClient(app).post("/provider-requests/pending/mark-sent")
+    assert response.status_code == 403
+    assert store.requests["pending"]["status"] == "pending"
 
 
 def test_preview_send_and_validation_are_separate(monkeypatch):
@@ -371,3 +534,29 @@ def test_deletion_request_with_date_keeps_scheduled_reminder(monkeypatch):
     assert store.record["values"]["status"] == "Supprime"
     assert any(item["trigger_field_key"] == "followup_request" and item["trigger_value"] == created.json()["id"]
                for item in store.cancelled_tasks)
+
+
+def test_provider_name_requires_one_matching_supplier():
+    from types import SimpleNamespace
+    from monitoring.services.provider_requests import provider_display_name
+
+    rows = [{"values": {"email": " Support@example.org ", "raison_sociale": "Entreprise A"}}]
+    store = SimpleNamespace(list_custom_service_records=lambda service_code: rows)
+    assert provider_display_name(store, "support@example.org") == "Entreprise A"
+    assert provider_display_name(store, "other@example.org") == ""
+    rows.append({"values": {"email": "support@example.org", "raison_sociale": "Entreprise B"}})
+    assert provider_display_name(store, "support@example.org") == ""
+
+
+def test_mail_completion_requires_matching_transition_and_snapshot():
+    from monitoring.services.provider_requests import matches_mail_completion
+
+    before = {"address": "a@example.org", "status": "A supprimer"}
+    after = {**before, "status": "Supprime"}
+    request = {"action_code": "delete", "expected_values": before, "target_value": before["address"],
+               "confirmed_values": {"status": "Supprime"}}
+    assert matches_mail_completion(request, before, after)
+    assert not matches_mail_completion(request, before, {**after, "status": "Actif"})
+    assert not matches_mail_completion(request, after, after)
+    assert not matches_mail_completion({**request, "action_code": "reset_password"}, before, after)
+    assert not matches_mail_completion({**request, "action_code": "add_alias"}, before, after)

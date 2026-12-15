@@ -74,7 +74,9 @@ from monitoring.services.followup_requests import sync_followup_reminder
 from monitoring.config.runtime_environment import environment_banner_label
 from monitoring.services.mail_addresses import normalize_email_addresses
 from monitoring.services.provider_requests import (
-    MAIL_ACTIONS, ProviderRequestError, list_provider_templates, normalize_email_address, prepare_mail_provider_request,
+    mail_completion_action, provider_display_name,
+    MAIL_ACTIONS, ProviderRequestError, list_provider_templates, mark_provider_followups_sent,
+    normalize_email_address, prepare_mail_provider_request, save_provider_followups,
 )
 from monitoring.services.password_inventory import build_password_inventory
 from monitoring.api.schemas import (
@@ -297,6 +299,7 @@ from monitoring.storage.mariadb_manager import CustomServiceAlreadyExistsError, 
 from monitoring.shared.theme_manager import list_editor_color_keys, resolve_theme
 from monitoring.utils.config_files import open_path_with_default_app
 from monitoring.utils.logger import log_with_timestamp
+from monitoring.services.sent_mail_archive import ArchivePreflightError
 from monitoring.utils.notifications import send_alert_email
 from monitoring.utils.process_runner import windows_no_window_kwargs
 
@@ -6627,10 +6630,17 @@ def _execute_custom_service_automation_event(
     relation_deleter = getattr(store, "delete_custom_service_record_relation_link", None)
 
     def apply_action(action: dict) -> None:
+        nonlocal record_id, record
         kind = str(action.get("type") or "").strip().lower()
         if validate_only and kind not in {"set_field", "set_field_from_event", "write_linked_record"}:
             return
-        if kind == "set_field":
+        if kind == "ensure_request_record":
+            if (service_code != "emails" or event.get("type") != "provider_creation_sent"
+                    or event.get("source") != "provider_request" or not event.get("request_id")):
+                raise ValueError("Événement de création prestataire invalide.")
+            record = store.ensure_provider_creation_record(request_id=event["request_id"])
+            record_id = record["id"]
+        elif kind == "set_field":
             values[str(action.get("field_key") or "").strip()] = str(action.get("value") or "")
         elif kind == "set_field_from_event":
             field_key = str(action.get("field_key") or "").strip()
@@ -6694,7 +6704,7 @@ def _execute_custom_service_automation_event(
             raise RuntimeError("Enregistrement de la fiche indisponible.")
         if callable(saver):
             record = saver(service_code=service_code, record_id=record_id, values=values, children=list(record.get("children") or []), change_source="automation", changed_by=actor)
-    if any(rule.get("trigger", {}).get("type") == "mail_followup" for rule in rules):
+    if record_id and event.get("type") != "provider_creation_sent" and any(rule.get("trigger", {}).get("type") == "mail_followup" for rule in rules):
         sync_record_reminders(store, service=service, record=record)
     log_saver = getattr(store, "save_automation_execution_log", None)
     if callable(log_saver):
@@ -9149,10 +9159,13 @@ def _register_admin_routes(app: FastAPI, get_services, require_session) -> None:
             api=api, session=session, service_code=module_code,
             permission="create" if action == "create" else "update",
         )
+        if action == "create" and (payload.record_id.strip() or payload.targets):
+            require_custom_service_permission(api=api, session=session, service_code=module_code, permission="update")
         try:
             return prepare_mail_provider_request(
                 store=api.logs, settings=api.settings_service.get(),
-                action_code=action, record_id=payload.record_id,
+                action_code=action, record_id=payload.record_id, account_address=payload.account_address,
+                targets=[item.model_dump() for item in payload.targets],
                 target_value=payload.target_value, account_type=payload.account_type,
                 note=payload.note, reminder_due_at=payload.reminder_due_at, template_code=payload.template_code,
                 requester=str(getattr(session, "label", "") or getattr(session, "subject", "")),
@@ -9165,10 +9178,12 @@ def _register_admin_routes(app: FastAPI, get_services, require_session) -> None:
             raise HTTPException(status_code=status_code, detail=str(exc)) from exc
 
     @app.get("/provider-requests/templates", response_model=list[NotificationTemplateResponse])
-    def list_provider_request_templates(record_id: str = "", api: ApiServices = Depends(get_services), session=Depends(require_session)):
+    def list_provider_request_templates(record_id: str = "", existing_record: bool = False,
+                                        api: ApiServices = Depends(get_services), session=Depends(require_session)):
+        existing = existing_record or bool(record_id.strip())
         require_custom_service_permission(api=api, session=session, service_code="emails",
-                                          permission="update" if record_id else "create")
-        return list_provider_templates(api.logs, existing_record=bool(record_id))
+                                          permission="update" if existing else "create")
+        return list_provider_templates(api.logs, existing_record=existing)
 
     @app.post("/provider-requests/preview")
     def preview_provider_request(payload: ProviderRequestPreviewInput, api: ApiServices = Depends(get_services), session=Depends(require_session)) -> dict:
@@ -9220,22 +9235,45 @@ def _register_admin_routes(app: FastAPI, get_services, require_session) -> None:
         settings = api.settings_service.get()
         if not str(getattr(settings, "smtp_host", "") or "").strip():
             raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Configurez SMTP avant d'envoyer une demande.")
-        request = creator(**{key: data[key] for key in ("module_code", "record_id", "action_code", "target_value", "reminder_due_at", "recipient", "cc", "subject", "body", "expected_values", "confirmed_values")}, requested_by=str(session.subject or ""))
+        actor = str(session.subject or "")
+        try:
+            requests = save_provider_followups(api.logs, data, actor)
+        except ValueError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        request = requests[0]
         try:
             send_alert_email(data["subject"], data["body"], settings=mail_template_settings(settings, data), recipients=[data["recipient"]], sender_kind="provider",
                              cc=normalize_email_addresses(data["cc"]))
         except Exception as exc:
             log_with_timestamp(f"Envoi demande prestataire {request['id']} échoué: {type(exc).__name__}", level="WARNING")
-            raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=f"Envoi échoué. La demande {request['id']} est conservée sans changement de fiche.") from exc
+            reason = str(exc) if isinstance(exc, ArchivePreflightError) else "Envoi échoué. Vérifiez le suivi avant tout nouvel envoi."
+            retained = (f"La demande {request['id']} est conservée sans changement de fiche."
+                        if len(requests) == 1 else f"Les {len(requests)} suivis restent en attente sans changement des fiches.")
+            raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=f"{reason} {retained}") from exc
         try:
-            sent = marker(request_id=request["id"], sent_by=str(session.subject or ""))
-        except ValueError as exc:
-            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=f"Message envoyé, mais mise à jour de la fiche impossible : {exc}. Demande {request['id']} à vérifier.") from exc
-        try:
-            sync_followup_reminder(api.logs, sent)
+            sent = mark_provider_followups_sent(api.logs, requests, actor, execute=_execute_custom_service_automation_event)
         except Exception as exc:
-            log_with_timestamp(f"Rappel de la demande {request['id']} non synchronisé: {type(exc).__name__}", level="WARNING")
-        return ProviderRequestResponse(**sent)
+            log_with_timestamp(f"Suivi prestataire {request['id']} après envoi : {type(exc).__name__}", level="WARNING")
+            raise HTTPException(status_code=409, detail="Message envoyé. Vérifiez le suivi des comptes avant toute nouvelle demande.") from exc
+        for row in sent:
+            try:
+                sync_followup_reminder(api.logs, row)
+            except Exception as exc:
+                log_with_timestamp(f"Rappel de la demande {row['id']} non synchronisé: {type(exc).__name__}", level="WARNING")
+        name = ""
+        try:
+            if _has_relation_entity_permission(api=api, session=session, service_code="fournisseurs"):
+                name = provider_display_name(api.logs, data["recipient"])
+        except Exception as exc:
+            # La recherche facultative intervient après l'envoi définitif.
+            log_with_timestamp(f"Nom du prestataire indisponible ({type(exc).__name__})", level="WARNING")
+        return ProviderRequestResponse(**sent[0], provider_name=name, followup_ids=[row["id"] for row in sent])
+
+    def cancel_resolved_followup_reminder(api, resolved):
+        try:
+            sync_followup_reminder(api.logs, resolved)
+        except Exception as exc:
+            log_with_timestamp(f"Annulation du rappel de la demande {resolved['id']} impossible: {type(exc).__name__}", level="WARNING")
 
     @app.put("/provider-requests/{request_id}/resolve", response_model=ProviderRequestResponse)
     def resolve_provider_request(request_id: str, payload: ProviderRequestResolveInput, api: ApiServices = Depends(get_services), session=Depends(require_session)) -> ProviderRequestResponse:
@@ -9254,12 +9292,10 @@ def _register_admin_routes(app: FastAPI, get_services, require_session) -> None:
             raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
         if request["module_code"] == "emails" and request["action_code"] == "delete" and resolved["status"] in {"done", "rejected"}:
             final_status = "Supprime" if resolved["status"] == "done" else str(resolved.get("original_values", {}).get("status") or "Actif")
-            _sync_email_status_notification_task(api, service_code="emails", record_id=resolved["record_id"], values={"status": final_status})
+            if final_status.strip().lower() != "a supprimer":
+                _sync_email_status_notification_task(api, service_code="emails", record_id=resolved["record_id"], values={"status": final_status})
         if resolved["status"] in {"done", "rejected"}:
-            try:
-                sync_followup_reminder(api.logs, resolved)
-            except Exception as exc:
-                log_with_timestamp(f"Annulation du rappel de la demande {request_id} impossible: {type(exc).__name__}", level="WARNING")
+            cancel_resolved_followup_reminder(api, resolved)
         return ProviderRequestResponse(**resolved)
 
     @app.post("/provider-requests/{request_id}/mark-sent", response_model=ProviderRequestResponse)
@@ -9274,11 +9310,14 @@ def _register_admin_routes(app: FastAPI, get_services, require_session) -> None:
         require_custom_service_permission(api=api, session=session, service_code=request["module_code"], permission="update")
         try:
             require_mail_snapshot_access(api, session, request)
+            if request["module_code"] == "emails" and request["action_code"] == "create":
+                require_custom_service_permission(api=api, session=session, service_code="emails", permission="create")
             if request.get("action_code") in {"record_mail", REMINDER_ACTION}:
                 sent = change_mail(api, session, request["module_code"], request["record_id"], "verified", len(request["events"]),
                                    reminder_id=request["id"] if request["action_code"] == REMINDER_ACTION else "")
             else:
-                sent = marker(request_id=request_id, sent_by=str(session.subject or ""))
+                sent, = mark_provider_followups_sent(api.logs, [request], str(session.subject or ""),
+                                                    execute=_execute_custom_service_automation_event)
         except ValueError as exc:
             raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
         try:
@@ -9352,6 +9391,8 @@ def _register_admin_routes(app: FastAPI, get_services, require_session) -> None:
             raise HTTPException(422, str(exc)) from exc
         payload.notification_rules = _normalize_custom_service_notification_rules(resolved_fields, payload.notification_rules)
         payload.automation_rules = _normalize_custom_service_automation_rules(resolved_fields, payload.automation_rules)
+        if normalized_code != "emails" and any(rule["trigger"]["type"] == "provider_creation_sent" for rule in payload.automation_rules):
+            raise HTTPException(422, "Le déclencheur de création prestataire est réservé au module Emails.")
         _validate_custom_service_document_automation_rules(payload.tile_config, payload.automation_rules)
         if "record_mail" in payload.tile_config:
             try:
@@ -12161,7 +12202,11 @@ def _register_admin_routes(app: FastAPI, get_services, require_session) -> None:
                     status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
                     detail="Date de rappel requise pour passer un Email a supprimer.",
                 )
-        with record_write_transaction(api.logs, service=service, record_id=record_id, force=bool(audit)) as store:
+        completion = ""
+        resolved = None
+        if normalized_service_code == "emails" and not audit:
+            completion = mail_completion_action(old_status, new_status)
+        with record_write_transaction(api.logs, service=service, record_id=record_id, force=bool(audit or completion)) as store:
             if store is None:
                 raise HTTPException(404, "Fiche introuvable.")
             if store is not api.logs:
@@ -12196,6 +12241,13 @@ def _register_admin_routes(app: FastAPI, get_services, require_session) -> None:
                 old_values=dict(existing.get("values") or {}), actor=session.subject,
                 authorize=lambda code, permission: require_custom_service_permission(api=api, session=session, service_code=code, permission=permission),
             )
+            if completion:
+                resolved = store.complete_provider_request_from_record(
+                    record_id=record_id, action=completion, previous=existing["values"],
+                    current=row["values"], actor=session.subject,
+                )
+        if resolved:
+            cancel_resolved_followup_reminder(api, resolved)
         if credentials_enabled and credential_password:
             _store_custom_service_record_password(normalized_service_code, str(row.get("id") or record_id), credential_password)
         if normalized_service_code.strip().lower() == "emails":

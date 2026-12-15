@@ -484,6 +484,22 @@ html[data-runtime-environment] body { padding-top: var(--runtime-environment-hei
 
 /* Field, group and feedback primitives shared by all form consumers. */
 .shared-field-label { color: var(--text-secondary); font-weight: 600; overflow-wrap: anywhere; }
+.shared-field-suggestions:not([hidden]) {
+    display: grid;
+    gap: 4px;
+    max-height: 12rem;
+    overflow-y: auto;
+    padding: 4px;
+    border: 1px solid var(--control-border);
+    border-radius: var(--radius-sm);
+    background: var(--tree-bg);
+}
+.shared-field-suggestions .shared-field-suggestion {
+    justify-content: flex-start;
+    text-align: left;
+    white-space: normal;
+    overflow-wrap: anywhere;
+}
 .shared-field-help { color: var(--muted); font-size: 12px; font-weight: 400; overflow-wrap: anywhere; }
 .shared-field-error { color: var(--danger-text); font-size: 12px; font-weight: 500; overflow-wrap: anywhere; }
 [data-shared-field] [aria-invalid="true"] { border-color: var(--danger); }
@@ -5464,6 +5480,15 @@ html.network-equipment-embedded #detail-panel > .runtime-strip {
     display: grid;
     gap: 12px;
     background: var(--panel);
+}
+
+.itops-confirm-link {
+    background: transparent;
+    border: 0;
+    color: var(--accent);
+    font: inherit;
+    text-decoration: underline;
+    cursor: pointer;
 }
 
 .itops-confirm-details {

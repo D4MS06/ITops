@@ -4,13 +4,15 @@ from __future__ import annotations
 
 import datetime as dt
 import json
-import re
 import uuid
 from zoneinfo import ZoneInfo
 
 from monitoring.services.custom_service_index import upsert_record_index
 from monitoring.services.followup_requests import require_followup_transition
-from monitoring.services.provider_requests import confirmed_mail_changes, rejected_mail_changes
+from monitoring.services.custom_service_schema import validate_record_values
+from monitoring.services.provider_requests import (
+    CREATION_PENDING, confirmed_mail_changes, mail_request_changes, mail_target_occupied, matches_mail_completion, rejected_mail_changes,
+)
 from monitoring.services.record_reminders import REMINDER_ACTION, REMINDER_NOTIFICATION_FIELD, reminder_block_reason, reminder_metadata, require_current_reminder
 
 
@@ -207,7 +209,7 @@ class ProviderRequestMixin:
         return saved
 
     def _provider_request_record(self, record_id: str) -> dict | None:
-        return next((row for row in self.list_custom_service_records(service_code="emails") if str(row.get("id") or "") == record_id), None)
+        return next(iter(self.list_custom_service_records(service_code="emails", record_id=record_id)), None)
 
     @staticmethod
     def _save_email_changes(cursor, *, record_id: str, current: dict, changes: dict[str, str], actor: str) -> None:
@@ -223,6 +225,16 @@ class ProviderRequestMixin:
         if changes:
             cursor.execute("UPDATE custom_service_records SET payload_json = %s, updated_at = UTC_TIMESTAMP() WHERE id = %s",
                            (json.dumps(updated, ensure_ascii=False), record_id))
+
+    def open_mail_provider_requests(self) -> list[dict]:
+        """Check all open account operations independently of history pagination."""
+        self._ensure_database()
+        with self._connect() as conn, conn.cursor() as cursor:
+            cursor.execute("""SELECT id, record_id, action_code, target_value, status FROM provider_requests
+                              WHERE module_code = 'emails' AND status IN ('pending', 'sent', 'partial')
+                              AND action_code IN ('create', 'delete', 'reset_password', 'add_alias')""")
+            return [dict(zip(("id", "record_id", "action_code", "target_value", "status"), row))
+                    for row in cursor.fetchall() or []]
 
     def list_provider_requests(self, *, module_code: str = "", record_id: str = "", limit: int = 500) -> list[dict]:
         self._ensure_database()
@@ -264,8 +276,73 @@ class ProviderRequestMixin:
                 conn.commit()
         return self.get_provider_request(request_id=request_id)
 
+    def _attach_pending_email(self, cursor, request: dict) -> dict:
+        """Create and link the inventory record in the caller's transaction."""
+        address = request["target_value"]
+        cursor.execute("SELECT payload_json FROM custom_service_records WHERE service_code='emails' AND trashed_at IS NULL FOR UPDATE")
+        if any(mail_target_occupied("create", address, json.loads(raw or "{}"), same_record=False)
+               for (raw,) in cursor.fetchall()):
+            raise ValueError("Cette adresse ou cet alias existe déjà dans Emails.")
+        values = {**request["confirmed_values"], "address": address, "status": CREATION_PENDING}
+        service = self.get_custom_service(code="emails")
+        if service and service.get("fields"):
+            values = validate_record_values(fields=service["fields"], values=values, fill_defaults=True)
+        record = self.save_custom_service_record(
+            service_code="emails", values=values, children=None,
+            changed_by=request["requested_by"], change_source="automation",
+        )
+        expected, confirmed = mail_request_changes(
+            action="create", record=record, target_value=address, account_type=values["type_compte"],
+        )
+        cursor.execute("""UPDATE provider_requests SET record_id=%s, expected_values_json=%s, confirmed_values_json=%s
+                          WHERE id=%s AND record_id=''""",
+                       (record["id"], json.dumps(expected, ensure_ascii=False),
+                        json.dumps(confirmed, ensure_ascii=False), request["id"]))
+        if cursor.rowcount != 1:
+            raise ValueError("Cette demande est déjà rattachée à une fiche.")
+        return record
+
+    def _stage_email_status(self, cursor, request: dict, pending: str) -> None:
+        cursor.execute("SELECT payload_json FROM custom_service_records WHERE id = %s AND service_code = 'emails' AND trashed_at IS NULL FOR UPDATE", (request["record_id"],))
+        record_row = cursor.fetchone()
+        if not record_row:
+            raise ValueError("Compte mail introuvable.")
+        values = json.loads(record_row[0] or "{}")
+        if str(values.get("address") or "").strip().lower() != request["target_value"].strip().lower():
+            raise ValueError("Adresse modifiée depuis la demande.")
+        changes = confirmed_mail_changes(
+            action=request["action_code"], target_value=request["target_value"],
+            expected=request["expected_values"], confirmed={"status": pending}, current=values,
+        )
+        self._save_email_changes(cursor, record_id=request["record_id"], current=values,
+                                 changes=changes, actor=request["requested_by"])
+        request["expected_values"]["status"] = pending
+        cursor.execute("UPDATE provider_requests SET expected_values_json = %s WHERE id = %s", (json.dumps(request["expected_values"], ensure_ascii=False), request["id"]))
+
+    def _index_provider_email(self, record_id: str) -> dict:
+        record = self._provider_request_record(record_id)
+        service = self.get_custom_service(code="emails")
+        if record and service:
+            upsert_record_index(manager=self, service=service, record=record)
+        return record
+
+    def ensure_provider_creation_record(self, *, request_id: str) -> dict:
+        """Automation action. Lock and recheck the delivered request before writing."""
+        if not getattr(self, "_transaction_connection", None):
+            raise ValueError("Transaction de création requise.")
+        with self._connect() as conn, conn.cursor() as cursor:
+            cursor.execute(f"SELECT {_SELECT} FROM provider_requests WHERE id=%s FOR UPDATE", (request_id,))
+            request = _row(cursor.fetchone())
+            if (not request or request["module_code"] != "emails" or request["action_code"] != "create"
+                    or request["status"] not in {"sent", "partial"}):
+                raise ValueError("Demande de création envoyée introuvable.")
+            if not request["record_id"]:
+                return self._attach_pending_email(cursor, request)
+            self._stage_email_status(cursor, request, CREATION_PENDING)
+        return self._index_provider_email(request["record_id"])
+
     def mark_provider_request_sent(self, *, request_id: str, sent_by: str = "") -> dict:
-        """Record delivery and move a deletion request to the existing pending status."""
+        """Record delivery and stage the corresponding inventory status."""
         self._ensure_database()
         with self._connect() as conn:
             with conn.cursor() as cursor:
@@ -275,27 +352,14 @@ class ProviderRequestMixin:
                     raise ValueError("Demande introuvable.")
                 if not (request["action_code"] in {"record_mail", REMINDER_ACTION} and request["status"] == "sending"):
                     require_followup_transition(request["status"], "sent")
-                if request["module_code"] == "emails" and request["action_code"] == "delete":
-                    cursor.execute("SELECT payload_json FROM custom_service_records WHERE id = %s AND service_code = 'emails' AND trashed_at IS NULL FOR UPDATE", (request["record_id"],))
-                    record_row = cursor.fetchone()
-                    if not record_row:
-                        raise ValueError("Compte mail introuvable.")
-                    values = json.loads(record_row[0] or "{}")
-                    old_status = str(values.get("status") or "")
-                    if old_status != str(request["expected_values"].get("status") or ""):
-                        raise ValueError("Le statut du compte a changé depuis la demande.")
-                    self._save_email_changes(cursor, record_id=request["record_id"], current=values,
-                                             changes={"status": "A supprimer"}, actor=request["requested_by"])
-                    request["expected_values"]["status"] = "A supprimer"
-                    cursor.execute("UPDATE provider_requests SET expected_values_json = %s WHERE id = %s", (json.dumps(request["expected_values"], ensure_ascii=False), request_id))
+                stage = request["module_code"] == "emails" and request["action_code"] == "delete"
+                if stage:
+                    self._stage_email_status(cursor, request, "A supprimer")
                 events = [*request["events"], _event("sent", sent_by or request["requested_by"])]
                 cursor.execute("UPDATE provider_requests SET status = 'sent', sent_at = UTC_TIMESTAMP(), events_json = %s WHERE id = %s", (json.dumps(events, ensure_ascii=False), request_id))
                 conn.commit()
-        if request["module_code"] == "emails" and request["action_code"] == "delete":
-            record = self._provider_request_record(request["record_id"])
-            service = self.get_custom_service(code="emails")
-            if record and service:
-                upsert_record_index(manager=self, service=service, record=record)
+        if stage:
+            self._index_provider_email(request["record_id"])
         return self.get_provider_request(request_id=request_id)
 
     def cancel_pending_provider_request(self, *, request_id: str, resolved_by: str) -> dict:
@@ -313,6 +377,46 @@ class ProviderRequestMixin:
                 conn.commit()
         return self.get_provider_request(request_id=request_id)
 
+    @staticmethod
+    def _save_resolution(cursor, request, resolution, resolved_by, note):
+        request_id = request["id"]
+        events = [*request["events"], _event(resolution, resolved_by, note)]
+        cursor.execute("""UPDATE provider_requests SET status = %s, resolved_by = %s,
+            resolution_note = CASE WHEN %s <> '' THEN %s ELSE resolution_note END,
+            resolved_at = CASE WHEN %s = 'partial' THEN NULL ELSE UTC_TIMESTAMP() END,
+            events_json = %s WHERE id = %s""",
+            (resolution, resolved_by, str(note or "")[:2000], str(note or "")[:2000], resolution,
+             json.dumps(events, ensure_ascii=False), request_id))
+
+    def complete_provider_request_from_record(self, *, record_id, action, previous, current, actor):
+        """Participate in the manual record transaction without writing the record again."""
+        if not getattr(self, "_transaction_connection", None):
+            raise ValueError("Transaction de fiche requise.")
+        with self._connect() as conn, conn.cursor() as cursor:
+            cursor.execute(f"""SELECT {_SELECT} FROM provider_requests
+                WHERE module_code='emails' AND record_id=%s AND action_code=%s
+                AND status IN ('sent', 'partial') FOR UPDATE""", (record_id, action))
+            rows = cursor.fetchall()
+            if len(rows) != 1:
+                return None
+            request = _row(rows[0])
+            if not matches_mail_completion(request, previous, current):
+                return None
+            if action == "create" and self._mail_target_occupied(cursor, request):
+                return None
+            require_followup_transition(request["status"], "done")
+            self._save_resolution(cursor, request, "done", actor,
+                                  f"Réalisation validée depuis la fiche Emails ({previous['status']} → {current['status']}).")
+            return self.get_provider_request(request_id=request["id"])
+
+    @staticmethod
+    def _mail_target_occupied(cursor, request):
+        cursor.execute("SELECT id, payload_json FROM custom_service_records WHERE service_code = 'emails' AND trashed_at IS NULL FOR UPDATE")
+        return any(mail_target_occupied(
+            request["action_code"], request["target_value"], json.loads(raw_values or "{}"),
+            same_record=str(existing_id) == request["record_id"],
+        ) for existing_id, raw_values in cursor.fetchall() or [])
+
     def resolve_provider_request(self, *, request_id: str, resolution: str, resolved_by: str, note: str = "", accept_current: bool = False) -> dict:
         if resolution not in {"done", "partial", "rejected"}:
             raise ValueError("Décision invalide.")
@@ -329,28 +433,10 @@ class ProviderRequestMixin:
                     if request["module_code"] != "emails":
                         raise ValueError("Module sans adaptateur de validation.")
                     changes = request["confirmed_values"]
-                    if request["action_code"] in {"create", "add_alias"}:
-                        cursor.execute("SELECT id, payload_json FROM custom_service_records WHERE service_code = 'emails' AND trashed_at IS NULL FOR UPDATE")
-                        for existing_id, raw_values in cursor.fetchall() or []:
-                            if request["action_code"] == "add_alias" and str(existing_id) == request["record_id"]:
-                                continue
-                            existing_values = json.loads(raw_values or "{}")
-                            occupied = {str(existing_values.get("address") or "").strip().lower()}
-                            occupied.update(part.strip().lower() for part in re.split(r"[,;\n]+", str(existing_values.get("alias") or "")) if part.strip())
-                            if request["target_value"].lower() in occupied:
-                                raise ValueError("Cette adresse ou cet alias existe déjà dans Emails.")
-                    if request["action_code"] == "create":
-                        changed_record_id = uuid.uuid4().hex
-                        cursor.execute("""INSERT INTO custom_service_records
-                            (id, service_code, payload_json, sync_source_kind, sync_target_kind, sync_external_id, sync_status, trashed_at, trash_reason, created_at, updated_at)
-                            VALUES (%s, 'emails', %s, '', '', '', 'active', NULL, '', UTC_TIMESTAMP(), UTC_TIMESTAMP())""",
-                            (changed_record_id, json.dumps(changes, ensure_ascii=False)))
-                        cursor.executemany("""INSERT INTO custom_service_record_history
-                            (service_code, record_id, field_key, old_value, new_value, changed_at, changed_by, change_source)
-                            VALUES ('emails', %s, %s, '', %s, UTC_TIMESTAMP(), %s, 'provider_request')""",
-                            [(changed_record_id, key, str(value), resolved_by) for key, value in changes.items()])
-                        cursor.execute("UPDATE provider_requests SET record_id = %s WHERE id = %s", (changed_record_id, request_id))
-                    elif changes:
+                    if request["record_id"] and request["action_code"] in {"create", "add_alias"}:
+                        if self._mail_target_occupied(cursor, request):
+                            raise ValueError("Cette adresse ou cet alias existe déjà dans Emails.")
+                    if changes and request["record_id"]:
                         changed_record_id = request["record_id"]
                         cursor.execute("SELECT payload_json FROM custom_service_records WHERE id = %s AND service_code = 'emails' AND trashed_at IS NULL FOR UPDATE", (changed_record_id,))
                         record_row = cursor.fetchone()
@@ -364,7 +450,8 @@ class ProviderRequestMixin:
                         )
                         self._save_email_changes(cursor, record_id=changed_record_id, current=values,
                                                  changes=changes, actor=resolved_by)
-                elif resolution == "rejected" and request["module_code"] == "emails" and request["action_code"] == "delete":
+                elif (resolution == "rejected" and request["module_code"] == "emails"
+                      and request["record_id"] and request["action_code"] in {"create", "delete"}):
                     changed_record_id = request["record_id"]
                     cursor.execute("SELECT payload_json FROM custom_service_records WHERE id = %s AND service_code = 'emails' AND trashed_at IS NULL FOR UPDATE", (changed_record_id,))
                     record_row = cursor.fetchone()
@@ -377,17 +464,8 @@ class ProviderRequestMixin:
                     )
                     self._save_email_changes(cursor, record_id=changed_record_id, current=values,
                                              changes=changes, actor=resolved_by)
-                events = [*request["events"], _event(resolution, resolved_by, note)]
-                cursor.execute("""UPDATE provider_requests SET status = %s, resolved_by = %s,
-                    resolution_note = CASE WHEN %s <> '' THEN %s ELSE resolution_note END,
-                    resolved_at = CASE WHEN %s = 'partial' THEN NULL ELSE UTC_TIMESTAMP() END,
-                    events_json = %s WHERE id = %s""",
-                    (resolution, resolved_by, str(note or "")[:2000], str(note or "")[:2000], resolution,
-                     json.dumps(events, ensure_ascii=False), request_id))
+                self._save_resolution(cursor, request, resolution, resolved_by, note)
                 conn.commit()
         if changed_record_id:
-            record = self._provider_request_record(changed_record_id)
-            service = self.get_custom_service(code="emails")
-            if record and service:
-                upsert_record_index(manager=self, service=service, record=record)
+            self._index_provider_email(changed_record_id)
         return self.get_provider_request(request_id=request_id)

@@ -79,6 +79,7 @@ const state = {
     providerRequestsScope: "module",
     providerRequestsModuleFilter: "emails",
     providerRequestsFocusId: "",
+    providerRequestsFocusIds: [],
     directoryContext: null,
     directoryRecordEditor: null,
     directoryAgentImportContext: null,
@@ -12772,7 +12773,7 @@ function syncNoCodeServiceEditorFromForm(form = document.getElementById("modal-s
             if (existing && !card.dataset.edited) return existing;
             return {
             id: String(card.dataset.automationRule || index + 1),
-            enabled: existing?.enabled !== false,
+            enabled: card.querySelector("[data-automation-enabled]")?.checked ?? (existing?.enabled !== false),
             trigger: {
                 ...existing?.trigger,
                 type: String(card.querySelector('[data-automation-trigger]')?.value || "record_created"),
@@ -12791,7 +12792,11 @@ function syncNoCodeServiceEditorFromForm(form = document.getElementById("modal-s
                 operator: String(row.querySelector('[data-condition-operator]')?.value || "equals"),
                 value: String(row.querySelector('[data-condition-value]')?.value || ""),
             })).filter((row) => row.field_key),
-            actions: Array.from(card.querySelectorAll('[data-automation-action]')).map((row, actionIndex) => ({
+            actions: card.querySelector("[data-automation-trigger]")?.value === "provider_creation_sent"
+                ? [{ type: "ensure_request_record" }]
+                : existing?.trigger?.type === "provider_creation_sent"
+                ? [{ type: "notify", recipient_kind: "module_followup" }]
+                : Array.from(card.querySelectorAll('[data-automation-action]')).map((row, actionIndex) => ({
                 ...existing?.actions?.[actionIndex],
                 type: String(row.querySelector('[data-action-type]')?.value || "notify"),
                 field_key: String(row.querySelector('[data-action-field]')?.value || ""),
@@ -15318,7 +15323,7 @@ function noCodeAutomationTriggerSettings(triggerType) {
     };
 }
 
-function noCodeAutomationTriggerFieldOptions(editor, triggerType, selectedFieldKey = "") {
+function noCodeAutomationTriggerFieldOptions(editor, triggerType) {
     const fields = Array.isArray(editor?.fields) ? editor.fields : [];
     const normalizedTrigger = String(triggerType || "").trim().toLowerCase();
     const documents = noCodeRecordDocumentEntries({ tile_config: editor?.tile_config || {} });
@@ -15332,16 +15337,12 @@ function noCodeAutomationTriggerFieldOptions(editor, triggerType, selectedFieldK
         return false;
     });
     const usesField = noCodeAutomationTriggerSettings(normalizedTrigger).usesField;
-    const options = compatibleFields.map((field) => {
-        const key = String(field?.field_key || "").trim();
-        return key ? `<option value="${escapeHtml(key)}" ${key === selectedFieldKey ? "selected" : ""}>${escapeHtml(String(field?.label || key))}</option>` : "";
-    }).join("");
-    return {
-        usesField,
-        markup: usesField
-            ? `<option value="">${compatibleFields.length ? "Choisir un champ" : "Aucun champ compatible"}</option>${options}`
-            : '<option value="">Sans objet pour ce déclencheur</option>',
-    };
+    const options = compatibleFields.filter(field => field?.field_key).map(field => ({
+        value: field.field_key, label: field.label || field.field_key,
+    }));
+    const hint = options.length ? "Choisir un champ" : "Aucun champ compatible";
+    options.unshift({ value: "", label: usesField ? hint : "Sans objet pour ce déclencheur" });
+    return { usesField, options };
 }
 
 function noCodeAutomationMailTemplates(editor, { approval = false } = {}) {
@@ -15491,8 +15492,8 @@ function readLinkedRecordAction(row) {
         existing_values: row.querySelector('[name="linked_values"]')?.value.split("\n").map(value => value.trim()).filter(Boolean) || Array.from(row.querySelectorAll('[name="linked_allowed"]:checked'), input => input.value) };
 }
 
-const triggerLabels = { mail_followup: "Suivi après un courrier envoyé", mail_prepared: "Brouillon de courrier préparé", mail_sent: "Envoi du courrier confirmé", record_created: "Nouvelle fiche", record_updated: "Fiche modifiee", field_changed: "Champ modifie", date: "Echeance", threshold: "Seuil", relation_created: "Relation ajoutee", relation_deleted: "Relation retiree", document_linked: "Document lié", import_completed: "Import", synchronization_completed: "Synchronisation", inactivity: "Inactivite" };
-const actionLabels = { request_mail_reminder: "Proposer une relance à valider", write_linked_record: "Créer ou mettre à jour une fiche liée", set_field: "modifier un champ", set_field_from_event: "préremplir depuis l'événement", notify: "notifier", email: "envoyer un e-mail", create_task: "creer une tache", add_relation: "ajouter une relation", remove_relation: "retirer une relation" };
+const triggerLabels = { provider_creation_sent: "Demande de création envoyée au prestataire", mail_followup: "Suivi après un courrier envoyé", mail_prepared: "Brouillon de courrier préparé", mail_sent: "Envoi du courrier confirmé", record_created: "Nouvelle fiche", record_updated: "Fiche modifiee", field_changed: "Champ modifie", date: "Echeance", threshold: "Seuil", relation_created: "Relation ajoutee", relation_deleted: "Relation retiree", document_linked: "Document lié", import_completed: "Import", synchronization_completed: "Synchronisation", inactivity: "Inactivite" };
+const actionLabels = { ensure_request_record: "Créer ou rattacher la fiche en attente", request_mail_reminder: "Proposer une relance à valider", write_linked_record: "Créer ou mettre à jour une fiche liée", set_field: "modifier un champ", set_field_from_event: "préremplir depuis l'événement", notify: "notifier", email: "envoyer un e-mail", create_task: "creer une tache", add_relation: "ajouter une relation", remove_relation: "retirer une relation" };
 
 function describeAutomationRule(editor, trigger, conditions, actions) {
     const fieldLabel = (key, fields = editor.fields || []) => fields.find(field => field.field_key === key)?.label || key || "";
@@ -15568,7 +15569,23 @@ function buildCompactNoCodeServiceAutomationsStepMarkup(editor) {
     });
     const cards = rules.map((rule, index) => {
         const trigger = rule?.trigger || { type: rule?.date_field_key ? "date" : "record_created", field_key: rule?.date_field_key || "", offset_days: rule?.offset_days || 0 };
-        const triggerFieldOptions = noCodeAutomationTriggerFieldOptions(editor, trigger.type, String(trigger.field_key || ""));
+        const triggerFieldOptions = noCodeAutomationTriggerFieldOptions(editor, trigger.type);
+        const triggerControl = window.NMPSharedUi.createFieldMarkup({
+            key: `automation_trigger_${index}`, label: "Déclencheur", inputType: "select",
+            value: trigger.type || "record_created", data: { automation_trigger: true },
+            options: Object.entries(triggerLabels)
+                .filter(([value]) => value !== "provider_creation_sent" || editor.code === "emails")
+                .map(([value, label]) => ({ value, label })),
+        });
+        const fieldControl = window.NMPSharedUi.createFieldMarkup({
+            key: `automation_field_${index}`, label: "Champ concerné", inputType: "select",
+            value: trigger.field_key || "", data: { automation_field: true },
+            disabled: !triggerFieldOptions.usesField, options: triggerFieldOptions.options,
+        });
+        const addRow = (kind, label) => createActionButtonMarkup({
+            className: kind === "action" ? "toolbar-btn automation-add-action" : "toolbar-btn automation-add-row",
+            action: `service:automation:add-${kind}`, label, attrs: { "data-rule-index": String(index) },
+        });
         const triggerSettings = noCodeAutomationTriggerSettings(trigger.type);
         const triggerValueControl = triggerSettings.usesValue
             ? `<label class="field"><span>Valeur du seuil</span><input data-automation-value type="number" value="${escapeHtml(String(trigger.value || ""))}"></label>`
@@ -15604,7 +15621,15 @@ function buildCompactNoCodeServiceAutomationsStepMarkup(editor) {
                 ${deleteButton("service:automation:remove-condition", { rule_index: index, condition_index: conditionIndex }, "Supprimer la condition")}
             </div>`;
         }).join("") : '<p class="muted automation-empty">Aucune condition : la regle s’applique toujours.</p>';
-        const actionsMarkup = actions.map((action, actionIndex) => {
+        const providerCreation = trigger.type === "provider_creation_sent";
+        const enabledControl = window.NMPSharedUi.createFieldMarkup({
+            key: `automation_enabled_${index}`, label: "Règle active", inputType: "checkbox",
+            checked: rule.enabled !== false, uncheckedValue: null, data: { automation_enabled: true },
+        });
+        const actionsMarkup = providerCreation
+            ? `<p><strong>${escapeHtml(actionLabels.ensure_request_record)}</strong></p>
+               <p class="muted">Après confirmation de l’envoi, créer la fiche avec l’adresse et le type de compte demandés ou conserver la fiche sélectionnée. Statut appliqué « Création en attente ».</p>`
+            : actions.map((action, actionIndex) => {
             const type = String(action?.type || "notify");
             const actionSummary = summary.effects[actionIndex];
             const selectedFieldKey = String(action?.field_key || "");
@@ -15643,7 +15668,7 @@ function buildCompactNoCodeServiceAutomationsStepMarkup(editor) {
                             : recipientSettings;
             return `<details data-automation-action data-action-kind="${escapeHtml(type)}" class="automation-action-card" ${actionIndex === 0 ? "open" : ""}><summary><span><strong>Action ${actionIndex + 1}</strong><small>${escapeHtml(actionSummary)}</small></span>${deleteButton("service:automation:remove-action", { rule_index: index, action_index: actionIndex }, "Supprimer l'action")}</summary><div class="automation-action-content"><div class="automation-compact-row"><select data-action-type>${(["document_linked","field_changed","record_created","record_updated"].includes(trigger.type) || type === "show_information") ? `<option value="show_information" ${type === "show_information" ? "selected" : ""}>Afficher une information</option>` : ""}<option value="request_mail_reminder" ${type === "request_mail_reminder" ? "selected" : ""}>${escapeHtml(actionLabels.request_mail_reminder)}</option><option value="write_linked_record" ${type === "write_linked_record" ? "selected" : ""}>Créer ou mettre à jour une fiche liée</option><option value="set_field" ${type === "set_field" ? "selected" : ""}>Modifier un champ</option><option value="set_field_from_event" ${type === "set_field_from_event" ? "selected" : ""}>Préremplir depuis l’événement</option><option value="notify" ${type === "notify" ? "selected" : ""}>Notification interne</option><option value="email" ${type === "email" ? "selected" : ""}>E-mail</option><option value="create_task" ${type === "create_task" ? "selected" : ""}>Creer une tache</option><option value="add_relation" ${type === "add_relation" ? "selected" : ""}>Ajouter relation</option><option value="remove_relation" ${type === "remove_relation" ? "selected" : ""}>Retirer relation</option></select></div><div class="automation-compact-grid">${actionSettings}</div></div></details>`;
         }).join("");
-        return `<details data-automation-rule="${escapeHtml(String(rule?.id || index + 1))}" class="automation-rule-accordion" ${index === 0 ? "open" : ""}><summary><span><strong>${escapeHtml(summary.title)}</strong><small>${escapeHtml(summary.description)}</small></span>${deleteButton("service:automation:remove", { rule_index: index }, "Supprimer la regle")}</summary><div class="automation-rule-content"><details class="automation-section" open><summary>Quand</summary><div class="automation-compact-grid"><label class="field"><span>Declencheur</span><select data-automation-trigger>${Object.entries(triggerLabels).map(([value, label]) => `<option value="${value}" ${trigger.type === value ? "selected" : ""}>${label}</option>`).join("")}</select></label><label class="field"><span>Champ concerne</span><select data-automation-field ${triggerFieldOptions.usesField ? "" : "disabled"}>${triggerFieldOptions.markup}</select></label>${triggerValueControl}${triggerOffsetControl}${triggerScopeControl}</div></details><details class="automation-section"><summary>Si <small>${conditions.length ? `${conditions.length} condition(s)` : "aucune condition"}</small></summary>${conditionsMarkup}<button type="button" class="toolbar-btn automation-add-row" data-action="service:automation:add-condition" data-rule-index="${index}">Ajouter une condition</button></details><details class="automation-section" open><summary>Alors <small>${actions.length} action(s)</small></summary>${actionsMarkup}<button type="button" class="toolbar-btn automation-add-action" data-action="service:automation:add-action" data-rule-index="${index}">Ajouter une action</button></details></div></details>`;
+        return `<details data-automation-rule="${escapeHtml(String(rule?.id || index + 1))}" class="automation-rule-accordion" ${index === 0 ? "open" : ""}><summary><span><strong>${escapeHtml(summary.title)}</strong><small>${escapeHtml(summary.description)}</small></span>${deleteButton("service:automation:remove", { rule_index: index }, "Supprimer la regle")}</summary><div class="automation-rule-content">${enabledControl}<details class="automation-section" open><summary>Quand</summary><div class="automation-compact-grid">${triggerControl}${fieldControl}${triggerValueControl}${triggerOffsetControl}${triggerScopeControl}</div></details><details class="automation-section"><summary>Si <small>${conditions.length ? `${conditions.length} condition(s)` : "aucune condition"}</small></summary>${conditionsMarkup}${addRow("condition", "Ajouter une condition")}</details><details class="automation-section" open><summary>Alors <small>${actions.length} action(s)</small></summary>${actionsMarkup}${providerCreation ? "" : addRow("action", "Ajouter une action")}</details></div></details>`;
     }).join("");
     return `<section class="modal-section automation-editor"><div class="type-schema-fields-head"><div><h3>Automatisations</h3><p class="muted">Commencez simplement par un declencheur et une action. Les conditions sont facultatives.</p></div><button type="button" class="primary-btn" data-action="service:automation:add">Ajouter une regle</button></div><div class="inventory-row-actions automation-presets"><span class="muted">Préréglages :</span><button type="button" class="toolbar-btn" data-action="service:automation:preset" data-preset="date">Echeance a venir</button>${createActionButtonMarkup({ preset: "secondary", type: "button", action: "service:automation:preset", label: actionLabels.request_mail_reminder, data: { preset: "reminder" } })}<button type="button" class="toolbar-btn" data-action="service:automation:preset" data-preset="status">Changement de statut</button><button type="button" class="toolbar-btn" data-action="service:automation:preset" data-preset="threshold">Seuil</button><button type="button" class="toolbar-btn" data-action="service:automation:preset" data-preset="created">Nouvelle fiche</button></div><div class="automation-rule-list">${cards || '<p class="muted automation-empty">Aucune regle configuree. Ajoutez une regle ou choisissez un prereglage.</p>'}</div></section>`;
 }
@@ -20851,9 +20876,9 @@ function buildNoCodeRecordsModalMarkup(context) {
                 title: "Vider la recherche et les filtres rapides",
                 disabled: !noCodeServiceRecordsHasActiveFilters(context),
             },
-            isEmailService && hasNoCodeServicePermission("emails", "create") ? {
+            isEmailService && (hasNoCodeServicePermission("emails", "create") || hasNoCodeServicePermission("emails", "update")) ? {
                 primary: true, action: "provider:request:create",
-                label: "Demande au prestataire", title: "Demander la création d'un compte mail",
+                label: "Demande au prestataire", title: "Créer une adresse ou envoyer une demande pour les comptes sélectionnés",
             } : null,
             ],
         },
@@ -20957,21 +20982,92 @@ function providerRequestPayload(form) {
         template_code: String(data.get("template_code") || ""),
         action_code: String(form.dataset.actionCode || ""),
         record_id: String(form.dataset.recordId || ""),
-        target_value: String(data.get("target_value") || "").trim(),
+        account_address: String(data.get("account_address") || "").trim(),
+        target_value: String(data.get("new_address") || data.get("target_value") || "").trim(),
         account_type: String(data.get("account_type") || "nominatif"),
         note: String(data.get("note") || ""),
         reminder_due_at: String(data.get("reminder_due_at") || "").trim(),
     };
 }
 
+function providerAccountChoices(records) {
+    const accounts = new Map();
+    for (const row of records) {
+        const address = String(row.values?.address || "").trim().toLowerCase();
+        if (!/^[^\s@,;]+@[^\s@,;]+\.[^\s@,;]+$/.test(address)) continue;
+        const status = String(row.values?.status || "").trim().toLowerCase();
+        accounts.set(address, accounts.has(address) ? "duplicate" : status);
+    }
+    const addresses = [...accounts.keys()].sort();
+    return {
+        active: addresses.filter(address => accounts.get(address) === "actif"),
+        deletion: addresses.filter(address => ["actif", "a supprimer"].includes(accounts.get(address))),
+    };
+}
+
+function bindProviderAccountSuggestions(form) {
+    const input = form.elements.account_address;
+    if (!input) return () => {};
+    const help = input.closest("[data-shared-field]").querySelector(".shared-field-help");
+    if (!hasNoCodeServicePermission("emails", "read")) {
+        help.textContent = "Le droit de lecture des adresses est requis pour les suggestions.";
+        return () => {};
+    }
+    const hint = help.textContent;
+    let choices;
+    let loading = false;
+    const refresh = () => {
+        if (!form.isConnected || input.disabled) return;
+        if (choices) {
+            const values = form.dataset.actionCode === "delete" ? choices.deletion : choices.active;
+            window.NMPSharedUi.formControls.setFieldSuggestions(input, values);
+        } else if (!loading) {
+            loading = true;
+            help.textContent = "Chargement des adresses…";
+            fetchAllNoCodeServiceRecords("emails").then(page => {
+                if (!form.isConnected) return;
+                help.textContent = hint;
+                choices = providerAccountChoices(page.items);
+                refresh();
+            }).catch(() => {
+                loading = false;
+                if (form.isConnected) {
+                    help.textContent = "Suggestions indisponibles. Saisissez l’adresse complète pour la vérifier à l’aperçu.";
+                }
+            });
+        }
+    };
+    input.addEventListener("input", refresh);
+    return refresh;
+}
+
+const providerSelections = new WeakMap();
+
 async function openProviderRequestForm(action, record = null, { pushBack = true } = {}) {
     const kind = String(action || "").trim();
-    if (!PROVIDER_MAIL_ACTION_LABELS[kind]) return;
-    const recordId = String(record?.id || "");
-    const address = String(record?.values?.address || "");
-    const templates = await requestJson(`/provider-requests/templates?record_id=${encodeURIComponent(recordId)}`);
+    const rows = Array.isArray(record) ? record : record ? [record] : [];
+    const targets = rows.map(row => ({
+        record_id: String(row.id || row.record_id || "").trim(),
+        target_value: String(row.values?.address || "").trim(),
+    }));
+    if (!targets.length && kind !== "choose" && kind !== "create") throw new Error("Sélectionnez un compte mail.");
+    if (targets.some(item => !item.record_id || !item.target_value)) throw new Error("Sélection incomplète. Actualisez les adresses.");
+    const recordId = targets[0]?.record_id || "";
+    const multiple = targets.length > 1;
+    const catalogs = [];
+    if (hasNoCodeServicePermission("emails", "update")) {
+        catalogs.push(requestJson("/provider-requests/templates?existing_record=true"));
+    }
+    if (hasNoCodeServicePermission("emails", "create")) {
+        catalogs.push(requestJson("/provider-requests/templates"));
+    }
+    const templates = (await Promise.all(catalogs)).flat()
+        .filter(row => !multiple || row.task_type !== "provider:add_alias");
     templates.sort((a, b) => Number(Boolean(b.is_default)) - Number(Boolean(a.is_default)) || String(a.code).localeCompare(String(b.code)));
-    const selected = templates.find(row => row.task_type === `provider:${kind}`);
+    const preparingCreation = rows.length > 0 && rows.every(row =>
+        ["Création en attente", "Création refusée"].includes(row.values?.status));
+    const preferred = kind === "choose" && preparingCreation ? "create" : kind;
+    const selected = templates.find(row => row.task_type === `provider:${preferred}`);
     const field = window.NMPSharedUi.formControls.createFieldMarkup;
     const templateLabel = row => `${PROVIDER_MAIL_ACTION_LABELS[row.task_type.replace("provider:", "")]} — ${row.label}`;
     const options = templates.map(row => ({ value: row.code, label: templateLabel(row) }));
@@ -20979,21 +21075,28 @@ async function openProviderRequestForm(action, record = null, { pushBack = true 
     if (pushBack) pushModalBackSnapshot();
     openModal("Demande au prestataire", `
         <form id="provider-request-form" class="modal-form" data-action-code="${escapeHtml(kind)}" data-record-id="${escapeHtml(recordId)}">
-            <p class="muted">${escapeHtml(address)}</p>
+            ${recordId ? `<p class="muted">${multiple ? `${targets.length} adresses · Une seule demande groupée<br>` : ""}${targets.map(item => escapeHtml(item.target_value)).join(", ")}</p>` : ""}
             ${field({
                 key: "template_code", label: "Type de demande / modèle de mail", inputType: "select",
                 value: selected?.code || "", required: true, options,
             })}
             ${hasGlobalAdminRole() ? createActionButtonMarkup({action:"provider:request:edit-template",type:"button",label:"Modifier le modèle sélectionné",disabled:!selected}) : ""}
             <p class="muted">La modification du modèle s'applique aussi aux prochaines demandes.</p>
-            <div data-provider-target>${window.NMPSharedUi.formControls.createFieldMarkup({key:"target_value",label:kind === "create" ? "Nouvelle adresse mail" : "Nouvel alias",inputType:"email",placeholder:"nom@domaine.fr"})}</div>
-            ${kind === "create" ? field({
+            ${!recordId ? `<div data-provider-account>${field({
+                key: "account_address", label: "Adresse principale existante", inputType: "email",
+                suggestions: true, autocomplete: "off", placeholder: "Saisissez les premières lettres…",
+                help: "Choisissez une adresse principale dans les suggestions ou saisissez-la en entier. ITops la vérifiera à l’aperçu.",
+            })}</div>` : ""}
+            <div data-provider-target>${field({ key: "target_value", label: "Nouvel alias", inputType: "email", placeholder: "nom@domaine.fr" })}</div>
+            ${!recordId ? `<div data-provider-create>${field({
+                key: "new_address", label: "Nouvelle adresse à créer", inputType: "email", placeholder: "nom@domaine.fr",
+            })}${field({
                 key: "account_type", label: "Type de compte", inputType: "select", value: "nominatif",
                 options: [
                     { value: "nominatif", label: "Nominatif" }, { value: "generique", label: "Générique" },
                     { value: "technique", label: "Technique" }, { value: "partage", label: "Partagé" },
                 ],
-            }) : ""}
+            })}</div>` : ""}
             <div data-provider-reminder>${window.NMPSharedUi.formControls.createFieldMarkup({key:"reminder_due_at",label:"Rappel de suivi (facultatif)",inputType:"date",help:"Cette date sert uniquement à vérifier que le prestataire a traité la demande."})}</div>
             ${field({ key: "note", label: "Détails", multiline: true, wide: true, maxlength: 2000 })}
             <p class="muted" data-provider-password>Ne saisissez aucun mot de passe ici. Demandez une transmission par le canal sécurisé convenu avec le prestataire.</p>
@@ -21002,25 +21105,37 @@ async function openProviderRequestForm(action, record = null, { pushBack = true 
             ${createModalActionsMarkup({ buttons: [
                 { preset: "cancel", type: "button" },
                 { className: "toolbar-btn primary-btn", type: "button", action: "provider:request:preview", label: "Prévisualiser le mail" },
-                { className: "toolbar-btn primary-btn", type: "submit", label: "Envoyer la demande", disabled: true },
+                { className: "toolbar-btn primary-btn", type: "submit", label: multiple ? "Envoyer la demande groupée" : "Envoyer la demande", disabled: true },
             ] })}
         </form>`, noCodeInlineOptions("min(720px, calc(100vw - 40px))", { inline: true }));
     const form = document.getElementById("provider-request-form");
+    providerSelections.set(form, targets);
+    const refreshAccounts = bindProviderAccountSuggestions(form);
     const updateType = () => {
         const template = templates.find(row => row.code === form.elements.template_code.value);
         const type = template?.task_type.replace("provider:", "") || kind;
         form.dataset.actionCode = type;
-        const needsAddress = type === "create" || type === "add_alias";
-        form.querySelector("[data-provider-target]").hidden = !needsAddress;
-        form.elements.target_value.required = needsAddress;
-        form.elements.target_value.disabled = !needsAddress;
-        form.querySelector("[data-provider-reminder]").hidden = type !== "delete";
-        form.elements.reminder_due_at.disabled = type !== "delete";
+        const visible = {
+            account: !recordId && Boolean(template) && type !== "create",
+            create: !recordId && type === "create",
+            target: type === "add_alias",
+            reminder: type === "delete",
+        };
+        for (const [section, enabled] of Object.entries(visible)) {
+            const container = form.querySelector(`[data-provider-${section}]`);
+            if (!container) continue;
+            container.hidden = !enabled;
+            for (const control of container.querySelectorAll("input, select")) {
+                control.disabled = !enabled;
+                control.required = enabled && section !== "reminder";
+            }
+        }
+        refreshAccounts();
         form.querySelector("[data-provider-password]").hidden = type !== "reset_password";
         const edit = form.querySelector('[data-action="provider:request:edit-template"]');
         if (edit) edit.disabled = !template;
         invalidateProviderPreview(form);
-        if (!template) form.querySelector("#provider-request-feedback").textContent =
+        if (!template && (!templates.length || kind !== "choose")) form.querySelector("#provider-request-feedback").textContent =
             "Aucun modèle actif pour cette demande. Vérifiez le catalogue des messages.";
     };
     form.elements.template_code.addEventListener("change", updateType);
@@ -21043,7 +21158,17 @@ async function openProviderRequestForm(action, record = null, { pushBack = true 
     updateType();
 }
 
+function selectedProviderPayload(form) {
+    const payload = providerRequestPayload(form);
+    const targets = providerSelections.get(form) || [];
+    if (!targets.length) return payload;
+    if (payload.action_code === "add_alias") return { ...payload, account_address: targets[0].target_value };
+    if (targets.length === 1) return { ...payload, ...targets[0] };
+    return { ...payload, record_id: "", target_value: "", targets };
+}
+
 function invalidateProviderPreview(form) {
+    delete form.dataset.matchedId;
     form.dataset.previewRevision = String(Number(form.dataset.previewRevision || 0) + 1);
     form.querySelector("#provider-request-preview").hidden = true;
     form.querySelector('button[type="submit"]').disabled = true;
@@ -21059,14 +21184,29 @@ async function previewProviderRequest(form) {
     if (!form.elements.template_code.value) return;
     if (!form.reportValidity()) return;
     const revision = invalidateProviderPreview(form);
-    if (feedback) feedback.textContent = "Préparation du message...";
+    const payload = selectedProviderPayload(form);
+    feedback.textContent = "Préparation du message…";
     try {
-        const result = await requestJson("/provider-requests/preview", { method: "POST", body: JSON.stringify(providerRequestPayload(form)) });
+        const result = await requestJson("/provider-requests/preview", { method: "POST", body: JSON.stringify(payload) });
         if (form.dataset.previewRevision !== revision || !form.isConnected) return;
-        if (preview) {
-            preview.innerHTML = `<h3>Vérifier avant l'envoi</h3><dl class="detail-list"><dt>Destinataire</dt><dd>${escapeHtml(result.recipient)}</dd>${result.cc ? `<dt>Copie (CC)</dt><dd>${escapeHtml(result.cc)}</dd>` : ""}<dt>Objet</dt><dd>${escapeHtml(result.subject)}</dd><dt>Message</dt><dd><pre class="tool-output-pre">${escapeHtml(result.body)}</pre></dd></dl>`;
-            preview.hidden = false;
-        }
+        if (payload.account_address) form.dataset.matchedId = String(result.record_id || "");
+        const effect = {
+            create: result.automated_count === 0
+                ? "Aucune règle de création ne s’applique. L’envoi ne créera pas de fiche et ne changera pas le statut."
+                : result.targets && result.automated_count < result.targets.length
+                ? `La règle placera ${result.automated_count} fiche(s) sur ${result.targets.length} en création en attente.`
+                : result.record_id || result.targets
+                ? "Après envoi, les fiches sélectionnées passent à « Création en attente ». Validez le suivi pour les activer."
+                : "Après envoi, ITops crée la fiche au statut « Création en attente ». Validez le suivi pour l’activer.",
+            delete: "Après envoi, le statut passe à « À supprimer ». La validation du suivi le passe à « Supprimé ». Un refus rétablit le statut initial.",
+            reset_password: "Le prestataire réinitialise le mot de passe. ITops ne modifie ni le statut ni le mot de passe enregistré.",
+            add_alias: "ITops ajoute l’alias à la fiche uniquement à la validation du suivi.",
+        }[payload.action_code];
+        const status = result.expected_values?.status;
+        const matched = payload.account_address
+            ? `Fiche retrouvée pour ${payload.account_address}${status ? ` (statut actuel : ${status})` : ""}. ` : "";
+        preview.innerHTML = `<h3>Vérifier avant l’envoi</h3><p class="muted">${escapeHtml(matched + (effect || ""))}</p><dl class="detail-list"><dt>Destinataire</dt><dd>${escapeHtml(result.recipient)}</dd>${result.cc ? `<dt>Copie (CC)</dt><dd>${escapeHtml(result.cc)}</dd>` : ""}<dt>Objet</dt><dd>${escapeHtml(result.subject)}</dd><dt>Message</dt><dd><pre class="tool-output-pre">${escapeHtml(result.body)}</pre></dd></dl>`;
+        preview.hidden = false;
         if (send) send.disabled = false;
         if (feedback) feedback.textContent = "";
     } catch (error) {
@@ -21079,15 +21219,46 @@ async function submitProviderRequest(form) {
     const feedback = form.querySelector("#provider-request-feedback");
     const send = form.querySelector('button[type="submit"]');
     if (!send || send.disabled || form.dataset.delivery || !form.elements.template_code.value) return;
-    form.dataset.delivery = "sending";
+    const payload = selectedProviderPayload(form);
+    if (payload.account_address) {
+        if (!form.dataset.matchedId) return;
+        payload.record_id = form.dataset.matchedId;
+    }
+    const items = payload.targets || [];
+    const multiple = items.length > 1;
+    const revision = form.dataset.previewRevision;
     send.disabled = true;
-    if (feedback) feedback.textContent = "Envoi au prestataire...";
+    if (multiple) {
+        const confirmed = await confirmBatchAction({
+            count: items.length, title: "Demande au prestataire",
+            message: `${PROVIDER_MAIL_ACTION_LABELS[payload.action_code]} pour ${items.length} comptes ?`,
+            details: items.map(item => item.target_value), danger: payload.action_code === "delete",
+            confirmLabel: "Envoyer un seul mail",
+        });
+        if (!form.isConnected || revision !== form.dataset.previewRevision) return;
+        if (!confirmed) { send.disabled = false; return; }
+    }
+    form.dataset.delivery = "sending";
+    feedback.textContent = "Envoi au prestataire…";
     try {
-        await requestJson("/provider-requests", { method: "POST", body: JSON.stringify(providerRequestPayload(form)) });
+        const sent = await requestJson("/provider-requests", { method: "POST", body: JSON.stringify(payload) });
         form.dataset.delivery = "sent";
-        await openProviderRequestsModal(String(form.dataset.recordId || ""), { pushBack: false });
-        if (state.noCodeServiceRecordContext?.service?.code === "emails") {
-            await reloadNoCodeServiceRecordsPage(state.noCodeServiceRecordContext, { offset: state.noCodeServiceRecordContext.recordsPage?.offset || 0 });
+        markModalImpactedViewsDirty("emails");
+        if (!form.isConnected) return;
+        feedback.textContent = "Demande envoyée.";
+        const choice = await showItopsConfirm({
+            title: "Demande envoyée",
+            message: `Votre demande a bien été envoyée au prestataire ${sent.provider_name || sent.recipient}.`,
+            confirmLabel: "OK", showCancel: false, linkLabel: "Voir le suivi",
+        });
+        if (!form.isConnected) return;
+        if (choice === "link") {
+            await openProviderRequestsModal("", {
+                pushBack: false, focusRequestId: multiple ? "" : sent.id,
+                focusRequestIds: multiple ? sent.followup_ids : [],
+            });
+        } else {
+            await closeModalWithContextBack();
         }
     } catch (error) {
         if (form.dataset.delivery === "sent") {
@@ -21290,7 +21461,7 @@ class FollowupsTreeView extends (window.NMPSharedUi?.treeView?.SharedTreeView ||
     }
 }
 
-async function openProviderRequestsModal(recordId = "", { pushBack = true, scope = "module", moduleFilter = "", focusRequestId = "" } = {}) {
+async function openProviderRequestsModal(recordId = "", { pushBack = true, scope = "module", moduleFilter = "", focusRequestId = "", focusRequestIds = [] } = {}) {
     const isGeneral = scope === "general";
     const query = new URLSearchParams({ module_code: isGeneral ? "" : "emails" });
     if (recordId) query.set("record_id", recordId);
@@ -21305,7 +21476,8 @@ async function openProviderRequestsModal(recordId = "", { pushBack = true, scope
         }
     }
     const statusLabels = FOLLOWUP_STATUS_LABELS;
-    const requestRows = Array.isArray(requests) ? requests : [];
+    const wanted = new Set(focusRequestIds);
+    const requestRows = (Array.isArray(requests) ? requests : []).filter(row => !wanted.size || wanted.has(row.id));
     state.providerRequestsVisibleRows = requestRows;
     const activeFilter = isGeneral ? String(moduleFilter || "").trim().toLowerCase() : "emails";
     const modules = [...new Set(requestRows.map((request) => String(request.module_code || "").trim().toLowerCase()).filter(Boolean))];
@@ -21335,6 +21507,7 @@ async function openProviderRequestsModal(recordId = "", { pushBack = true, scope
         state.providerRequestsRecordId = "";
         state.providerRequestsScope = scope;
         state.providerRequestsFocusId = "";
+        state.providerRequestsFocusIds = [];
         return;
     }
     const rows = filteredRequests.map((request) => `
@@ -21372,6 +21545,7 @@ async function openProviderRequestsModal(recordId = "", { pushBack = true, scope
     state.providerRequestsScope = scope;
     state.providerRequestsModuleFilter = activeFilter;
     state.providerRequestsFocusId = focusRequestId;
+    state.providerRequestsFocusIds = focusRequestIds;
 }
 
 function refreshProviderRequestsModal() {
@@ -21380,6 +21554,7 @@ function refreshProviderRequestsModal() {
         scope: state.providerRequestsScope || "module",
         moduleFilter: state.providerRequestsModuleFilter || "",
         focusRequestId: state.providerRequestsFocusId || "",
+        focusRequestIds: state.providerRequestsFocusIds,
     });
 }
 
@@ -28730,7 +28905,12 @@ async function handlePortalModalClick(event) {
         return;
     }
     if (action === "provider:request:create") {
-        await openProviderRequestForm("create");
+        const rows = noCodeSelectedRecordRows(state.noCodeServiceRecordContext);
+        if (rows.length && !hasNoCodeServicePermission("emails", "update")) {
+            await showItopsAlert({ title: "Demande au prestataire", message: "Le droit de modification est requis pour les adresses sélectionnées." });
+            return;
+        }
+        await openProviderRequestForm("choose", rows);
         return;
     }
     if (action === "provider:settings:open") {
@@ -28741,7 +28921,8 @@ async function handlePortalModalClick(event) {
         const recordId = String(actionButton.dataset.recordId || "");
         const record = (state.noCodeServiceRecordContext?.records || []).find((row) => String(row.id || "") === recordId)
             || (String(state.noCodeRecordViewer?.record?.id || "") === recordId ? state.noCodeRecordViewer.record : null);
-        if (action === "provider:request:choose") await openProviderRequestForm("reset_password", record);
+        if (!record) throw new Error("Compte mail introuvable. Actualisez l’inventaire.");
+        if (action === "provider:request:choose") await openProviderRequestForm("choose", record);
         else await openProviderRequestForm(String(actionButton.dataset.actionCode || ""), record, { pushBack: false });
         return;
     }

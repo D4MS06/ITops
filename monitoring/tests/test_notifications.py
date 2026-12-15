@@ -37,6 +37,22 @@ class DummySMTP:
         pass
 
 
+def test_smtp_leaves_two_blank_lines_before_server_footer(monkeypatch):
+    from email import policy
+    from email.parser import BytesParser
+
+    smtp = DummySMTP("", 0)
+    monkeypatch.setattr(smtplib, "SMTP", lambda *args, **kwargs: smtp)
+    settings = NotificationSettings(smtp_host="smtp.example.org", smtp_auth_enabled=False,
+                                    use_tls=False, user="it@example.org", recipients="a@example.org")
+    for kind in ("provider", "internal"):
+        for ending in ("", "\n", "\r\n \r\n\r\n\r\n"):
+            send_alert_email("Test", "Bonjour,\n\nMerci à vous." + ending, settings=settings, sender_kind=kind)
+            wire = smtp.sent[-1].as_bytes(policy=policy.SMTP)
+            message = BytesParser(policy=policy.default).parsebytes(wire)
+            assert message.get_content() == "Bonjour,\r\n\r\nMerci à vous.\r\n\r\n\r\n"
+
+
 def test_send_alert_email_sends_with_auth(monkeypatch):
     smtp = DummySMTP("", 0)
 

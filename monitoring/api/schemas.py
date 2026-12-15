@@ -722,7 +722,14 @@ class NotificationTemplateUpsertRequest(BaseModel):
         return ", ".join(normalize_email_addresses(value))
 
 
+class ProviderMailTarget(BaseModel):
+    record_id: str = Field(min_length=1, max_length=191)
+    target_value: str = Field(min_length=1, max_length=320)
+
+
 class ProviderRequestPreviewInput(BaseModel):
+    account_address: str = Field(default="", max_length=254)
+    targets: list[ProviderMailTarget] = Field(default_factory=list)
     template_code: str = Field(default="", max_length=128)
     module_code: str = "emails"
     action_code: str = Field(min_length=1, max_length=64)
@@ -744,6 +751,8 @@ class ProviderRequestResolveInput(BaseModel):
 
 
 class ProviderRequestResponse(BaseModel):
+    provider_name: str = ""
+    followup_ids: list[str] = Field(default_factory=list)
     id: str
     module_code: str
     record_id: str = ""

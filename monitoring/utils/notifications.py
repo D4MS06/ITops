@@ -47,7 +47,9 @@ def send_alert_email(
     copies = [address for address in copies if address not in primary]
     if copies:
         msg["Cc"] = ", ".join(copies)
-    msg.set_content(body)
+    # Le premier saut termine la dernière ligne, les deux suivants séparent
+    # le message de la mention éventuelle ajoutée par le serveur de messagerie.
+    msg.set_content(body.rstrip() + "\n\n\n")
 
     with sent_mail_archive(settings) as archive:
         _send_smtp_message(msg, settings)

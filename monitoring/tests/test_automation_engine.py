@@ -10,6 +10,22 @@ from monitoring.services.automation_engine import (
 )
 
 
+def test_provider_creation_only_runs_for_delivery_and_eligible_accounts():
+    rule = {"trigger": {"type": "provider_creation_sent"}, "actions": [{"type": "ensure_request_record"}],
+            "conditions": [{"field_key": "type_compte", "operator": "equals", "value": "partage"}]}
+    actions = []
+    for event, account_type in [("record_created", "partage"), ("mail_sent", "partage"),
+                                ("provider_creation_sent", "technique"), ("provider_creation_sent", "partage")]:
+        execute_rules([rule], event={"type": event}, values={"type_compte": account_type}, apply_action=actions.append)
+    assert actions == rule["actions"]
+    with pytest.raises(ValueError):
+        normalize_rules([rule, rule])
+    with pytest.raises(ValueError):
+        normalize_rules([{**rule, "trigger": {"type": "record_created"}}])
+    with pytest.raises(ValueError):
+        normalize_rules([{**rule, "actions": [{"type": "notify"}]}])
+
+
 def test_creation_rule_runs_and_modifies_a_field():
     values = {"statut": "Nouveau"}
     actions = []
