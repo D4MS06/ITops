@@ -9,7 +9,7 @@ from contextlib import nullcontext
 from datetime import datetime
 
 from monitoring.services.automation_engine import execute_rules
-from monitoring.services.mail_templates import render_mail_template_text, resolve_exact_mail_template, mail_template_cc
+from monitoring.services.mail_templates import MAIL_VARIABLE, mail_template_cc, render_mail_template_text, resolve_exact_mail_template
 from monitoring.services.mail_addresses import normalize_email_address
 
 
@@ -24,6 +24,9 @@ MAIL_ACTIONS = {
     "reset_password": "Réinitialisation du mot de passe",
     "add_alias": "Création d'un alias",
 }
+
+
+GROUP_TASKS = {f"provider:{action}": f"provider:{action}:group" for action in MAIL_ACTIONS if action != "add_alias"}
 
 
 class ProviderRequestError(ValueError):
@@ -44,13 +47,47 @@ def provider_display_name(store, recipient: str) -> str:
     return str(matches[0].get("raison_sociale") or "").strip() if len(matches) == 1 else ""
 
 
-def list_provider_templates(store, *, existing_record: bool) -> list[dict]:
-    actions = set(MAIL_ACTIONS) - {"create"} if existing_record else {"create"}
+def list_provider_templates(store, *, existing_record: bool, grouped: bool = False, include_creation: bool = False) -> list[dict]:
+    actions = set(MAIL_ACTIONS) if existing_record else {"create"}
+    if existing_record and not include_creation:
+        actions.remove("create")
+    rows = [row for row in store.list_notification_templates(module_code="emails", limit=1000)
+            if row.get("is_active") and row.get("module_code") == "emails"]
     tasks = {f"provider:{action}" for action in actions}
-    return [
-        row for row in store.list_notification_templates(module_code="emails", limit=1000)
-        if row.get("is_active") and row.get("module_code") == "emails" and row.get("task_type") in tasks
-    ]
+    if grouped:
+        available = {row.get("task_type") for row in rows}
+        tasks = {group if group in available else task for task, group in GROUP_TASKS.items() if task in tasks}
+    return [row for row in rows if row.get("task_type") in tasks]
+
+
+def validate_provider_group_template(module: str, task: str, subject: str, body: str) -> None:
+    if task not in GROUP_TASKS.values():
+        return
+    if module != "emails":
+        raise ProviderRequestError("Rattachez le modèle groupé au module Emails.")
+
+    def list_count(text):
+        return sum((match[1] or match[2]).strip() == "address_list" for match in MAIL_VARIABLE.finditer(text))
+
+    if list_count(subject) or list_count(body) != 1:
+        raise ProviderRequestError("Insérez {{address_list}} une seule fois dans le corps du modèle groupé et jamais dans l’objet.", "conflict")
+
+
+def _resolve_provider_template(store, action: str, grouped: bool, code: str) -> dict:
+    task = f"provider:{action}"
+    if grouped:
+        group_task = GROUP_TASKS[task]
+        group = resolve_exact_mail_template(store, module_code="emails", task_type=group_task)
+        if group:
+            if not code or group.get("code") == code:
+                return group
+            task = group_task
+    template = resolve_exact_mail_template(store, module_code="emails", task_type=task, template_code=code)
+    if not template and code:
+        raise ProviderRequestError("Modèle indisponible pour cette sélection. Rouvrez la demande et choisissez un modèle actif.", "conflict")
+    if not template:
+        raise ProviderRequestError(f"Configurez le modèle de demande « {MAIL_ACTIONS[action]} » avant l'envoi.", "conflict")
+    return template
 
 
 def _check_open_requests(store, action, items):
@@ -237,9 +274,7 @@ def prepare_mail_provider_request(*, store, settings, action_code: str, record_i
             due_at = datetime.fromisoformat(due_at).strftime("%Y-%m-%d %H:%M:%S")
         except ValueError as exc:
             raise ProviderRequestError("Date de rappel invalide.") from exc
-    template = resolve_exact_mail_template(store, module_code="emails", task_type=f"provider:{action}", template_code=template_code)
-    if not template:
-        raise ProviderRequestError(f"Configurez le modèle de demande « {MAIL_ACTIONS[action]} » avant l'envoi.", "conflict")
+    template = _resolve_provider_template(store, action, grouped, template_code)
     try:
         recipient = normalize_email_address(str(template.get("recipient") or getattr(settings, "provider_recipient", "") or ""))
     except ValueError as exc:
@@ -290,11 +325,15 @@ def _group_template(template: dict, action: str, items: list[dict]) -> tuple[dic
         "- " + item["target_value"] + (f" ({item['account_type']})" if action == "create" else "")
         for item in items
     ]
+    listing = "\n".join(lines)
+    task = template.get("task_type")
+    if task == GROUP_TASKS[f"provider:{action}"]:
+        validate_provider_group_template("emails", task, template["subject_template"], template["body_template"])
+        return template, listing
     address = r"(?:\{\{\s*address\s*\}\}|\{address\})"
     account_type = r"(?:\{\{\s*account_type\s*\}\}|\{account_type\})"
     subject = str(template.get("subject_template") or "")
     body = str(template.get("body_template") or "")
-    listing = "\n".join(lines)
     subject = re.sub(r"(?:du compte|de)\s+" + address, "— {{address}}", subject, flags=re.I)
     body = re.sub(r"le mot de passe du compte\s+" + address, "les mots de passe des comptes suivants {{address}}", body, flags=re.I)
     body = re.sub(r"le compte(?: mail)?\s+" + address, "les comptes suivants {{address}}", body, flags=re.I)

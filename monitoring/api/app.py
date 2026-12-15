@@ -9178,12 +9178,16 @@ def _register_admin_routes(app: FastAPI, get_services, require_session) -> None:
             raise HTTPException(status_code=status_code, detail=str(exc)) from exc
 
     @app.get("/provider-requests/templates", response_model=list[NotificationTemplateResponse])
-    def list_provider_request_templates(record_id: str = "", existing_record: bool = False,
-                                        api: ApiServices = Depends(get_services), session=Depends(require_session)):
+    def list_provider_request_templates(
+        record_id: str = "", existing_record: bool = False, grouped: bool = False, include_creation: bool = False,
+        api: ApiServices = Depends(get_services), session=Depends(require_session),
+    ):
         existing = existing_record or bool(record_id.strip())
-        require_custom_service_permission(api=api, session=session, service_code="emails",
-                                          permission="update" if existing else "create")
-        return list_provider_templates(api.logs, existing_record=existing)
+        if existing or grouped:
+            require_custom_service_permission(api=api, session=session, service_code="emails", permission="update")
+        if not existing or include_creation:
+            require_custom_service_permission(api=api, session=session, service_code="emails", permission="create")
+        return list_provider_templates(api.logs, existing_record=existing, grouped=grouped, include_creation=include_creation)
 
     @app.post("/provider-requests/preview")
     def preview_provider_request(payload: ProviderRequestPreviewInput, api: ApiServices = Depends(get_services), session=Depends(require_session)) -> dict:

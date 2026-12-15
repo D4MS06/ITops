@@ -81,6 +81,21 @@ def test_notification_delivery_rejects_record_preview_template():
         _render_notification_task_message(SimpleNamespace(logs=store), {})
 
 
+@pytest.mark.parametrize("module,subject,body", [
+    ("emails", "{{address_list}}", "{{address_list}}"),
+    ("emails", "Objet", "{{address_list}} et {address_list}"),
+    ("emails", "Objet", "Liste manquante"),
+    ("other", "Objet", "{{address_list}}"),
+])
+def test_invalid_group_template_rejected_before_write(module, subject, body):
+    manager = object.__new__(MariaDBFileManager)
+    with pytest.raises(ValueError, match="address_list|Emails"):
+        manager.save_notification_template(
+            code="group", label="Groupe", module_code=module, task_type="provider:delete:group",
+            subject_template=subject, body_template=body,
+        )
+
+
 def test_template_store_rejects_invalid_recipient_before_database_write():
     manager = object.__new__(MariaDBFileManager)
     with pytest.raises(ValueError, match="Adresse e-mail invalide"):

@@ -3815,6 +3815,9 @@ const NOTIFICATION_TEMPLATE_TASK_TYPES = [
     { value: "provider:create", label: "Prestataire - créer un compte mail" },
     { value: "provider:delete", label: "Prestataire - supprimer un compte mail" },
     { value: "provider:reset_password", label: "Prestataire - réinitialiser un mot de passe" },
+    { value: "provider:create:group", label: "Prestataire - création groupée de comptes mail" },
+    { value: "provider:delete:group", label: "Prestataire - suppression groupée de comptes mail" },
+    { value: "provider:reset_password:group", label: "Prestataire - réinitialisation groupée des mots de passe" },
     { value: "provider:add_alias", label: "Prestataire - créer un alias" },
 ];
 
@@ -3824,7 +3827,8 @@ const NOTIFICATION_TEMPLATE_VARIABLES = [
     { key: "device_ip", label: "Monitoring : adresse IP" },
     { key: "old_status", label: "Monitoring : ancien état" },
     { key: "new_status", label: "Monitoring : nouvel état" },
-    { key: "address", label: "Adresse mail concernée" },
+    { key: "address", label: "Adresse mail concernée ou nombre de comptes du groupe" },
+    { key: "address_list", label: "Liste des comptes de la demande groupée" },
     { key: "account_type", label: "Type de compte mail" },
     { key: "alias", label: "Nouvel alias demandé" },
     { key: "requester", label: "Auteur de la demande" },
@@ -3840,7 +3844,7 @@ const NOTIFICATION_TEMPLATE_VARIABLES = [
 function notificationTemplateVariableButtonsMarkup(taskType) {
     const type = String(taskType || "").trim().toLowerCase();
     const keys = type === "record:preview" ? new Set(["record.id", "module.code"]) : type.startsWith("provider:")
-        ? new Set(["address", "account_type", "alias", "requester"])
+        ? new Set(type.endsWith(":group") ? ["address", "address_list", "requester"] : ["address", "account_type", "alias", "requester"])
         : type === "monitoring:status_change"
             ? new Set(["device_type", "device_name", "device_ip", "old_status", "new_status"])
             : new Set(["task.label", "task.message", "task.due_at", "module.code", "record.id", "trigger.value", "app.name"]);
@@ -21054,22 +21058,21 @@ async function openProviderRequestForm(action, record = null, { pushBack = true 
     if (targets.some(item => !item.record_id || !item.target_value)) throw new Error("Sélection incomplète. Actualisez les adresses.");
     const recordId = targets[0]?.record_id || "";
     const multiple = targets.length > 1;
-    const catalogs = [];
-    if (hasNoCodeServicePermission("emails", "update")) {
-        catalogs.push(requestJson("/provider-requests/templates?existing_record=true"));
-    }
-    if (hasNoCodeServicePermission("emails", "create")) {
-        catalogs.push(requestJson("/provider-requests/templates"));
-    }
-    const templates = (await Promise.all(catalogs)).flat()
-        .filter(row => !multiple || row.task_type !== "provider:add_alias");
+    const canUpdate = hasNoCodeServicePermission("emails", "update");
+    const canCreate = hasNoCodeServicePermission("emails", "create");
+    if (targets.length && !canUpdate) throw new Error("Le droit de modification des fiches Emails est requis.");
+    const query = new URLSearchParams({
+        existing_record: String(canUpdate), include_creation: String(canCreate), grouped: String(multiple),
+    });
+    const templates = await requestJson(`/provider-requests/templates?${query}`);
+    const templateAction = row => row.task_type.split(":")[1];
     templates.sort((a, b) => Number(Boolean(b.is_default)) - Number(Boolean(a.is_default)) || String(a.code).localeCompare(String(b.code)));
     const preparingCreation = rows.length > 0 && rows.every(row =>
         ["Création en attente", "Création refusée"].includes(row.values?.status));
     const preferred = kind === "choose" && preparingCreation ? "create" : kind;
-    const selected = templates.find(row => row.task_type === `provider:${preferred}`);
+    const selected = templates.find(row => templateAction(row) === preferred);
     const field = window.NMPSharedUi.formControls.createFieldMarkup;
-    const templateLabel = row => `${PROVIDER_MAIL_ACTION_LABELS[row.task_type.replace("provider:", "")]} — ${row.label}`;
+    const templateLabel = row => `${PROVIDER_MAIL_ACTION_LABELS[templateAction(row)]} — ${row.label}`;
     const options = templates.map(row => ({ value: row.code, label: templateLabel(row) }));
     if (!selected) options.unshift({ value: "", label: "Choisir un modèle actif", disabled: true });
     if (pushBack) pushModalBackSnapshot();
@@ -21113,7 +21116,7 @@ async function openProviderRequestForm(action, record = null, { pushBack = true 
     const refreshAccounts = bindProviderAccountSuggestions(form);
     const updateType = () => {
         const template = templates.find(row => row.code === form.elements.template_code.value);
-        const type = template?.task_type.replace("provider:", "") || kind;
+        const type = template ? templateAction(template) : kind;
         form.dataset.actionCode = type;
         const visible = {
             account: !recordId && Boolean(template) && type !== "create",

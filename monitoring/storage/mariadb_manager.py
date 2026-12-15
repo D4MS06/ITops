@@ -34,7 +34,8 @@ from monitoring.services.module_permissions import (
     effective_module_permissions,
     normalize_module_permissions,
 )
-from monitoring.services.provider_requests import normalize_email_address
+from monitoring.services.mail_addresses import normalize_email_address, normalize_email_addresses
+from monitoring.services.provider_requests import validate_provider_group_template
 from monitoring.storage.mariadb_auth_sessions import AuthSessionRepository
 from monitoring.storage.mariadb_bootstrap import MariaDBBootstrapper
 from monitoring.storage.mariadb_provider_requests import ProviderRequestMixin
@@ -5696,9 +5697,9 @@ class MariaDBFileManager(ProviderRequestMixin):
             raise ValueError("Sujet template obligatoire.")
         if not str(body_template or "").strip():
             raise ValueError("Corps template obligatoire.")
+        validate_provider_group_template(normalized_module, normalized_task, subject_template, body_template)
         normalized_recipient = normalize_email_address(recipient) if str(recipient or "").strip() else ""
         normalized_sender = normalize_email_address(sender_address) if str(sender_address or "").strip() else ""
-        from monitoring.services.mail_addresses import normalize_email_addresses
         normalized_cc = ", ".join(normalize_email_addresses(cc or ""))
         self._ensure_database()
         with self._connect() as conn:

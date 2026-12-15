@@ -333,6 +333,58 @@ def test_group_sends_one_message_for_all_selected_accounts(monkeypatch, action):
     assert len(sent) == 1
 
 
+@pytest.mark.parametrize("action", ["create", "delete", "reset_password"])
+def test_group_template_catalog_and_preview(action):
+    from monitoring.services.provider_requests import list_provider_templates
+
+    store = _Store()
+    store.template_action = action
+    single = store.list_notification_templates()[0]
+    group = {**single, "code": "group", "task_type": f"provider:{action}:group",
+             "subject_template": "Groupe {{address}}", "body_template": "Notre formulation\n{{address_list}}"}
+    store.list_notification_templates = lambda **kw: [single, group]
+    records = [{"id": name, "values": {"address": f"{name}@example.org", "status": "Actif", "type_compte": "partage"}}
+               for name in ("alice", "bob")]
+    store.list_custom_service_records = lambda **kw: records
+    targets = [{"record_id": row["id"], "target_value": row["values"]["address"]} for row in records]
+    assert list_provider_templates(store, existing_record=action != "create") == [single]
+    assert list_provider_templates(store, existing_record=action != "create", grouped=True) == [group]
+    args = dict(store=store, settings=SimpleNamespace(provider_cc=""), action_code=action)
+    for code in ("", "group"):
+        preview = prepare_mail_provider_request(**args, targets=targets, template_code=code)
+        assert preview["subject"] == "Groupe (2 comptes)"
+        assert preview["body"].startswith("Notre formulation")
+        assert all(preview["body"].count(t["target_value"]) == 1 for t in targets)
+    with pytest.raises(ProviderRequestError):
+        prepare_mail_provider_request(**args, targets=targets[:1], template_code="group")
+    with pytest.raises(ProviderRequestError, match="indisponible"):
+        prepare_mail_provider_request(**args, targets=targets, template_code=single["code"])
+    group["body_template"] = "Sans liste"
+    with pytest.raises(ProviderRequestError, match="address_list"):
+        prepare_mail_provider_request(**args, targets=targets)
+    group["is_active"] = False
+    assert list_provider_templates(store, existing_record=action != "create", grouped=True) == [single]
+    fallback = prepare_mail_provider_request(**args, targets=targets, template_code=single["code"])
+    assert all(t["target_value"] in fallback["body"] for t in targets)
+
+
+def test_combined_group_catalog_checks_permissions_and_skips_aliases():
+    store = _Store()
+    rows = [{"code": task, "module_code": "emails", "task_type": f"provider:{task}", "is_active": True}
+            for task in ("create", "create:group", "delete:group", "reset_password", "add_alias")]
+    store.list_notification_templates = lambda **kw: rows
+    app = FastAPI()
+    _register_admin_routes(app, lambda: SimpleNamespace(logs=store), lambda: SimpleNamespace(subject="editor"))
+    client = TestClient(app)
+    url = "/provider-requests/templates?grouped=true&existing_record=true&include_creation=true"
+    response = client.get(url)
+    assert response.status_code == 200
+    assert {row["code"] for row in response.json()} == {"create:group", "delete:group", "reset_password"}
+    for permission in ("create", "update"):
+        store.subject_has_module_permission = lambda **kw: kw["permission"] != permission
+        assert client.get(url).status_code == 403
+
+
 def test_manual_account_must_identify_exactly_one_primary_address():
     store = _Store()
     store.template_action = "delete"
