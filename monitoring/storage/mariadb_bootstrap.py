@@ -5,7 +5,7 @@ import json
 from hashlib import pbkdf2_hmac
 from typing import List
 
-from monitoring.services.provider_requests import EMAIL_STATUS_OPTIONS
+from monitoring.services.provider_requests import EMAIL_STATUS_OPTIONS, GROUP_TASKS
 from monitoring.services.text_encoding import repair_legacy_utf8_mojibake
 from monitoring.storage.json_manager import JSONFileManager
 from monitoring.utils.logger import log_with_timestamp
@@ -748,6 +748,7 @@ class MariaDBBootstrapper:
             MariaDBBootstrapper.ensure_email_service_rows(conn)
             MariaDBBootstrapper.ensure_email_creation_automation(conn)
             MariaDBBootstrapper.ensure_provider_mail_templates(conn)
+            MariaDBBootstrapper.ensure_group_provider_mail_templates(conn)
             manager._sync_custom_service_auth_modules(conn)
             MariaDBBootstrapper.ensure_system_relation_rows(conn)
             manager._ensure_shared_list_rows(conn)
@@ -834,6 +835,51 @@ class MariaDBBootstrapper:
                 "UPDATE notification_templates SET body_template = %s WHERE code = %s AND body_template = %s",
                 legacy_rows,
             )
+        conn.commit()
+
+    @staticmethod
+    def ensure_group_provider_mail_templates(conn) -> None:
+        """Install missing group variants once, keeping delivery settings local."""
+        variants = {
+            "provider:create": (
+                "provider-mail-create-group", "Création groupée de comptes mail",
+                "Demande de création de comptes mail {{address}}",
+                "Bonjour,\n\nPouvez-vous créer les comptes mail suivants ?\n\n{{address_list}}\n\nMerci de confirmer leur création.",
+            ),
+            "provider:delete": (
+                "provider-mail-delete-group", "Suppression groupée de comptes mail",
+                "Demande de suppression de comptes mail {{address}}",
+                "Bonjour,\n\nPourriez-vous, s’il vous plaît, supprimer les adresses mail suivantes ?\n\n"
+                "{{address_list}}\n\nMerci de confirmer leur suppression.\n\nBien cordialement,",
+            ),
+            "provider:reset_password": (
+                "provider-mail-reset-group", "Réinitialisation groupée des mots de passe mail",
+                "Réinitialisation des mots de passe {{address}}",
+                "Bonjour,\n\nMerci de réinitialiser les mots de passe des comptes suivants :\n\n"
+                "{{address_list}}\n\nDemandeur : {{requester}}\n\nMerci de transmettre les nouveaux mots de passe "
+                "par le canal sécurisé convenu, jamais par retour de mail.",
+            ),
+        }
+        with conn.cursor() as cursor:
+            cursor.execute("INSERT IGNORE INTO app_data_migrations(code, applied_at) VALUES (%s, UTC_TIMESTAMP())",
+                           ("email_provider_group_templates_v1",))
+            if not cursor.rowcount:
+                return
+            cursor.execute("""SELECT task_type, recipient, sender_address, cc, is_active FROM notification_templates
+                              WHERE module_code='emails' AND task_type LIKE 'provider:%'
+                              ORDER BY is_active DESC, is_default DESC, updated_at DESC, code""")
+            delivery = {}
+            for task, *settings in cursor.fetchall():
+                delivery.setdefault(task, settings)
+            for task, (code, label, subject, body) in variants.items():
+                group = GROUP_TASKS[task]
+                if group in delivery or task not in delivery:
+                    continue
+                cursor.execute("""INSERT IGNORE INTO notification_templates
+                    (code, label, module_code, task_type, subject_template, body_template,
+                     recipient, sender_address, cc, is_active, is_default)
+                    VALUES (%s, %s, 'emails', %s, %s, %s, %s, %s, %s, %s, 1)""",
+                    (code, label, group, subject, body, *delivery[task]))
         conn.commit()
 
     @staticmethod

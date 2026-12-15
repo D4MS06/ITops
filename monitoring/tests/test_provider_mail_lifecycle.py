@@ -21,11 +21,29 @@ def test_manual_mail_lifecycle_in_temporary_tables(monkeypatch):
         with conn.cursor() as cursor:
             for name in ("provider_requests", "custom_service_records", "custom_service_record_history",
                          "custom_services", "custom_service_fields", "custom_service_children",
-                         "app_settings", "app_data_migrations"):
+                         "app_settings", "app_data_migrations", "notification_templates"):
                 cursor.execute(f"CREATE TEMPORARY TABLE shape_{name} LIKE {name}")
                 cursor.execute(f"CREATE TEMPORARY TABLE {name} LIKE shape_{name}")
                 cursor.execute(f"SELECT COUNT(*) FROM {name}")
                 assert cursor.fetchone() == (0,)
+
+        MariaDBBootstrapper.ensure_provider_mail_templates(conn)
+        with conn.cursor() as cursor:
+            cursor.execute("""UPDATE notification_templates SET recipient='support@example.org',
+                              sender_address='it@example.org', cc='copy@example.org' WHERE task_type='provider:delete'""")
+        MariaDBBootstrapper.ensure_group_provider_mail_templates(conn)
+        with conn.cursor() as cursor:
+            cursor.execute("""SELECT task_type, body_template, recipient, sender_address, cc FROM notification_templates
+                              WHERE module_code='emails' AND task_type LIKE '%:group' AND is_active=1 AND is_default=1""")
+            groups = {task: (body, recipient, sender, cc) for task, body, recipient, sender, cc in cursor.fetchall()}
+            assert set(groups) == {"provider:create:group", "provider:delete:group", "provider:reset_password:group"}
+            assert all(row[0].count("{{address_list}}") == 1 for row in groups.values())
+            assert groups["provider:delete:group"][1:] == ("support@example.org", "it@example.org", "copy@example.org")
+            cursor.execute("UPDATE notification_templates SET label='Local', is_active=0 WHERE code='provider-mail-delete-group'")
+        MariaDBBootstrapper.ensure_group_provider_mail_templates(conn)
+        with conn.cursor() as cursor:
+            cursor.execute("SELECT label, is_active FROM notification_templates WHERE task_type='provider:delete:group'")
+            assert list(cursor.fetchall()) == [("Local", 0)]
 
         MariaDBBootstrapper.ensure_email_service_rows(conn)
         MariaDBBootstrapper.ensure_email_creation_automation(conn)
