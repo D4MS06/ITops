@@ -283,6 +283,39 @@ const formReference=require('./interface_form_reference.cjs');
 if(finalStage)scenarios['monitoring-device-edit']=portalSeed+formReference.monitoringDevice;
 const formLayoutReference=require('./interface_form_layout_reference.cjs');
 if(stage==='forms')scenarios['form-layout']=portalSeed+formLayoutReference.seed;
+if(stage==='forms')scenarios['database-maintenance']=portalSeed+`
+state.sessionRoleCode='admin';
+state.portalModules=state.moduleAccess;
+NMPSharedDownload.downloadBinary=async options=>{
+ if(!JSON.parse(options.body).maintenance)throw Error("Missing backup plan");
+ return {filename:'archive.itops-backup',size:7};
+};
+NMPSharedApi.requestJson=async(path,options)=>{
+ if(path.startsWith('/admin/database/maintenance/records?'))return window.manualUpdated?[]:[{id:'one',label:'Journal de test',record_version:'a'.repeat(64),value:''}];
+ if(path==='/admin/custom-services/demo/records/one'){
+  if(options?.method==='PUT')window.manualUpdated=JSON.parse(options.body).values.site==='Centre';
+  return {id:'one',service_code:'demo',label:'Journal de test',values:{nom:'Journal de test',site:window.manualUpdated?'Centre':''},children:[],version_token:'v1'};
+ }
+ if(path.startsWith('/admin/custom-services/demo/'))return [];
+ if(path.endsWith('/maintenance/preview'))return {version:'v',count:22};
+ if(path.endsWith('/maintenance/apply')){
+   const body=JSON.parse(options.body);
+   if(body.version!=='v'||body.backup_sha256.length!==64)throw Error('Missing file proof');
+   window.maintenanceApplied=true;
+   return {updated:22};
+ }
+ if(path!=='/admin/database/maintenance/audit' ||options.method!=='POST')throw Error('Incorrect audit request');
+ return {completed_at:'2026-12-16T12:00:00Z',modules:13,stats:{records:1200,links:1778,external_links:1020,invalid_records:0},
+  tables:[{name:'custom_service_records',data:123456,indexes:65536}],
+  findings:[{records:{module:'demo',kind:'missing',field:'site'},action:{kind:'legacy_gps'},area:'Cartographie',scope:'Panneaux municipaux',level:'info',count:22,title:'Champ obligatoire vide · Site (site)',advice:'Vérifier la source <script> avant tout nettoyage.'}]};
+};
+menuConfiguration.click();
+const maintenanceEntries=topMenuPanel.querySelectorAll('[data-action="menu:database:maintenance"]');
+if(maintenanceEntries.length!==1 || maintenanceEntries[0].disabled)throw Error('Missing maintenance entry');
+const database=maintenanceEntries[0].closest('.context-menu-submenu');
+if(!database?.querySelector('[data-action="menu:database:backup"]'))throw Error('Maintenance outside database submenu');
+database.querySelector('.context-menu-summary').click();
+`;
 if(stage==='forms')scenarios['module-settings']=portalSeed+formLayoutReference.settingsSeed;
 const rowFormattingReference=require('./interface_row_formatting_reference.cjs');
 if(stage==='forms')scenarios['row-formatting']=portalSeed+rowFormattingReference.seed;
@@ -559,6 +592,87 @@ async function main() {
      if(checks)report[report.length-1].roleEntityChecks=checks;
     }
     if(stage==='forms'&&family==='itops') {
+     if(scenario==='database-maintenance'){
+       await waitUntil(`!topMenuPanel.hidden && !!topMenuPanel.querySelector('.context-menu-submenu [data-action="menu:database:maintenance"]')?.getClientRects().length`);
+       await writeCapture(path.join(output,name+'-menu.png'),Buffer.from((await send('Page.captureScreenshot',{format:'png'})).data,'base64'));
+       await evaluate(`topMenuPanel.querySelector('.context-menu-submenu [data-action="menu:database:maintenance"]').click()`);
+       await waitUntil(`!!document.querySelector('[data-maintenance="run"]')`);
+       await evaluate(`document.querySelector('[data-maintenance="run"]').click()`);
+       await waitUntil(`!!document.querySelector('#maintenance-issues-body [data-tree-action="detail"]')`);
+       await writeCapture(path.join(output,name+'-report.png'),Buffer.from((await send('Page.captureScreenshot',{format:'png'})).data,'base64'));
+       await evaluate(`(()=>{
+         if(!document.querySelector('#maintenance-sizes-body').textContent.includes('custom_service_records'))throw Error('Missing volume');
+         document.querySelector('#maintenance-issues-body [data-tree-action="detail"]').click();
+         const detail=document.querySelector('.app-modal-child');
+         if(!detail?.textContent.includes('Vérifier la source <script>'))throw Error('Missing escaped recommendation');
+       })()`);
+       await waitUntil(`!!document.querySelector('#maintenance-records-body [data-tree-action="record"]')`);
+       await evaluate(`(()=>{
+         document.querySelector('#maintenance-records-body [data-tree-action="delete"]').click();
+       })()`);
+       await waitUntil(`!!document.querySelector('[name="repeat"]')`);
+       await evaluate(`(()=>{
+         const form=document.querySelector('[name="repeat"]').form;
+         if(!form.textContent.includes('Journal de test')||!form.textContent.includes('définitivement')||window.maintenanceApplied)throw Error('Missing deletion safeguard');
+         state.portalModules.find(row=>row.code==='service_demo').permissions=['read'];
+         form.querySelector('[data-action="modal:close"]').click();
+       })()`);
+       await waitUntil(`!!document.querySelector('#maintenance-records-body [data-tree-action="record"]')`);
+       await evaluate(`document.querySelector('#maintenance-records-body [data-tree-action="record"]').click()`);
+       await waitUntil(`document.querySelector('.linked-record-view [data-maintenance-reminder]')?.textContent.includes('Champ obligatoire vide')`);
+       await evaluate(`(()=>{
+         const view=document.querySelector('.linked-record-view');
+         if(!view.textContent.includes('Site · À vérifier')||view.querySelector('[data-action="service:record:focus-maintenance-field"]'))throw Error('Incorrect read-only reminder');
+         state.portalModules.find(row=>row.code==='service_demo').permissions=['read','update','delete'];
+         void closeModalWithContextBack();
+       })()`);
+       await waitUntil(`!!document.querySelector('#maintenance-records-body [data-tree-action="record"]')`);
+       await evaluate(`(()=>{
+         const search=document.querySelector('#maintenance-records-search');
+         search.value='Journal';search.dispatchEvent(new Event('input',{bubbles:true}));
+         document.querySelector('#maintenance-records-body [data-tree-action="record"]').click();
+       })()`);
+       await waitUntil(`!!document.querySelector('#modal-service-record-form')`);
+       await evaluate(`(()=>{
+         const form=document.querySelector('#modal-service-record-form');
+         const message=form.querySelector('[data-maintenance-reminder]');
+         if(!message?.textContent.includes('Champ obligatoire vide')||!message.textContent.includes('Vérifier la source <script>')||message.querySelector('script'))throw Error('Missing or unsafe audit reminder');
+         if(!form.textContent.includes('Site · À vérifier'))throw Error('Missing field marker');
+         form.querySelector('[data-action="service:record:focus-maintenance-field"]').click();
+       })()`);
+       await waitUntil(`document.activeElement?.name==='record_field_site'`);
+       await writeCapture(path.join(output,name+'-reminder.png'),Buffer.from((await send('Page.captureScreenshot',{format:'png'})).data,'base64'));
+       await evaluate(`void closeModalWithContextBack()`);
+       await waitUntil(`document.querySelector('#maintenance-records-search')?.value==='Journal' && !!document.querySelector('#maintenance-records-body [data-tree-action="record"]')`);
+       await evaluate(`document.querySelector('#maintenance-records-body [data-tree-action="record"]').click()`);
+       await waitUntil(`!!document.querySelector('#modal-service-record-form')`);
+       await evaluate(`(()=>{
+          const form=document.querySelector('#modal-service-record-form');
+          form.elements.record_field_site.value='Centre';
+          form.requestSubmit();
+       })()`);
+       await waitUntil(`window.manualUpdated && document.querySelector('#maintenance-records-search')?.value==='Journal' && document.querySelector('.app-modal-child')?.textContent.includes('Aucune fiche ne correspond')`);
+       await evaluate(`document.querySelector('[data-maintenance="prepare"]').click()`);
+       await waitUntil(`!!document.querySelector('[name="repeat"]')`);
+       await evaluate(`(()=>{
+         const form=document.querySelector('[name="repeat"]').form;
+         form.elements.password.value=form.elements.repeat.value="test-fixture-only";
+         form.requestSubmit();
+       })()`);
+       await waitUntil(`!!document.querySelector('[name="archive"]')`);
+       await evaluate(`(()=>{
+         const form=document.querySelector('[name="archive"]').form;
+         if(window.maintenanceApplied)throw Error('Applied without proof');
+         const dt=new DataTransfer();
+         dt.items.add(new File(['fixture'],'archive.itops-backup'));
+         form.elements.archive.files=dt.files;
+         form.elements.confirm.checked=true;
+         form.requestSubmit();
+       })()`);
+       await waitUntil(`window.maintenanceApplied && !document.querySelector('.app-modal-child') && !!document.querySelector('[data-maintenance="run"]:enabled')`);
+       await evaluate(`NMPSharedApi.requestJson=async()=>{throw Object.assign(Error('Not Found'),{status:404})};document.querySelector('[data-maintenance="run"]').click()`);
+       await waitUntil(`document.querySelector('[data-maintenance-root] [data-feedback]')?.textContent.includes('redémarrez-le') && !!document.querySelector('[data-maintenance="run"]:enabled')`);
+     }
      await moduleViewsReference.check({scenario,evaluate,waitUntil,capture:async(label)=>writeCapture(path.join(output,name+'-'+label+'.png'),Buffer.from((await send('Page.captureScreenshot',{format:'png'})).data,'base64'))});
      if(scenario==='row-formatting')report[report.length-1].rowFormattingChecks=await rowFormattingReference.check({evaluate,send,capture:async(label)=>writeCapture(path.join(output,name+'-'+label+'.png'),Buffer.from((await send('Page.captureScreenshot',{format:'png'})).data,'base64'))});
      const checks=await formLayoutReference.check({scenario,evaluate,waitUntil,capture:async(label)=>writeCapture(path.join(output,name+'-'+label+'.png'),Buffer.from((await send('Page.captureScreenshot',{format:'png'})).data,'base64'))});

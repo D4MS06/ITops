@@ -2403,9 +2403,10 @@ function topMenuDefinitions({moduleContext = null} = {}) {
             ],
         },
         {
-            label: "Base de donnees",
+            label: "Base de données",
             disabled: !canManageRoles,
             items: [
+                { label: "Auditer et optimiser la base…", action: "menu:database:maintenance" },
                 { label: "Sauvegarder...", action: "menu:database:backup" },
                 { label: "Exporter les notes utilisateur...", action: "menu:database:export-feedback-notes" },
                 { label: "Importer une sauvegarde...", action: "menu:database:import" },
@@ -5183,26 +5184,19 @@ async function downloadHttpsRootCertificate() {
     window.URL.revokeObjectURL(url);
 }
 
-async function downloadDatabaseBackup() {
+async function downloadDatabaseBackup({password, plan}) {
     const sharedDownload = window.NMPSharedDownload?.downloadBinary;
     if (typeof sharedDownload !== "function") {
         throw new Error("Module de telechargement indisponible.");
     }
-    const backupPassword = window.prompt("Definissez un mot de passe de sauvegarde (12 caracteres minimum). Conservez-le : il est indispensable a la restauration.");
-    if (backupPassword === null) {
-        return;
-    }
-    if (String(backupPassword).length < 12) {
-        throw new Error("Le mot de passe de sauvegarde doit contenir au moins 12 caracteres.");
-    }
-    await sharedDownload({
+    return sharedDownload({
         url: "/admin/database/backup",
         method: "POST",
         headers: {
             ...headers(),
             "Content-Type": "application/json",
         },
-        body: JSON.stringify({ backup_password: backupPassword }),
+        body: JSON.stringify({ backup_password:password, maintenance:plan }),
         defaultFilename: "itops-complet.itops-backup",
         normalizeErrorMessage,
     });
@@ -10667,13 +10661,17 @@ async function loadPortalOverviewSummary() {
     }catch{if(subject===state.sessionSubject && token===state.token && version===portalOverviewSummaryVersion){portalOverviewSummaryStatus='unavailable';}}
 }
 
-async function openNavigationEntitiesManager() {
+async function openConfigurationWorkspace(title, mount, options) {
     if (state.noCodeServiceEditor && !await confirmAbortNoCodeServiceEditor()) return;
     state.noCodeServiceEditor = null;
     state.activeNavigationView = null;
     setActiveModuleMenuContext(null);
-    openModal("Entités et navigation",'<section data-shared-surface="workspace"><p role="status">Chargement…</p></section>',{inlineHost:"portal"});
-    await window.NMPNavigationEntities.mount({root:appModalBody,requestJson,onSaved:async()=>{
+    openModal(title,'<section data-shared-surface="workspace"><p role="status">Chargement…</p></section>',{inlineHost:"portal"});
+    await mount({root:appModalBody,requestJson,...options});
+}
+
+async function openNavigationEntitiesManager() {
+    await openConfigurationWorkspace("Entités et navigation",window.NMPNavigationEntities.mount,{onSaved:async()=>{
         await loadNavigationEntities();await loadPortalOverviewSummary();renderModuleCards(state.moduleAccess);
     }});
 }
@@ -23069,11 +23067,16 @@ function buildNoCodeRecordEditorMarkup() {
         },
         disabled: !canViewCredentials || !hasCredentialPassword || !String(editor?.recordId || "").trim(),
     });
+    const reminder = window.NMPDatabaseMaintenance.recordReminder(context, editor.recordId);
+    let highlightedLabel = "";
     const fieldMarkup = fields.filter((field) => (
         editor.mode !== "create" || !hiddenOnCreate.has(String(field?.field_key || "").trim())
     )).filter((field) => noCodeRecordFieldIsVisible(service, editor, String(field?.field_key || "").trim())).map((field) => {
         const fieldKey = String(field.field_key || "").trim();
-        const label = String(field.label || fieldKey).trim() || fieldKey;
+        const fieldLabel = String(field.label || fieldKey).trim() || fieldKey;
+        const highlighted = reminder?.field === fieldKey;
+        if (highlighted) highlightedLabel = fieldLabel;
+        const label = highlighted ? fieldLabel + " · À vérifier" : fieldLabel;
         const kind = normalizeNoCodeKind(field.field_kind || "text");
         const currentValue = String((editor.values || {})[fieldKey] || "");
         if (kind === "gps") {
@@ -23196,6 +23199,7 @@ function buildNoCodeRecordEditorMarkup() {
         : "";
     return `
         <form data-shared-form-readonly="${!canEditRecord}" data-shared-readonly-selector="[name^=record_field_]" id="modal-service-record-form" class="modal-form ${formLayout.single_column ? "no-code-record-form-single-column" : ""}" data-record-id="${escapeHtml(String(editor.recordId || ""))}">
+            ${window.NMPDatabaseMaintenance.reminderMarkup(reminder, highlightedLabel)}
             <section class="modal-section">
                 <h3>${escapeHtml(editor.mode === "edit" ? `Modifier — ${noCodeRecordEditorEntityLabel(service)}` : `Creer — ${noCodeRecordEditorEntityLabel(service)}`)}</h3>
                 <div class="modal-settings-grid">
@@ -23715,7 +23719,8 @@ async function reloadNoCodeServiceRecordsPage(context, options = {}) {
     renderNoCodeServiceRecordsPagination();
 }
 
-async function openLinkedNoCodeRecordFromSummary(serviceCode, recordId, restoreActivity = null) {
+async function openLinkedNoCodeRecordFromSummary(serviceCode, recordId, restoreActivity = null, {edit=false, fresh=false, reminder=null} = {}) {
+    const token = state.token;
     const normalizedCode = normalizeNoCodeText(serviceCode).toLowerCase();
     const normalizedRecordId = String(recordId || "").trim();
     if (!normalizedCode || !normalizedRecordId) {
@@ -23735,14 +23740,25 @@ async function openLinkedNoCodeRecordFromSummary(serviceCode, recordId, restoreA
     if (!service) {
         throw new Error("Module introuvable.");
     }
-    const record = await fetchLinkedNoCodeRecord(normalizedCode, normalizedRecordId);
+    const record = fresh
+        ? await requestJson(`/admin/custom-services/${encodeURIComponent(normalizedCode)}/records/${encodeURIComponent(normalizedRecordId)}`,{cache:"no-store"})
+        : await fetchLinkedNoCodeRecord(normalizedCode, normalizedRecordId);
+    const relations = edit ? await fetchNoCodeServiceRelations(normalizedCode) : [];
+    if (token !== state.token) return;
     if (!record) {
         throw new Error("Fiche introuvable.");
     }
     pushModalBackSnapshot(restoreActivity ? {type:"module-activity",restore:restoreActivity} : undefined);
     state.directoryRecordEditor = null;
     state.noCodeServiceRecordContext = createLinkedRecordViewContext(service, record);
+    if (reminder) state.noCodeServiceRecordContext.maintenanceReminder = reminder;
     state.noCodeRecordEditor = null;
+    if (edit) {
+        state.noCodeRecordViewer = null;
+        state.noCodeServiceRecordContext.relations = relations;
+        openNoCodeRecordEditor(record,{inline:false});
+        return;
+    }
     state.noCodeRecordViewer = { record };
     if (normalizedCode === "emails") {
         state.noCodeRecordViewer.providerRequests = await requestJson(`/provider-requests?${new URLSearchParams({ module_code: "emails", record_id: normalizedRecordId })}`).catch(() => []);
@@ -24124,6 +24140,7 @@ function buildLinkedNoCodeRecordViewMarkup() {
     const serviceCode = String(service?.code || "").trim().toLowerCase();
     const recordId = String(record?.id || record?.record_id || "").trim();
     const isEmailService = serviceCode === "emails";
+    const reminder = window.NMPDatabaseMaintenance.recordReminder(context, recordId);
     const fieldRows = noCodeRecordViewFieldRows(service, record);
     const credentialRows = noCodeRecordViewCredentialRows(service, record);
     const hasDocuments = noCodeRecordDocumentEntries(service).length > 0;
@@ -24132,10 +24149,11 @@ function buildLinkedNoCodeRecordViewMarkup() {
     return `
         <section class="modal-section linked-record-view" data-shared-surface="sheet">
             <h3>${escapeHtml(isEmailService ? "Compte mail" : noCodeRecordPrimaryLabel(service, record))}</h3>
+            ${window.NMPDatabaseMaintenance.reminderMarkup(reminder)}
             <dl class="detail-list linked-record-detail-list">
                 ${fieldRows.length
                     ? fieldRows.map((row) => `
-                        <dt>${escapeHtml(row.label)}</dt>
+                        <dt>${escapeHtml(row.label)}${reminder?.field === row.fieldKey ? " · À vérifier" : ""}</dt>
                         <dd>${renderNoCodeRecordViewFieldValue(context, record, row)}</dd>
                     `).join("")
                     : `
@@ -26757,6 +26775,15 @@ async function handleNoCodeModalClick(actionButton) {
         }
         return true;
     }
+    if (action === "service:record:focus-maintenance-field") {
+        const reminder = window.NMPDatabaseMaintenance.recordReminder(state.noCodeServiceRecordContext, state.noCodeRecordEditor?.recordId);
+        const input = reminder && actionButton.form?.elements.namedItem("record_field_" + reminder.field);
+        if (input instanceof HTMLElement) {
+            input.scrollIntoView({block:"center"});
+            input.focus({preventScroll:true});
+        }
+        return true;
+    }
     if (action === "service:record:credential-reveal") {
         const payload = await revealNoCodeRecordCredentialPassword({
             serviceCode: actionButton.dataset.serviceCode || state.noCodeServiceRecordContext?.service?.code,
@@ -27855,6 +27882,16 @@ topMenuPanel.addEventListener("click", async (event) => {
             await openSharedListsModal({ inline: true });
             return;
         }
+        if (action === "menu:database:maintenance") {
+            if (!hasGlobalAdminRole()) return;
+            await openConfigurationWorkspace("Maintenance des données",window.NMPDatabaseMaintenance.mount,
+                {formatSize:formatStorageFileSize, backup:downloadDatabaseBackup,
+                 canDelete:code=>hasNoCodeServicePermission(code,"delete") && !findNoCodeRelationSystemEntity(code),
+                 onDeleted:markModalImpactedViewsDirty,
+                 canEdit:code=>hasNoCodeServicePermission(code,"update") && !findNoCodeRelationSystemEntity(code),
+                 openRecord:(code,id,edit,restore,reminder)=>openLinkedNoCodeRecordFromSummary(code,id,restore,{edit,fresh:true,reminder})});
+            return;
+        }
         if (action === "menu:navigation:entities") {
             await openNavigationEntitiesManager();
             return;
@@ -27904,7 +27941,7 @@ topMenuPanel.addEventListener("click", async (event) => {
             return;
         }
         if (action === "menu:database:backup") {
-            await downloadDatabaseBackup();
+            window.NMPDatabaseMaintenance.openBackup({download:downloadDatabaseBackup});
             return;
         }
         if (action === "menu:database:export-feedback-notes") {

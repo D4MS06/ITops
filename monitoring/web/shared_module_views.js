@@ -126,7 +126,7 @@
         }
 
         function eventList(host,week=null,group=null,saved={}){
-            let offset=saved.offset || 0, revision=0, disposed=false, resultFilter=saved.resultFilter || (week ? 'changed' : '');
+            let offset=saved.offset || 0, revision=0, disposed=false, resultFilter=saved.resultFilter || '';
             let page={items:[],total:0};
             const search=host.querySelector('#mv-search');
             const feedback=host.querySelector('[data-feedback]');
@@ -230,7 +230,7 @@
             };
             const title=view.source==='audits'?'Détail des contrôles':'Détail des changements';
             const options=[['changed','Modifiées',row.changes],['unchanged','Inchangées',row.unchanged],['all','Toutes',row.total]];
-            const selected=saved.resultFilter || 'changed';
+            const selected=saved.resultFilter || 'all';
             const dates=row.audit_dates?.map(date=>formatDate(date)) || [];
             const authorLabel=week.author ? 'Auteur : '+week.author
                 : view.group_by==='week' ? 'Tous les auteurs' : 'Auteur non renseigné';
@@ -249,7 +249,7 @@
                 onClose:()=>{list?.destroy();sheet=null;}
             });
             const body=sheet.body;
-            list=eventList(body,week,row,saved);
+            list=eventList(body,week,row,{...saved,resultFilter:selected});
             await list.refresh();
             if(saved.position && body.isConnected)ui.shell.restoreViewState(body,saved.position);
         }

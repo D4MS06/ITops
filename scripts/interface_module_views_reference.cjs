@@ -150,10 +150,10 @@ exports.check=async({scenario,evaluate,waitUntil,capture})=>{
  await waitUntil(`!!document.querySelector('.app-modal-child #mv-event-body [data-tree-action="record"]')`);
  await evaluate(`(()=>{
   const url=auditFixture.calls.at(-1),panel=document.querySelector('.app-modal-child .app-modal-panel');
-  if(!['author=technicien','date_from=2026-12-07','date_to=2026-12-13','result_filter=changed'].every(s=>url.includes(s)))throw Error('Incorrect week filters');
+  if(!['author=technicien','date_from=2026-12-07','date_to=2026-12-13','result_filter=all'].every(s=>url.includes(s)))throw Error('Incorrect week filters');
   if(!panel.textContent.includes('Réalisé le 08/12/2026') || panel.querySelector('#mv-event-head').textContent.includes('Date du contrôle') || panel.querySelector('[data-mv-page]:not([hidden])'))throw Error('Incorrect audit header or pagination');
   if(Math.abs(panel.getBoundingClientRect().width-Math.min(innerWidth,Math.max(innerWidth*.65,760)))>2)throw Error('Incorrect detail width');
-  if(panel.querySelector('#mv-event-body tr').style.getPropertyValue('--tree-row-color')!=='#ef4444')throw Error('Expected historical color');
+  if(panel.querySelectorAll('#mv-event-body tr').length!==2 || panel.querySelector('[data-mv-filter="all"]').getAttribute('aria-pressed')!=='true')throw Error('Expected all controls by default');
  })()`);
  await capture('detail');
  await evaluate(`document.querySelector('[data-mv-filter="unchanged"]').click()`);
@@ -162,8 +162,8 @@ exports.check=async({scenario,evaluate,waitUntil,capture})=>{
  await waitUntil(`!!document.querySelector('.linked-record-view [data-action="modal:close"]')`);
  await evaluate(`document.querySelector('.linked-record-view [data-action="modal:close"]').click()`);
  await waitUntil(`document.querySelector('#mv-event-body')?.textContent.includes('sans anomalie') && document.querySelector('[data-mv-filter="unchanged"]').getAttribute('aria-pressed')==='true'`);
- await evaluate(`document.querySelector('[data-mv-filter="all"]').click()`);
- await waitUntil(`document.querySelectorAll('#mv-event-body tr').length===2`);
+ await evaluate(`document.querySelector('[data-mv-filter="changed"]').click()`);
+ await waitUntil(`document.querySelectorAll('#mv-event-body tr').length===1 && document.querySelector('#mv-event-body tr').style.getPropertyValue('--tree-row-color')==='#ef4444'`);
  await evaluate(`document.querySelector('.app-modal-child [data-action="modal:close"]').click()`);
  await waitUntil(`!document.querySelector('#mv-event-body')`);
  await evaluate(`(()=>{

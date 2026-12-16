@@ -1421,7 +1421,28 @@ class DatabaseImportRequest(BaseModel):
     backup_password: str = ""
 
 
+class MaintenanceAction(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    kind: Literal["reindex", "orphan_indexes", "orphan_links", "legacy_duplicates", "legacy_gps", "empty_legacy", "delete_record"]
+    record_id: str = Field(default="", max_length=191)
+    record_version: str = Field(default="", pattern=r"^(?:[a-f0-9]{64})?$")
+    module: str = Field(default="", max_length=64)
+    source: str = Field(default="", max_length=191)
+    target: str = Field(default="", max_length=191)
+
+
+class MaintenancePlan(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    action: MaintenanceAction
+    version: str = Field(pattern=r"^[a-f0-9]{64}$")
+
+
+class MaintenanceApply(MaintenancePlan):
+    backup_sha256: str = Field(pattern=r"^[a-f0-9]{64}$")
+
+
 class DatabaseBackupRequest(BaseModel):
+    maintenance: MaintenancePlan | None = None
     backup_password: str = Field(min_length=12, max_length=1024)
 
 

@@ -211,6 +211,8 @@ from monitoring.api.schemas import (
     TokenResponse,
     UiConfigResponse,
     DatabaseBackupRequest,
+    MaintenanceAction,
+    MaintenanceApply,
     SecretsVaultStatusResponse,
 )
 from monitoring.backend.app_backend import ApplicationBackend, build_application_backend
@@ -8219,18 +8221,130 @@ def _register_admin_routes(app: FastAPI, get_services, require_session) -> None:
             raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)) from exc
         return MessageResponse(message="Coffre de secrets accessible et chiffre correctement.")
 
+    @app.post("/admin/database/maintenance/audit")
+    def audit_database(
+        api: ApiServices = Depends(get_services),
+        _session=Depends(require_role_manager_role),
+    ):
+        from monitoring.services.database_maintenance import AuditBusy, run_audit
+
+        try:
+            return run_audit(api.logs)
+        except AuditBusy as exc:
+            raise HTTPException(409, "Un audit de la base est déjà en cours.") from exc
+
+    from monitoring.services import maintenance_treatments as treatments
+
+    def maintenance_call(operation, *args):
+        try:
+            return operation(*args)
+        except treatments.MaintenanceConflict as exc:
+            raise HTTPException(409, str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(422, "Traitement refusé. Vérifiez les données puis relancez l’audit.") from exc
+
+    def delete_record_data(store, code, record_id, subject):
+        try:
+            deleted = store.delete_custom_service_record(
+                service_code=code, record_id=record_id, changed_by=str(subject or ""),
+            )
+        except ValueError as exc:
+            raise HTTPException(409, str(exc)) from exc
+        except Exception as exc:
+            raise HTTPException(500, "Suppression de la fiche impossible.") from exc
+        if not deleted:
+            raise HTTPException(404, "Fiche introuvable.")
+        cancel = getattr(store, "cancel_notification_tasks_for_source", None)
+        if callable(cancel):
+            cancel(source_service_code=code, source_record_id=record_id)
+
+    def clear_deleted_credentials(service, record_id):
+        if service.get("credentials_enabled"):
+            _store_custom_service_record_password(service["code"], record_id, "")
+
+    def maintenance_delete_service(api, session, action):
+        if action.kind == "orphan_links":
+            require_relation_entity_permission(api=api, session=session, service_code=action.module, permission="update")
+            require_relation_entity_permission(api=api, session=session, service_code=action.target)
+            return None
+        if action.kind in {"legacy_gps", "empty_legacy"}:
+            for permission in ("read", "update"):
+                require_custom_service_permission(api=api, session=session, service_code=action.module, permission=permission)
+            return None
+        if action.kind not in {"delete_record", "legacy_duplicates"}:
+            return None
+        if MariaDBFileManager.is_relation_system_entity_code(action.module):
+            raise HTTPException(403, "Utilisez la gestion de l’annuaire pour cette fiche.")
+        service = _get_custom_service_or_404(api, action.module)
+        for permission in ("read", "delete"):
+            require_custom_service_permission(api=api, session=session, service_code=service["code"], permission=permission)
+        return service
+
+    @app.get("/admin/database/maintenance/records")
+    def maintenance_records(module: str, kind: str, field: str, response: Response, target: str = "",
+                            api: ApiServices = Depends(get_services), session=Depends(require_role_manager_role)):
+        from monitoring.services.database_maintenance import affected_records
+
+        response.headers["Cache-Control"] = "no-store"
+        if kind == "orphan_links":
+            for code in (module, target):
+                require_relation_entity_permission(api=api, session=session, service_code=code)
+            return maintenance_call(treatments.link_details, api.logs, module, target)
+        service = _get_custom_service_or_404(api, module)
+        require_custom_service_permission(api=api, session=session, service_code=service["code"], permission="read")
+        return affected_records(api.logs, service, kind=kind, field=field, target=target)
+
+    @app.post("/admin/database/maintenance/preview")
+    def preview_maintenance(payload: MaintenanceAction, api: ApiServices = Depends(get_services),
+                            _session=Depends(require_role_manager_role)):
+        maintenance_delete_service(api, _session, payload)
+        return maintenance_call(treatments.preview, api.logs, payload)
+
+    @app.post("/admin/database/maintenance/apply")
+    def apply_maintenance(payload: MaintenanceApply, api: ApiServices = Depends(get_services),
+                          session=Depends(require_role_manager_role)):
+        service = maintenance_delete_service(api, session, payload.action)
+        if service is None:
+            return maintenance_call(treatments.apply, api.logs, session, payload)
+
+        def delete(store, code, record_id):
+            delete_record_data(store, code, record_id, session.subject)
+
+        result = maintenance_call(treatments.apply, api.logs, session, payload, delete)
+        if payload.action.kind == "delete_record":
+            clear_deleted_credentials(service, payload.action.record_id)
+        return result
+
     @app.post("/admin/database/backup")
     def download_database_backup(
         payload: DatabaseBackupRequest,
         api: ApiServices = Depends(get_services),
         session=Depends(require_role_manager_role),
     ) -> Response:
-        content = _create_complete_backup_bytes(api.logs, backup_password=payload.backup_password)
+        def create_verified():
+            content = _create_complete_backup_bytes(api.logs, backup_password=payload.backup_password)
+            sql, vault, key = _read_complete_backup(content, backup_password=payload.backup_password)
+            required_tables = (b"custom_service_records", b"custom_service_record_index", b"custom_services",
+                               b"custom_service_fields", b"custom_service_record_history")
+            if payload.maintenance and payload.maintenance.action.kind in {"orphan_links", "delete_record"}:
+                required_tables += (b"custom_service_relations", b"custom_service_relation_links")
+            if payload.maintenance and payload.maintenance.action.kind == "delete_record":
+                required_tables += (b"custom_service_children",)
+            if not all(b"CREATE TABLE `" + name + b"`" in sql for name in required_tables):
+                raise HTTPException(422, "La sauvegarde SQL est incomplète.")
+            _secrets_store()._vault.validate_recovery_material(vault_data=vault, master_key=key)
+            return content
+
+        if payload.maintenance:
+            maintenance_delete_service(api, session, payload.maintenance.action)
+            content = maintenance_call(treatments.prepare_backup, api.logs, session, payload.maintenance, create_verified)
+        else:
+            content = _create_complete_backup_bytes(api.logs, backup_password=payload.backup_password)
         filename = f"itops-complet-{_backup_timestamp()}.itops-backup"
         return Response(
             content=content,
             media_type="application/octet-stream",
-            headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+            headers={"Content-Disposition": f'attachment; filename="{filename}"', "Cache-Control": "no-store"},
         )
 
     @app.get("/admin/database/recovery/agent-relations")
@@ -12520,29 +12634,9 @@ def _register_admin_routes(app: FastAPI, get_services, require_session) -> None:
             received=version_token,
             resource_label=f"Fiche {record_id}",
         )
-        try:
-            deleted = int(
-                deleter(
-                    service_code=str(service.get("code") or service_code),
-                    record_id=str(record_id or ""),
-                    changed_by=str(session.subject or ""),
-                )
-                or 0
-            )
-        except ValueError as exc:
-            raise HTTPException(409, str(exc)) from exc
-        except Exception as exc:
-            raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=f"Suppression de la fiche impossible: {exc}") from exc
-        if deleted <= 0:
-            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Fiche introuvable.")
-        if bool(service.get("credentials_enabled", False)):
-            _store_custom_service_record_password(str(service.get("code") or service_code), str(record_id or ""), "")
-        canceller = getattr(api.logs, "cancel_notification_tasks_for_source", None)
-        if callable(canceller):
-            canceller(
-                source_service_code=str(service.get("code") or service_code),
-                source_record_id=str(record_id or ""),
-            )
+        code = str(service.get("code") or service_code)
+        delete_record_data(api.logs, code, record_id, session.subject)
+        clear_deleted_credentials(service, record_id)
         return MessageResponse(message="Fiche supprimee.")
 
     @app.post("/admin/custom-services/demandes_de_devis/records/{record_id}/cancel", response_model=MessageResponse)
