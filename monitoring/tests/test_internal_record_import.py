@@ -55,6 +55,7 @@ def test_copy_all_by_id(inventory):
     assert discovery["filled"] == {"nom": 22, "coordonn_es_gps": 22, "gps_coordinates": 0}
     preview = client.post(URL + "preview", json=REQUEST).json()["internal"]
     assert preview["updates"] == 22 and len(preview["changes"]) == 20
+    assert preview["changes"][0][0] == "Panneau 0"
     assert "password" not in preview["fields"]
     assert "coordonn_es_gps" not in preview["targets"]
     reverse = {"source_column": "gps_coordinates", "target_field": "coordonn_es_gps"}
@@ -72,7 +73,9 @@ def test_protection_and_conflict(inventory):
     rows[0]["values"]["gps_coordinates"] = "43.658067, 7.124363"
     rows[1]["values"]["coordonn_es_gps"] = ""
     rows[2]["values"]["coordonn_es_gps"] = "incorrect"
-    report = client.post(URL + "preview", json=REQUEST).json()["internal"]
+    preview = client.post(URL + "preview", json=REQUEST).json()
+    assert preview["issues"][0].startswith("Panneau 2")
+    report = preview["internal"]
     assert report["invalid"] == report["protected"] == report["empty"] == 1
     assert not report.get("token")
     assert client.post(URL + "apply", json=REQUEST).status_code == 409

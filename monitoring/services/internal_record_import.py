@@ -4,6 +4,7 @@ from collections import Counter
 
 from monitoring.services.automation_engine import validate_conditional_rules
 from monitoring.services.conditional_formatting import SENSITIVE_FIELD_KEY
+from monitoring.services.custom_service_documents import document_record_label
 from monitoring.services.custom_service_schema import validate_record_patch
 from monitoring.services.custom_service_uniqueness import normalize_duplicate_value
 from monitoring.services.tabular_mapping import normalize_column_mappings
@@ -67,7 +68,12 @@ def plan_record_import(service, records, payload, managed_fields, version, *, al
             if value:
                 counts[value] += 1
 
-    for record in records:
+    label_service = {"fields": list(fields.values())}
+
+    def display_label(record, number):
+        return document_record_label(label_service, record) or f"Fiche n° {number}"
+
+    for number, record in enumerate(records, start=1):
         values = record["values"]
         changes = {}
         protected = managed_fields(record)
@@ -100,7 +106,7 @@ def plan_record_import(service, records, payload, managed_fields, version, *, al
         except ValueError as exc:
             report["invalid"] += 1
             if len(preview["issues"]) < 20:
-                preview["issues"].append(f"Fiche {record['id']} — {exc}")
+                preview["issues"].append(f"{display_label(record, number)} — {exc}")
             continue
         # Only valid rows participate in subsequent uniqueness checks.
         for key, old, new in transitions:
@@ -119,7 +125,7 @@ def plan_record_import(service, records, payload, managed_fields, version, *, al
                 report["replacements"] += 1
             updates.setdefault(record["id"], {})[key] = value
             if len(report["changes"]) < 20:
-                report["changes"].append([str(record["id"]), labels[key], before, value])
+                report["changes"].append([display_label(record, number), labels[key], before, value])
     report["updates"] = len(updates)
     if updates and not report["invalid"]:
         report["token"] = version(service, records, pairs, payload.fill_missing_values_only, updates)
