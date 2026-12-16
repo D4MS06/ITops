@@ -108,6 +108,7 @@ from monitoring.api.schemas import (
     CustomServiceRecordImportApplyResponse,
     CustomServiceRecordImportPreviewResponse,
     CustomServiceRecordImportRequest,
+    InternalRecordImportRequest,
     CustomServiceRecordHistoryResponse,
     CustomServiceRecordQueryResponse,
     CustomServiceRelationResponse,
@@ -10766,15 +10767,89 @@ def _register_admin_routes(app: FastAPI, get_services, require_session) -> None:
         suffix = f" et {deleted_profiles} profil(s) AD associe(s)" if deleted_profiles else ""
         return MessageResponse(message=f"Service supprime{suffix}.")
 
+    def _save_import_record(store, service, *, actor="", authorize=None, **data):
+        saved = store.save_custom_service_record(change_source="import", **data)
+        return _execute_custom_service_automation_event(
+            store, service=service, record=saved, actor=actor, authorize=authorize,
+            event={"type": "import_completed", "source": "import", "updated_at": str(saved.get("updated_at") or "")},
+        )
+
+    def _internal_record_import(api, service, payload, session, *, apply=False):
+        from monitoring.services.internal_record_import import plan_record_import
+        code = service["code"]
+
+        def authorize(module, permission):
+            require_custom_service_permission(api=api, session=session, service_code=module, permission=permission)
+
+        def version(schema, records, pairs, fill_only, updates):
+            return _stable_version_token([
+                _custom_service_version_token(schema), pairs, fill_only, updates,
+                sorted(_custom_service_record_version_token(row) for row in records),
+            ])
+
+        authorize(code, "read")
+        existing = api.logs.list_custom_service_records(service_code=code)
+        transaction = api.logs.record_automation_transaction(
+            service_code=code, inventory_ids=[row["id"] for row in existing],
+        ) if apply else nullcontext(api.logs)
+        try:
+            with transaction as store:
+                if store is None:
+                    raise HTTPException(409, "Inventaire modifié. Relancez la prévisualisation.")
+                if apply:
+                    locked_api = copy(api)
+                    locked_api.logs = store
+                    service = _get_custom_service_or_404(locked_api, code)
+                    existing = store.list_custom_service_records(service_code=code)
+                else:
+                    locked_api = api
+                try:
+                    require_custom_service_definition_permission(
+                        api=locked_api, session=session, service_code=code, service=service,
+                    )
+                    allow_legacy = True
+                except HTTPException as exc:
+                    if exc.status_code != 403:
+                        raise
+                    allow_legacy = False
+                profiles = getattr(store, "list_sync_source_profiles", None)
+                sources = []
+                if payload.column_mappings and callable(profiles) and any(
+                    str(row.get("sync_source_kind") or "").strip().lower() == "active_directory" for row in existing
+                ):
+                    sources = list(profiles(source_kind="active_directory") or [])
+                preview, updates = plan_record_import(
+                    service, existing, payload,
+                    lambda row: _active_directory_managed_record_field_keys(record=row, profiles=sources), version,
+                    allow_legacy=allow_legacy,
+                )
+                if not apply:
+                    return preview
+                _assert_version_token(expected=preview["internal"].get("token", ""),
+                                      received=payload.preview_token, resource_label="cet import")
+                for row in existing:
+                    if row["id"] in updates:
+                        _save_import_record(
+                            store, service, service_code=code, record_id=row["id"],
+                            values={**row["values"], **updates[row["id"]]}, children=None,
+                            sync_status=row.get("sync_status") or "active", changed_by=session.subject,
+                            actor=session.subject, authorize=authorize,
+                        )
+                return {"processed": len(existing), "updated": len(updates), "skipped": len(existing)-len(updates)}
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
+
     @app.post("/admin/custom-services/{service_code}/records/import/preview", response_model=CustomServiceRecordImportPreviewResponse)
     def preview_admin_custom_service_records_import(
         service_code: str,
-        payload: CustomServiceRecordImportRequest,
+        payload: InternalRecordImportRequest | CustomServiceRecordImportRequest,
         api: ApiServices = Depends(get_services),
         session=Depends(require_session),
     ) -> CustomServiceRecordImportPreviewResponse:
         service = _get_custom_service_or_404(api, service_code)
         require_custom_service_import_permission(api=api, session=session, service_code=str(service.get("code") or service_code), service=service)
+        if isinstance(payload, InternalRecordImportRequest):
+            return _internal_record_import(api, service, payload, session)
         raw_bytes = _decode_base64_payload(content_base64=payload.content_base64)
         selected_sheet_name = ""
         available_sheets: list[str] = []
@@ -10883,13 +10958,15 @@ def _register_admin_routes(app: FastAPI, get_services, require_session) -> None:
     @app.post("/admin/custom-services/{service_code}/records/import/apply", response_model=CustomServiceRecordImportApplyResponse)
     def apply_admin_custom_service_records_import(
         service_code: str,
-        payload: CustomServiceRecordImportRequest,
+        payload: InternalRecordImportRequest | CustomServiceRecordImportRequest,
         api: ApiServices = Depends(get_services),
         session=Depends(require_session),
     ) -> CustomServiceRecordImportApplyResponse:
         service = _get_custom_service_or_404(api, service_code)
         normalized_service_code = str(service.get("code") or service_code).strip().lower()
         require_custom_service_import_permission(api=api, session=session, service_code=normalized_service_code, service=service)
+        if isinstance(payload, InternalRecordImportRequest):
+            return _internal_record_import(api, service, payload, session, apply=True)
         saver = getattr(api.logs, "save_custom_service_record", None)
         lister = getattr(api.logs, "list_custom_service_records", None)
         service_saver = getattr(api.logs, "save_custom_service", None)
@@ -11200,17 +11277,11 @@ def _register_admin_routes(app: FastAPI, get_services, require_session) -> None:
             record_id = str(prepared.get("record_id") or "").strip()
             row_label = str(prepared.get("row_label") or f"Fiche {record_id or '(nouvelle)'}")
             try:
-                saved = saver(
-                    service_code=normalized_service_code,
-                    record_id=record_id,
+                saved = _save_import_record(
+                    api.logs, service, service_code=normalized_service_code, record_id=record_id,
                     values=dict(prepared.get("values") or {}),
                     children=list(prepared.get("children") or []),
-                    change_source="import",
                     history_changed_at_by_field=dict(prepared.get("history_changed_at_by_field") or {}),
-                )
-                saved = _execute_custom_service_automation_event(
-                    api.logs, service=service, record=saved,
-                    event={"type": "import_completed", "source": "import", "updated_at": str(saved.get("updated_at") or "")},
                 )
                 credential_password = str(prepared.get("credential_password") or "")
                 if credentials_enabled and bool(prepared.get("credential_password_should_store", False)):

@@ -288,6 +288,7 @@ const rowFormattingReference=require('./interface_row_formatting_reference.cjs')
 if(stage==='forms')scenarios['row-formatting']=portalSeed+rowFormattingReference.seed;
 const moduleViewsReference=require('./interface_module_views_reference.cjs');
 if(stage==='forms'){
+ scenarios['module-internal-import']=portalSeed+moduleViewsReference.importSeed;
  scenarios['module-views-settings']=portalSeed+moduleViewsReference.editorSeed;
  scenarios['module-views-audits']=portalSeed+moduleViewsReference.readerSeed;
  scenarios['module-views-records']=portalSeed+moduleViewsReference.recordsSeed;

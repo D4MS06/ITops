@@ -200,13 +200,16 @@
             const selectedTarget = String(row.target_field || "__ignore__");
             const selectedCustom = String(row.custom_key || "");
             const optionMarkup = targetOptions
+                .filter(option => !options.excludeSelf || option.value !== row.source_column)
                 .map((option) => `<option value="${escapeAttribute(option.value)}" ${selectedTarget === option.value ? "selected" : ""}>${escapeHtml(option.label)}</option>`)
                 .join("");
             return `
                 <tr data-source-column="${escapeAttribute(row.source_column)}">
-                    <td>${escapeHtml(row.source_column)}</td>
+                    <td>${escapeHtml(options.sourceLabels?.[row.source_column] || row.source_column)}
+                        ${options.sourceDetails?.[row.source_column] ? `<br><small class="muted">${escapeHtml(options.sourceDetails[row.source_column])}</small>` : ""}
+                    </td>
                     <td>
-                        <select name="${escapeAttribute(targetName)}">
+                        <select aria-label="${escapeAttribute(options.sourceLabels?.[row.source_column] || row.source_column)}" name="${escapeAttribute(targetName)}">
                             ${optionMarkup}
                         </select>
                     </td>
@@ -691,7 +694,125 @@
         });
     }
 
+    function chooseRecordImportSource() {
+        const ui = window.NMPSharedUi;
+        return new Promise(resolve => {
+            const modal = ui.shell.createChildModal({
+                title: "Importer des données", presentation: "dialog", width: "min(540px, 96vw)",
+                bodyMarkup: `<p>Choisissez la source des données à importer.</p>
+                    <div class="modal-actions">${ui.createActionButtonMarkup({
+                        label: "Fichier Excel ou CSV", type: "button", className: "toolbar-btn", data: {import_source:"file"}
+                    })}${ui.createActionButtonMarkup({
+                        label: "Fiches existantes du module", type: "button", className: "primary-btn", data: {import_source:"records"}
+                    })}</div>`,
+                onClose: reason => resolve(["file","records"].includes(reason) ? reason : ""),
+            });
+            modal.body.addEventListener("click", event => {
+                const source = event.target.closest("[data-import-source]")?.dataset.importSource;
+                if (source) modal.close(source);
+            });
+        });
+    }
+
+    async function openRecordMapping({title, request, onSaved}) {
+        const ui = window.NMPSharedUi;
+        const controls = ui.formControls;
+        const button = ui.createActionButtonMarkup;
+        const initial = await request("preview", {source:"records"});
+        const labels = initial.internal.fields;
+        const headers = Object.keys(labels);
+        const targets = initial.internal.targets;
+        if (!targets.length || headers.length < 2) throw Error("Deux champs compatibles sont nécessaires pour copier des données.");
+        const mapping = buildColumnMappingRows({
+            headers, sourceLabels:labels, excludeSelf:true,
+            sourceDetails:Object.fromEntries(headers.map(key => [
+                key, `${targets.includes(key) ? key + " · " : ""}${initial.internal.filled[key]}/${initial.detected_rows}`,
+            ])),
+            targetOptions:[{value:"__ignore__",label:"Ignorer"}, ...targets.map(value=>({value,label:labels[value]}))],
+        });
+        const modal = ui.shell.createChildModal({
+            title: "Importer depuis les fiches · " + title,
+            bodyMarkup: `<form class="modal-form" data-record-mapping>
+                <p>Les ${Number(initial.detected_rows)} fiches du module seront analysées, y compris les fiches filtrées.
+                Chaque valeur sera copiée dans la même fiche. Les sources restent intactes. Une source vide ne remplace jamais une valeur.</p>
+                <fieldset class="modal-section" data-mapping-inputs>
+                    <legend>Correspondance des champs</legend>
+                    <div class="table-wrap"><table class="device-table import-mapping-table">
+                        <thead><tr><th>Champ source</th><th>Copier vers</th></tr></thead><tbody>${mapping}</tbody>
+                    </table></div>
+                    ${controls.createFieldMarkup({key:"overwrite",label:"Remplacer aussi les valeurs déjà renseignées",
+                        inputType:"checkbox",uncheckedValue:null,checked:false,
+                        help:"Par défaut, seules les destinations vides sont complétées."})}
+                </fieldset>
+                ${controls.createFeedbackMarkup({data:{feedback:true}})}
+                <div data-record-changes></div>
+                <div class="modal-actions">
+                    ${button({label:"Annuler",type:"button",action:"modal:close",className:"toolbar-btn"})}
+                    ${button({label:"Prévisualiser",type:"submit",className:"primary-btn"})}
+                </div>
+            </form>`,
+        });
+        const form = modal.body.querySelector("form");
+        const inputs = form.querySelector("[data-mapping-inputs]");
+        const submit = form.querySelector('[type="submit"]');
+        const feedback = form.querySelector("[data-feedback]");
+        const details = form.querySelector("[data-record-changes]");
+        let approved;
+        function reset() {
+            approved = null;
+            submit.textContent = "Prévisualiser";
+            details.replaceChildren();
+            controls.setFeedbackState(feedback, {message:""});
+        }
+        inputs.addEventListener("change", reset);
+        form.addEventListener("submit", async event => {
+            event.preventDefault();
+            if (inputs.disabled) return;
+            const applying = Boolean(approved);
+            let result, payload;
+            const ok = await controls.runSubmission(form, async () => {
+                payload = approved || {
+                    source:"records", fill_missing_values_only: !form.elements.overwrite.checked,
+                    column_mappings:collectColumnMappings(inputs).filter(row=>row.target_field!=="__ignore__"),
+                };
+                if (!payload.column_mappings.length) throw Error("Choisissez au moins une destination.");
+                inputs.disabled = true;
+                try {
+                    result = await request(applying ? "apply" : "preview", payload);
+                } finally {
+                    inputs.disabled = false;
+                }
+            }, {feedback, loadingMessage:applying ? "Importation en cours…" : "Analyse des fiches…",
+                successMessage:"", onError:()=>{approved=null; submit.textContent="Prévisualiser"; details.replaceChildren();}});
+            if (!ok) return;
+            if (applying) {
+                if (form.isConnected) modal.close("saved");
+                await onSaved(result).catch(ui.dialogs.reportActionError);
+                return;
+            }
+            if (!form.isConnected) return;
+            const data = result.internal;
+            const summary = [
+                `${data.updates} fiche(s) à modifier sur ${result.detected_rows}`,
+                `${data.replacements} remplacement(s)`, `${data.protected} valeur(s) protégée(s)`,
+                `${data.empty} source(s) vide(s)`, `${data.unchanged} valeur(s) identique(s)`,
+                `${data.invalid} fiche(s) invalide(s)`, `${data.duplicates} doublon(s) GPS`,
+            ];
+            if (data.invalid) summary.push("Import bloqué. Corrigez les erreurs puis relancez l’analyse.");
+            controls.setFeedbackState(feedback,{message:summary.join(" · "),kind:data.invalid?"error":"info"});
+            ui.shell.replaceContent(details, result.issues.map(issue=>`<p>${escapeHtml(issue)}</p>`).join("") +
+                (data.changes.length ? "<h3>Aperçu des modifications (20 premières valeurs)</h3>" +
+                    buildSourcePreviewTable({headers:["Fiche","Destination","Avant","Après"],rows:data.changes}) : ""));
+            if (data.token) {
+                approved = {...payload, preview_token:data.token};
+                submit.textContent = `Appliquer à ${data.updates} fiche(s)`;
+            }
+        });
+    }
+
     window.NMPSharedImport = {
+        chooseRecordImportSource,
+        openRecordMapping,
         pickFile,
         readAsBase64,
         postImport,

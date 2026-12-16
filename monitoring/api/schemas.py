@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from typing import Optional
+from typing import Literal, Optional
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
@@ -440,7 +440,16 @@ class CustomServicePackageImportRequest(BaseModel):
     conflict_mode: str = "update"
 
 
+class InternalRecordImportRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    source: Literal["records"]
+    column_mappings: list[dict] = Field(default_factory=list)
+    fill_missing_values_only: bool = True
+    preview_token: str = ""
+
+
 class CustomServiceRecordImportRequest(BaseModel):
+    source: Literal["file"] = "file"
     filename: str = ""
     content_base64: str = Field(min_length=1)
     upsert_existing: bool = True
@@ -498,7 +507,7 @@ class CustomServiceRecordImportPreviewResponse(BaseModel):
     detected_header_row_number: int = 1
     effective_header_mode: str = "auto"
     effective_mapping: list[dict] = Field(default_factory=list)
-    effective_mapping: list[dict] = Field(default_factory=list)
+    internal: dict | None = None
 
 
 class CustomServiceRecordImportApplyResponse(BaseModel):

@@ -52,7 +52,37 @@ NMPSharedApi.requestJson=async(path,options)=>{
 };
 await openActiveModuleView('overview');
 `;
+exports.importSeed=`
+window.importSaved=false;
+void NMPSharedImport.chooseRecordImportSource().then(source=>{
+ if(source!=='records')throw Error('Missing source');
+ return NMPSharedImport.openRecordMapping({title:'Inventaire',request:async(step,payload)=>{
+  const mapped=payload.column_mappings?.[0]?.target_field==='gps_coordinates';
+  if(step==='apply')return {saved:mapped&&payload.preview_token==='ok'&&payload.fill_missing_values_only};
+  return {detected_rows:22,issues:[],internal:{filled:{ancien:22,gps_coordinates:0},targets:['gps_coordinates'],fields:{ancien:'Ancien GPS',gps_coordinates:'Position GPS'},
+   changes:[['1','Position GPS','','43.641726, 7.141642']],updates:22,token:mapped?'ok':'',
+   replacements:0,protected:0,empty:0,unchanged:0,invalid:0,duplicates:0}};
+ },onSaved:async result=>{window.importSaved=result.saved}});
+});
+`;
 exports.check=async({scenario,evaluate,waitUntil,capture})=>{
+ if(scenario==='module-internal-import'){
+  await evaluate(`document.querySelector('[data-import-source="records"]').click()`);
+  await waitUntil(`!!document.querySelector('[data-record-mapping]')`);
+  await evaluate(`(()=>{
+    const form=document.querySelector('[data-record-mapping]');
+    if(!form.textContent.includes('22/22'))throw Error('Missing source count');
+    const select=form.querySelector('[data-source-column="ancien"] select');
+    select.value="gps_coordinates";
+    select.dispatchEvent(new Event('change',{bubbles:true}));
+    form.requestSubmit();
+  })()`);
+  await waitUntil(`document.querySelector('[data-record-mapping]').textContent.includes('Appliquer à 22')`);
+  await capture('preview');
+  await evaluate(`document.querySelector('[data-record-mapping]').requestSubmit()`);
+  await waitUntil(`window.importSaved===true`);
+  return;
+ }
  if(scenario==='module-views-records'){
   await waitUntil(`!!document.querySelector('#mv-event-body [data-tree-action="record"]')`);
   await evaluate(`(()=>{

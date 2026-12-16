@@ -26351,6 +26351,34 @@ async function handleNoCodeModalClick(actionButton) {
             }
             return true;
         }
+        if (serviceCode !== "utilisateurs" && !context.isDirectoryAgentImport && hasNoCodeServicePermission(serviceCode, "read")) {
+            const source = await window.NMPSharedImport.chooseRecordImportSource();
+            if (!source || state.noCodeServiceRecordContext !== context) return true;
+            if (source === "records") {
+                const token = state.token;
+                const base = `/admin/custom-services/${encodeURIComponent(serviceCode)}/records/import`;
+                await window.NMPSharedImport.openRecordMapping({
+                    title: context.service.label || serviceCode,
+                    request: async (step, payload) => {
+                        if (state.token !== token) throw Error("Session modifiée.");
+                        const result = await requestJson(`${base}/${step}`, {
+                            method:"POST", body:JSON.stringify(payload), errorPresentation:"inline",
+                        });
+                        if (state.token !== token || state.noCodeServiceRecordContext !== context) {
+                            throw Error("Le contexte de consultation a changé.");
+                        }
+                        return result;
+                    },
+                    onSaved: async result => {
+                        markModalImpactedViewsDirty(serviceCode);
+                        await refreshModuleInventory(context);
+                        showAppSaveFeedback({feedbackId:"modal-service-records-feedback",
+                            message:`${result.updated} fiche(s) mise(s) à jour. Les champs sources sont conservés.`});
+                    },
+                }).catch(window.NMPSharedUi.dialogs.reportActionError);
+                return true;
+            }
+        }
         if (serviceCode === "utilisateurs") {
             context.isDirectoryAgentImport = true;
             context.importCredentialMode = "ignore";
