@@ -200,6 +200,27 @@ exports.check=async({scenario,evaluate,waitUntil,capture})=>{
  await waitUntil(`!!document.querySelector('[data-audit-day]')`);
  await evaluate(`document.querySelector('[data-history-decision="history"]').click()`);
  await waitUntil(`auditFixture.saves.length===1 && !!document.querySelector('[data-mv-runtime="save-audit"]:enabled')`);
+ await evaluate(`(()=>{
+  const success=document.querySelector('.shared-notification[data-kind="success"]');
+  if(!success?.textContent.includes('2 fiches contrôlées')||document.querySelector('.shared-notification[data-kind="loading"]'))throw Error('Missing audit result');
+  const button=document.querySelector('[data-mv-runtime="save-audit"]');
+  if(button.offsetWidth>=button.parentElement.clientWidth)throw Error('Oversized audit action');
+  const notices=NMPSharedUi.notifications;
+  for(let i=0;i<2;i++)notices.show({kind:'error',message:'Erreur de test'});
+  const errors=document.querySelectorAll('.shared-notification[data-kind="error"]');
+  if(errors.length!==1||!errors[0].querySelector('[role="alert"]'))throw Error('Error notification duplication');
+  errors[0].querySelector('button').click();
+  if(errors[0].isConnected||!success.isConnected)throw Error('Notification dismissal failed');
+ })()`);
+ await capture('audit-result');
+ await evaluate(`(()=>{
+  const notices=NMPSharedUi.notifications;
+  const key=notices.show({kind:'loading',message:'Test'});
+  notices.show({key,kind:'error',message:'Erreur persistante'});
+  if(document.querySelectorAll('.shared-notification').length!==2)throw Error('Notification replacement failed');
+  NMPSharedAuth.clearSessionContext({});
+  if(document.querySelector('.shared-notifications'))throw Error('Notification survived session reset');
+ })()`);
  await evaluate(`(()=>{const items=auditFixture.saves[0].items;
   if(auditFixture.saves[0].comment_field_key!=='commentaire'||document.querySelector('[data-audit-part="note"]').value!=='Contrôle inchangé')throw Error('Comment binding lost');
   if(items.length!==2||items[1].record_id!=='r2'||items[1].value!=='Actif'||items[1].comment!=='')throw Error('Missing unchanged hidden record');

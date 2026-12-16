@@ -20,6 +20,8 @@ Limiter le changement au besoin autorise. Preserver les interfaces publiques, la
 
 Pour l'interface, utiliser `app.css` et les fabriques de `shared_*.js`. Une action courte et autonome s'ouvre dans une modale enfant partagee qui conserve le contexte appelant. Une vue longue, un inventaire, un arbre ou un editeur complet utilise son espace de travail. Une action compacte ne charge jamais un autre module ou une iframe uniquement pour afficher un formulaire.
 
+Pour les resultats d'action, utiliser les notifications flottantes partagees de NMPSharedUi.notifications. Conserver les erreurs de saisie pres des champs et les confirmations de decision dans les dialogues partages. Reutiliser la meme cle pour remplacer la progression par le resultat.
+
 Tout TreeView herite de `SharedTreeView` et declare ses colonnes, filtres, actions de ligne, actions groupees et callbacks par son contrat. Utiliser `rowActions` et `onTreeAction` pour la colonne Actions ; ne pas reconstruire localement ses boutons, son tri, sa recherche, sa selection ou ses menus. Les vues et formulaires reutilisent les fabriques et controles partages ; si le contrat manque une capacite recurrente, l'etendre dans `shared_*.js` avant de creer un rendu local.
 
 ## Donnees et securite
@@ -32,7 +34,16 @@ Apres chaque modification, executer les verifications pertinentes, y compris les
 
 Avant de terminer une tache web, relire le diff et verifier explicitement que chaque nouveau TreeView, menu, action, modale, formulaire, appel HTTP et rendu de donnees passe par le contrat partage correspondant. Signaler tout ecart restant avec son fichier et sa raison ; ne pas le masquer par une verification syntaxique reussie.
 
-Avant un commit, verifier : absence de duplication, respect des contrats et du perimetre, securite, tests adaptes, documentation coherente et absence de fichiers temporaires ou secrets. Ne pas committer automatiquement sans demande explicite.
+### Audit obligatoire avant commit et push
+
+A chaque demande de commit ou de push, meme formulee simplement « commit push », auditer l'ensemble des modifications a publier, y compris les commits locaux non encore pousses. Effectuer cet audit avant le commit et le push, sans attendre une demande distincte.
+
+1. Relire le diff complet et verifier la logique, les cas limites, la gestion des erreurs, la securite, l'integrite des donnees, les performances et les risques de regression pour les autres consommateurs des contrats partages.
+2. Corriger les problemes identifies a la source, simplifier le code, supprimer les duplications et le code mort introduits par les modifications, et optimiser les traitements lorsque le gain est justifie. Rester dans le perimetre de la demande.
+3. Ajouter ou adapter les tests necessaires, executer les verifications pertinentes apres les corrections et relire le diff final. Verifier la coherence de la documentation et l'absence de fichiers temporaires ou de secrets.
+4. Signaler les corrections apportees, les tests executes et les limites restantes. En cas de probleme bloquant non resolu, suspendre la publication et expliquer le blocage.
+
+Ne pas committer ni pousser automatiquement sans demande explicite.
 
 ## Communication
 

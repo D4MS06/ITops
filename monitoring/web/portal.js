@@ -1507,7 +1507,6 @@ function showItopsAlert(options = {}) {
     return Promise.resolve(true);
 }
 
-let appSaveFeedbackTimer = 0;
 
 function showAppSaveFeedback(options = {}) {
     const message = String(options.message || "Enregistrement effectue.").trim() || "Enregistrement effectue.";
@@ -1519,22 +1518,7 @@ function showAppSaveFeedback(options = {}) {
         feedback.textContent = message;
         feedback.classList.toggle("error-text", kind === "error");
     }
-    let toast = document.getElementById("app-save-feedback-toast");
-    if (!(toast instanceof HTMLElement)) {
-        toast = document.createElement("div");
-        toast.id = "app-save-feedback-toast";
-        toast.className = "app-save-feedback-toast";
-        toast.setAttribute("role", "status");
-        toast.setAttribute("aria-live", "polite");
-        document.body.appendChild(toast);
-    }
-    toast.textContent = message;
-    toast.dataset.kind = kind;
-    toast.hidden = false;
-    window.clearTimeout(appSaveFeedbackTimer);
-    appSaveFeedbackTimer = window.setTimeout(() => {
-        toast.hidden = true;
-    }, Math.max(1200, Number(options.durationMs || 2800)));
+    return window.NMPSharedUi.notifications.show({message, kind, key:options.key ?? (feedback?.id || undefined), durationMs:options.durationMs});
 }
 
 function showItopsChoice(options = {}) {

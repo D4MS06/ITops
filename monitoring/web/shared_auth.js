@@ -134,6 +134,7 @@
     }
 
     function clearSessionContext(state) {
+        window.NMPSharedUi?.notifications?.clear();
         state.sessionSubject = "";
         state.sessionLabel = "";
         state.sessionRoleCode = "";

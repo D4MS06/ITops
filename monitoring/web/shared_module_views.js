@@ -91,7 +91,7 @@
             ${view.source === "audits" && view.allow_create && canUpdate ? `<div data-audit-work hidden>
                 ${button({label:"Masquer la saisie",data:{mv_runtime:"hide"}})}
                 ${controls.createFeedbackMarkup({data:{"audit-feedback":true},message:"L’audit valide toutes les fiches du module, y compris celles dont la valeur est inchangée ou que la recherche masque."})}
-                ${ui.treeView.buildSectionMarkup({title:"Fiches à contrôler",searchId:"mv-audit-search",searchPlaceholder:"Rechercher une fiche",headId:"mv-audit-head",bodyId:"mv-audit-body",footerActionsMarkup:button({preset:"save",label:"Enregistrer l’audit",data:{mv_runtime:"save-audit"}})})}
+                ${ui.treeView.buildSectionMarkup({title:"Fiches à contrôler",searchId:"mv-audit-search",searchPlaceholder:"Rechercher une fiche",headId:"mv-audit-head",bodyId:"mv-audit-body",footerActionsMarkup:`<div class="shared-tree-action-bar"><span data-audit-count></span>${button({preset:"save",label:"Enregistrer l’audit",data:{mv_runtime:"save-audit"}})}</div>`})}
             </div>` : ""}
             ${controls.createFeedbackMarkup({data:{feedback:true},message:activityHint(view)})}
             ${view.source === 'records' ? '' : `<div class="modal-settings-grid">${field({key:"mv_from",label:"Du",inputType:"date"})}${field({key:"mv_to",label:"Au",inputType:"date"})}${field({key:"mv_author",label:"Auteur",placeholder:"Compte de l’auteur (vide : tous)"})}</div>`}
@@ -305,12 +305,26 @@
         const tracked=service.fields?.find(f=>f.field_key === view.field_key);
         const drafts=new Map();
         let auditTree, loading, saving=false, commentKey='';
-        const feedback=(message,kind='info')=>controls.setFeedbackState(work.querySelector('[data-audit-feedback]'),{message,kind});
+        const noticeKey=Symbol("audit");
+        const changed=new Set();
+        let missingId;
+        const feedback=(message,kind='info')=>ui.notifications.show({key:noticeKey,message,kind});
+        function updateCount(){
+            const count=work.querySelector('[data-audit-count]');
+            count.textContent=`${drafts.size} fiche${drafts.size>1?'s':''} à contrôler · ${changed.size} modifiée${changed.size>1?'s':''}`;
+        }
         function remember(event) {
             const {auditId,auditPart}=event.target.dataset;
             const row=drafts.get(auditId);
             if(row && ['value','note'].includes(auditPart) && !saving){
                 row[auditPart]=event.target.value;
+                if(row.id===missingId && row.value){
+                    ui.notifications.dismiss(noticeKey);
+                    missingId=undefined;
+                }
+                if(row.value!==row.initial || row.note!==row.initialNote)changed.add(row.id);
+                else changed.delete(row.id);
+                updateCount();
                 if(auditPart==='note' && commentKey)row.values[commentKey]=row.note;
                 if(auditPart==='value'){
                     row.values[view.field_key]=row.value;
@@ -323,6 +337,7 @@
             const rows=[...drafts.values()];
             if(!rows.length)return feedback("Aucune fiche à contrôler.");
             const missing=rows.find(row=>!row.value);
+            missingId=missing?.id;
             if(missing)return feedback("Choisissez une valeur pour "+missing.label+".","error");
             const submit=work.querySelector('[data-mv-runtime="save-audit"]');
             saving=true;
@@ -334,6 +349,7 @@
                 if(destroyed || decision.decision!=='history')return;
                 const items=rows.map(row=>({record_id:row.id,value:row.value,comment:row.note,
                     version_token:row.version_token,request_id:row.requestId ||= newId()}));
+                feedback("Enregistrement de l’audit en cours…","loading");
                 const result=await saveBatch({items,comment_field_key:commentKey,history_changed_at:decision.changedAt,performed_by:decision.performedBy || ''});
                 if(destroyed)return;
                 const auditDate=new Date(decision.changedAt).toLocaleDateString('sv-SE',{timeZone:'Europe/Paris'});
@@ -343,10 +359,14 @@
                     row.version_token=item.version_token;
                     row.requestId=null;
                     row.note=commentKey ? (item.comment ?? row.note) : '';
+                    row.initialNote=row.note;
                     if(commentKey)row.values[commentKey]=row.note;
                     if(auditDate>row.lastAuditDate)row.lastAuditDate=auditDate;
                 }
-                feedback("Audit enregistré pour le "+formatDate(auditDate)+" ("+rows.length+" fiche(s)).","success");
+                const modified=changed.size;
+                changed.clear();
+                updateCount();
+                feedback(`Audit enregistré pour le ${formatDate(auditDate)}. ${rows.length} fiche${rows.length>1?'s':''} contrôlée${rows.length>1?'s':''} · ${modified} modifiée${modified>1?'s':''} · ${rows.length-modified} inchangée${rows.length-modified>1?'s':''}.`,"success");
                 await refresh();
             } catch(error) {
                 if(!destroyed)feedback(error.message,'error');
@@ -371,6 +391,7 @@
                         const initial=String(record.values?.[view.field_key] ?? '');
                         const row={version_token:record.version_token,values:{...record.values},id:String(record.id),label:record.label || record.id,initial,value:initial,note:commentKey ? String(record.values?.[commentKey] ?? '') : '',
                             lastAuditDate:record.history_summary?.[view.field_key]?.last_audit_date || ''};
+                        row.initialNote=row.note;
                         drafts.set(row.id,row);
                         return row;
                     });
@@ -396,6 +417,7 @@
                                 {key:'lastAuditDate',label:'Dernière inspection',sortable:false,value:row=>formatDate(row.lastAuditDate)}];
                         },
                     });
+                    updateCount();
                     work.addEventListener('input',remember);
                     work.addEventListener('change',remember);
                 }
@@ -408,6 +430,7 @@
         function dispose(){
             destroyed=true;
             sequence++;
+            ui.notifications.dismiss(noticeKey);
             work?.removeEventListener('input',remember);
             work?.removeEventListener('change',remember);
             auditTree?.destroy();

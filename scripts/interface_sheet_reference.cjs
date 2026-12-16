@@ -33,7 +33,7 @@ exports.check = async ({scenario,width,evaluate,send,waitUntil,capture}) => {
   await capture('progress');
   await evaluate(`importRequests[0].resolve(new Response(JSON.stringify({message:'Base restauree.'}),{status:200,headers:{'Content-Type':'application/json'}}));`);
   await waitUntil(`!importForm.dataset.sharedFormBusy&&importForm.querySelector('[data-feedback]').dataset.feedbackKind==='success'`);
-  await evaluate(`if(!document.getElementById('global-data-loading').hidden||importForm.querySelector('[data-feedback]').hidden||!importForm.querySelector('[data-feedback]').textContent.includes('succès')||!importForm.querySelector('[data-feedback]').textContent.includes('Base restauree.')||document.getElementById('app-save-feedback-toast').hidden)throw Error('Success or server result is not visible');`);
+  await evaluate(`if(!document.getElementById('global-data-loading').hidden||importForm.querySelector('[data-feedback]').hidden||!importForm.querySelector('[data-feedback]').textContent.includes('succès')||!importForm.querySelector('[data-feedback]').textContent.includes('Base restauree.')||document.querySelector('.shared-notification[data-kind="success"]').hidden)throw Error('Success or server result is not visible');`);
   await capture('success');
   await evaluate(`NMPSharedImport.readAsBase64=importRead;importForm.requestSubmit();`);
   await waitUntil(`importRequests.length===2`);

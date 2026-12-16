@@ -65,7 +65,9 @@ test('audit table requires write access and creation enabled',()=>{
 
 test('one batch includes unchanged records, modified statuses and comments, preserving drafts on cancel and conflict',async()=>{
  const trees=[],listeners={},writes=[];
+ const notices=[];
  const views=api(ui=>{
+   ui.notifications={show:spec=>notices.push(spec),dismiss(){}};
    ui.treeView.SharedTreeView=class {
      constructor(options){trees.push(options);}
      render(){} setFilters(){} destroy(){}
@@ -107,6 +109,8 @@ test('one batch includes unchanged records, modified statuses and comments, pres
  await save();
  assert.equal(writes.length,1);
  assert.equal(a.initial,'OK');
+ assert.deepEqual(notices.map(item=>item.kind),['loading','error']);
+ assert.equal(notices.at(-1).message,'Conflit');
  assert.equal(b.note,'test');
  conflict=false;
  await save();
@@ -119,6 +123,9 @@ test('one batch includes unchanged records, modified statuses and comments, pres
  assert.equal(writes[1].items[0].value,'HS');
  assert.equal(writes[1].items[1].comment,'test');
  assert.equal(a.initial,'HS');
+ assert.equal(notices.at(-1).kind,'success');
+ assert.match(notices.at(-1).message,/3 fiches contrôlées · 2 modifiées · 1 inchangée/);
+ assert.ok(notices.every(item=>item.key===notices[0].key));
  assert.equal(a.version_token,'v2');
  assert.equal(b.note,'');
  await save();

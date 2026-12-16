@@ -3417,22 +3417,79 @@
         });
     }
 
-    const reportedActionErrors = new WeakSet();
-    const pendingActionMessages = new Set();
-    let actionErrorQueue = Promise.resolve();
+    const notices = new Map();
+    const noticeDurations = { success: 5000, info: 5000, warning: 10000, error: 0, loading: 0 };
 
+    function dismissNotification(key) {
+        const entry = notices.get(key);
+        if (!entry) return;
+        notices.delete(key);
+        clearTimeout(entry.timer);
+        const stack = entry.node.parentElement;
+        entry.node.remove();
+        if (!notices.size) stack?.remove();
+    }
+
+    function showNotification({message, kind = "info", key, durationMs} = {}) {
+        const text = String(message ?? "").trim();
+        if (!text) return;
+        if (!Object.hasOwn(noticeDurations, kind)) kind = "info";
+        key ??= kind + ":" + text;
+        let stack = document.querySelector(".shared-notifications");
+        if (!stack) {
+            stack = document.createElement("section");
+            stack.className = "shared-notifications";
+            stack.setAttribute("aria-label", "Notifications");
+            document.body.appendChild(stack);
+        }
+        let entry = notices.get(key);
+        if (!entry) {
+            const node = document.createElement("div");
+            node.className = "shared-notification";
+            const close = createActionButtonMarkup({type:"button", label:"×", title:"Fermer la notification", className:"toolbar-btn"});
+            replaceSharedContent(node, `<span></span>${close}`);
+            const button = node.querySelector("button");
+            button.setAttribute("aria-label", "Fermer la notification");
+            button.addEventListener("click", () => dismissNotification(key));
+            entry = {node, timer:0};
+            notices.set(key, entry);
+            const pause = () => clearTimeout(entry.timer);
+            entry.resume = () => {
+                pause();
+                if (notices.get(key) === entry && entry.duration > 0 && !node.matches(":hover, :focus-within")) {
+                    entry.timer = setTimeout(() => {
+                        if (notices.get(key) === entry) dismissNotification(key);
+                    }, entry.duration);
+                }
+            };
+            node.addEventListener("mouseenter", pause);
+            node.addEventListener("mouseleave", entry.resume);
+            node.addEventListener("focusin", pause);
+            node.addEventListener("focusout", entry.resume);
+            stack.prepend(node);
+        }
+        const {node} = entry;
+        node.dataset.kind = kind;
+        const content = node.querySelector("span");
+        content.setAttribute("role", kind === "error" ? "alert" : "status");
+        content.textContent = text;
+        entry.duration = kind === "error" || kind === "loading" ? 0 : durationMs ?? noticeDurations[kind];
+        entry.resume();
+        return key;
+    }
+
+    function clearNotifications() {
+        for (const key of notices.keys()) dismissNotification(key);
+    }
+
+    const reportedActionErrors = new WeakSet();
     function reportActionError(error) {
         if (error?.name === "AbortError" || error?.isAuthFailure) return;
         if (error && typeof error === "object") {
             if (reportedActionErrors.has(error)) return;
             reportedActionErrors.add(error);
         }
-        const message = String(error?.message || error || "L’action n’a pas pu aboutir.");
-        if (pendingActionMessages.has(message)) return;
-        pendingActionMessages.add(message);
-        actionErrorQueue = actionErrorQueue.then(() => showAlertDialog({
-            title: "Action bloquée", message, confirmLabel: "Fermer",
-        })).finally(() => pendingActionMessages.delete(message));
+        showNotification({kind:"error", message:error?.message || error || "L’action n’a pas pu aboutir."});
     }
 
     function showAlertDialog(options = {}) {
@@ -5183,6 +5240,7 @@
             createSettingsActionButtonMarkup,
             createModalActionsMarkup,
         },
+        notifications: {show:showNotification, dismiss:dismissNotification, clear:clearNotifications},
         dialogs: {
             alert: showAlertDialog,
             choice: showChoiceDialog,
