@@ -764,6 +764,23 @@ class Collector:
             quality = "timeout" if isinstance(exc, TimeoutError) else "unavailable"
             return [dict(metric=m.key, quality=quality) for m in metrics]
 
+    def agent_script(self, data, actor):
+        from monitoring.services.snmp_agent import generate_script
+
+        if not self.is_admin(actor):
+            raise PermissionError
+        cfg, revision = self.snapshot()
+        if data["revision"] != revision:
+            raise Conflict
+        code = data["credential_id"]
+        self.technical_record(cfg.technical_accounts[code])
+        access = self._stored_access(cfg, code)
+        if access.version != "v3":
+            return {"error": "Sélectionnez un compte technique SNMPv3."}
+        return generate_script(
+            data["system"], data["source_ip"], access.username, access.auth_protocol
+        )
+
     async def probe_assignment(self, data, actor):
         self.rate_limit(actor)
 

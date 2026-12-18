@@ -46,6 +46,7 @@ def test_shared_forms(browser_loop):
             "shared_menu",
             "shared_auth",
             "shared_ui",
+            "shared_download",
             "shared_collectors",
             "shared_device_editor",
             "shared_device_editor_controller",
@@ -93,7 +94,8 @@ def test_shared_forms(browser_loop):
             Object.defineProperty(crypto,"randomUUID",{value:undefined});
             window.state = {sessionSubject:"sa"};
             window.writes=[];
-            window.requestJson = async (path,options) => ["/collectors/profiles","/collectors/settings","/collectors/assignments","/collectors/credentials","/collectors/device_mode"].includes(path) ?
+            window.requestJson = async (path,options) => path.endsWith("/agent_script") ?
+                {script:options.body} : ["/collectors/profiles","/collectors/settings","/collectors/assignments","/collectors/credentials","/collectors/device_mode"].includes(path) ?
                 (writes.push(JSON.parse(options.body)),{revision:2}) : path.endsWith("/cycle") ? (window.cycleRequest=JSON.parse(options.body),{ok:1,error:0,skipped:0}) :
                 path.endsWith("/schedule") ? {revision:1,paused:false,schedule:{targets:1,last_cycle:100,next_cycle:115,next_collection:160}} :
                 path.endsWith("/catalog") ? {types:[{code:"switch",label:"Switch",systems:["Synology DSM","Linux"]}], devices:[{module:"switch",type:"Synology DSM",id:"x",ip:"192.0.2.1",name:"Syno-Info"}]} : path.endsWith("/supervision")?{items:[{code:"fixture",name:"Syno-Info",outcome:"success",started:42}]}: path.endsWith("/probe")?{quality:"ok"}: path.includes("runs") ?
@@ -276,6 +278,19 @@ def test_shared_forms(browser_loop):
         page.click("[name=navigate][value=profiles]")
         page.click("[name=settings]")
         page.click("[name=navigate][value=assignments]")
+        page.click("[name=agentScript]")
+        page.select_option("[name=system]", "proxmox")
+        page.select_option("[name=credential_id]", "vault")
+        page.fill("[name=source_ip]", "192.0.2.7")
+        with page.expect_download(timeout=5000) as pending:
+            page.get_by_text("Télécharger le script", exact=True).click()
+        download = pending.value
+        assert download.suggested_filename == "itops-snmp.sh"
+        import json
+
+        params = json.loads(download.path().read_text(encoding="utf-8"))
+        assert params["source_ip"] == "192.0.2.7"
+        assert params["system"] == "proxmox" and params["credential_id"] == "vault"
         page.click("[name=add]")
         page.select_option("[name=scope]", "device")
         assert page.locator("[name=record_id]").count() == 1

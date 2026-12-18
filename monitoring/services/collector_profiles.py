@@ -26,6 +26,8 @@ def templates():
             ],
         ),
         synology(),
+        _host(),
+        _host(proxmox=True),
         Profile(
             code="generic_printer",
             label="Impression",
@@ -45,6 +47,94 @@ def templates():
             ],
         ),
     ]
+
+
+def _resources():
+    return [
+        Metric(
+            key="cpu",
+            label="Utilisation CPU",
+            oid="1.3.6.1.4.1.2021.11.11.0",
+            type="integer",
+            unit="%",
+            highlight=True,
+            conversion=Conversion(kind="complement"),
+        ),
+        Metric(
+            key="memory",
+            label="RAM utilisée hors cache et tampons",
+            oid="1.3.6.1.4.1.2021.4.6.0",
+            type="integer",
+            unit="%",
+            highlight=True,
+            conversion=Conversion(kind="used_percent", capacity="ram_total,ram_buffers,ram_cached"),
+        ),
+        Metric(
+            key="cores",
+            label="Charge CPU",
+            oid="1.3.6.1.2.1.25.3.3.1.2",
+            kind="table",
+            type="integer",
+            unit="%",
+            category="Processeurs",
+        ),
+        *[
+            Metric(
+                key=key,
+                label=label,
+                oid=f"1.3.6.1.4.1.2021.4.{suffix}.0",
+                type="integer",
+                unit="Kio",
+                category="Mémoire",
+            )
+            for key, label, suffix in [
+                ("ram_total", "Mémoire physique", 5),
+                ("ram_buffers", "Tampons", 14),
+                ("ram_cached", "Cache", 15),
+            ]
+        ],
+    ]
+
+
+def _host(*, proxmox=False):
+    storage = "1.3.6.1.2.1.25.2.3.1."
+    metrics = [
+        Metric(key="name", label="Nom système", oid="1.3.6.1.2.1.1.5.0", highlight=True),
+        Metric(key="kernel", label="Description du système", oid="1.3.6.1.2.1.1.1.0"),
+        Metric(key="host_uptime", label="Depuis le démarrage de l’hôte",
+               oid="1.3.6.1.2.1.25.1.1.0", type="integer", unit="cs"),
+        *_resources(),
+        Metric(key="processes", label="Processus", oid="1.3.6.1.2.1.25.1.6.0",
+               type="integer", highlight=True),
+        table("pool", "Ressource", storage + "3", "text"),
+        table("blocks", "Capacité en unités d’allocation", storage + "5"),
+        Metric(key="occupation", label="Occupation", oid=storage + "6",
+               kind="table", type="integer", unit="%",
+               conversion=Conversion(kind="ratio", capacity="blocks")),
+        table("interface", "Interface", "1.3.6.1.2.1.2.2.1.2", "text"),
+        table("link", "État opérationnel (1 actif, 2 inactif)", "1.3.6.1.2.1.2.2.1.8"),
+    ]
+    for metric in metrics:
+        if metric.key in {"pool", "blocks", "occupation"}:
+            metric.category = "Stockage"
+        elif metric.key in {"interface", "link"}:
+            metric.category = "Réseau"
+        if metric.key in {"name", "kernel"}:
+            metric.policy = "inventory"
+            metric.interval_s = 86400
+        elif metric.key in {"cpu", "memory", "cores", "processes", "occupation"}:
+            metric.policy = "performance"
+        else:
+            metric.policy = "monitoring"
+    return Profile(
+        code="proxmox_ve" if proxmox else "linux",
+        label="Proxmox VE" if proxmox else "Linux",
+        device_type="Hyperviseur" if proxmox else "Serveur",
+        description="Hôte Net-SNMP, CPU, mémoire, processus, stockage et interfaces."
+        + (" Hors VM, conteneurs et cluster." if proxmox else ""),
+        history=True,
+        metrics=metrics,
+    )
 
 
 def synology():
@@ -75,48 +165,7 @@ def synology():
             system("model", "Modèle", "5.1", text=True),
             system("serial", "Numéro de série", "5.2", text=True),
             system("dsm", "Version DSM", "5.3", text=True),
-            Metric(
-                key="cpu",
-                label="Utilisation CPU",
-                oid="1.3.6.1.4.1.2021.11.11.0",
-                type="integer",
-                unit="%",
-                highlight=True,
-                conversion=Conversion(kind="complement"),
-            ),
-            Metric(
-                key="memory",
-                label="RAM utilisée hors cache et tampons",
-                oid="1.3.6.1.4.1.2021.4.6.0",
-                type="integer",
-                unit="%",
-                highlight=True,
-                conversion=Conversion(kind="used_percent", capacity="ram_total,ram_buffers,ram_cached"),
-            ),
-            Metric(
-                key="cores",
-                label="Charge CPU",
-                oid="1.3.6.1.2.1.25.3.3.1.2",
-                kind="table",
-                type="integer",
-                unit="%",
-                category="Processeurs",
-            ),
-            *[
-                Metric(
-                    key=key,
-                    label=label,
-                    oid=f"1.3.6.1.4.1.2021.4.{suffix}.0",
-                    type="integer",
-                    unit="Kio",
-                    category="Mémoire",
-                )
-                for key, label, suffix in [
-                    ("ram_total", "Mémoire physique", 5),
-                    ("ram_buffers", "Tampons", 14),
-                    ("ram_cached", "Cache", 15),
-                ]
-            ],
+            *_resources(),
             table("disk", "Disque", disk + "2", "text"),
             table("disk_model", "Modèle du disque", disk + "3", "text"),
             table("state", "État du disque", disk + "5"),

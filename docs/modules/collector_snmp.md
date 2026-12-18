@@ -116,6 +116,28 @@ le dernier instantané de cette affectation dans MariaDB. Une lecture en
 Les événements et le journal ont leur propre rétention. Pour une lecture
 ponctuelle sans publication, choisir **Tester sans enregistrer**.
 
+### Ajouter des serveurs Linux et des hôtes Proxmox VE
+
+#### Générer le script pour une première installation
+
+Dans **Synchronisation → SNMP → Affectations → Générer le script de configuration**, un administrateur choisit Linux (Debian ou Ubuntu) ou Proxmox VE, un compte technique SNMPv3 et l’IPv4 source du collecteur telle que la voit l’hôte (après NAT le cas échéant). Le fichier contient le nom d’utilisateur, le protocole et l’adresse source. Aucun mot de passe n’est téléchargé.
+
+Sur un premier hôte de test sans agent configuré, relire le fichier puis lancer `sudo bash itops-snmp.sh` (ou `bash itops-snmp.sh` en root). Saisir les deux secrets du compte dans l’ordre authentification puis chiffrement. Le script accepte 8 à 255 caractères ASCII visibles sans espace, guillemets, apostrophe, antislash ni dièse. Il requiert systemd, iproute2 et des dépôts APT accessibles. Il refuse une configuration existante, y compris celle d’un paquet déjà configuré.
+
+Le script installe snmpd, snmp et nftables. Il limite les lectures aux branches du profil, impose authPriv et AES-128, et crée une table nftables dédiée chargée avant chaque démarrage de snmpd. Les autres pare-feu doivent aussi permettre UDP 161 depuis ITops. Après une recharge globale du pare-feu, vérifier la présence de la table avec `sudo nft list table inet itops_snmp`. Si elle a été supprimée, redémarrer snmpd pour la rétablir. En cas d’échec de la configuration, les paquets restent installés.
+
+Le test local vérifie le compte avant et après redémarrage du service. Il ne valide ni le chemin réseau ni la concordance avec les secrets du coffre. Tester ensuite depuis ITops et vérifier le filtrage depuis une autre adresse avant de généraliser.
+
+#### Affecter les profils
+
+1. Sur chaque hôte, vérifier que Net-SNMP expose en lecture les branches système et interfaces, HOST-RESOURCES-MIB et UCD-SNMP-MIB. Le collecteur doit pouvoir joindre l’agent sur son port UDP configuré.
+2. Dans **Comptes techniques**, sélectionner ou créer un compte SNMPv3 correspondant aux réglages de l’agent.
+3. Dans **Synchronisation → SNMP → Créer un profil**, choisir **Linux** ou **Proxmox VE** comme **Modèle de départ**, puis enregistrer. Répéter pour le second modèle si nécessaire.
+4. Dans **Affectations**, associer chaque OS au profil et au compte correspondant. Si les hôtes Proxmox sont classés Linux, utiliser une affectation par équipement ou un OS distinct pour les différencier.
+5. Dans **Supervision**, tester un hôte de chaque famille et vérifier les mesures avant de lancer la planification.
+
+Les deux modèles suivent l’hôte (système, processeurs, mémoire, processus, stockage et interfaces). Le tableau de stockage peut aussi contenir de la mémoire et du swap. L’occupation est calculée par index sur les unités utilisées et totales. Les modèles sont indépendants après enregistrement. Aucun inventaire des VM, des conteneurs ou du cluster Proxmox n’est effectué.
+
 ### Utiliser le profil Synology DSM
 
 1. Dans **Synchronisation → SNMP**, ouvrir **Synology DSM** avec **Modifier**.

@@ -184,7 +184,9 @@ def test_lifecycle(isolated_db, tmp_path, monkeypatch):
     )
     response = client.get("/collectors/status")
     assert response.status_code == 200 and "sentinel" not in response.text
-    assert len(response.json()["templates"]) == 3
+    assert {item["code"] for item in response.json()["templates"]} == {
+        "generic_snmp", "synology_dsm", "generic_printer", "linux", "proxmox_ve"
+    }
     assert client.get("/collectors/targets").json() == [["device", "switch", "x"]]
     targets = [dict(source="device", module="switch", record_id="x")]
     assert (

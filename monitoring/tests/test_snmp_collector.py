@@ -211,8 +211,9 @@ def test_secret_redaction():
 
 
 def test_profiles_and_ratio():
-    generic, storage, printer = templates()
-    for template in (generic, storage, printer):
+    profiles = {p.code: p for p in templates()}
+    printer = profiles['generic_printer']
+    for template in profiles.values():
         assert Profile.model_validate_json(template.model_dump_json()) == template
 
     async def read(cursor, kind):
@@ -222,6 +223,24 @@ def test_profiles_and_ratio():
 
     rows = asyncio.run(collect(printer.metrics[-2:], read))
     assert rows[-1]["value"] == 50 and rows[-1]["instance"] == "7"
+
+
+def test_host_templates():
+    hosts = [p for p in templates() if p.code in {"linux", "proxmox_ve"}]
+    assert len(hosts) == 2
+
+    async def read(cursor, kind):
+        if len(cursor) > 11:
+            return "unsupported", (), None
+        return "ok", cursor + (4,), 200 if cursor[-1] == 5 else 50
+
+    for host in hosts:
+        metrics = {m.key: m for m in host.metrics}
+        assert host.history and {"cpu", "memory", "cores", "link"} <= metrics.keys()
+        rows = asyncio.run(collect([metrics["blocks"], metrics["occupation"]], read))
+        assert rows[-1]["instance"] == "4" and rows[-1]["value"] == 25
+        assert all(".6574." not in m.oid for m in host.metrics)
+    assert hosts[0].metrics[0] is not hosts[1].metrics[0]
 
 
 def test_operator_cannot_mutate_secrets():
@@ -586,3 +605,37 @@ def test_read_limit():
 
     asyncio.run(scenario())
     assert peak == 2 and engine.active_reads == 0
+
+
+def test_agent_script_permissions_and_public_parameters():
+    app = FastAPI()
+    cfg = SimpleNamespace(technical_accounts={"account": "record"})
+    access = Access(code="account", username="itops_snmp", auth="auth-fixture", privacy="priv-fixture")
+    engine = SimpleNamespace(
+        is_admin=lambda actor: False,
+        snapshot=lambda: (cfg, 3),
+        technical_record=lambda ident: None,
+        _stored_access=lambda config, code: access,
+    )
+    engine.agent_script = lambda data, actor: Collector.agent_script(engine, data, actor)
+    app.state.collector = engine
+    register_collectors(app, lambda: None, lambda: SimpleNamespace(subject="user"))
+    client = TestClient(app)
+    path = "/collectors/agent_script"
+    data = dict(revision=3, credential_id="account", source_ip="192.0.2.7", system="linux")
+    assert client.post(path, json=data).status_code == 403
+    engine.is_admin = lambda actor: True
+    assert client.post(path, json=dict(data, revision=2)).status_code == 409
+    assert client.post(path, json=dict(data, credential_id="legacy")).status_code == 422
+    script = client.post(path, json=data).json()["script"]
+    assert "auth-fixture" not in script and "priv-fixture" not in script
+    assert "rouser itops_snmp priv" in script and "SHA-256" in script
+    assert "ip saddr != 192.0.2.7 drop" in script
+    access.auth_protocol = "sha1"
+    assert "-a SHA -x AES" in client.post(path, json=dict(data, system="proxmox")).json()["script"]
+    for ip in ("0.0.0.0", "127.0.0.1", "192.0.2.1/24", "192.0.2.1;exit"):
+        assert "error" in client.post(path, json=dict(data, source_ip=ip)).json()
+    access.username = "test;exit"
+    assert "error" in client.post(path, json=data).json()
+    access = Access(code="account", version="v2c", community="fixture")
+    assert "error" in client.post(path, json=data).json()

@@ -391,7 +391,40 @@
                 await save(v,actionId==="delete",actionId==="toggle");
             }
         },{description:"Priorité : équipement spécifique, puis OS, puis type. La désactivation sur la fiche reste prioritaire.",
-            inventoryActions:{create:{name:"add",label:"Ajouter une affectation"}}});
+            inventoryActions:{create:{name:"add",label:"Ajouter une affectation"},
+                actions:[{name:"agentScript",label:"Générer le script de configuration"}]}});
+        host.querySelector("[name=agentScript]").onclick=()=>{
+            let unregister;
+            const accounts=state.account_codes.map(value=>({value,label:accessName(state,value)}));
+            const modal=shell.createChildModal({title:"Configurer un agent SNMPv3",onClose:()=>unregister?.(),
+                bodyMarkup:'<form class="modal-form">'+ui.createFormSectionMarkup({title:"Installation sur un nouvel hôte",columns:1,fields:[
+                    ui.createFieldMarkup({key:"system",label:"Système cible",required:true,options:[
+                        {value:"linux",label:"Linux (Debian ou Ubuntu)"},{value:"proxmox",label:"Proxmox VE"}]}),
+                    ui.createFieldMarkup({key:"credential_id",label:"Compte technique SNMPv3",required:true,
+                        options:[{value:"",label:accounts.length?"Choisir un compte":"Créer un compte dans Comptes techniques"},...accounts]}),
+                    ui.createFieldMarkup({key:"source_ip",label:"IPv4 source du serveur ITops vue par l’hôte",required:true})
+                ]})+'<p>Exécutez le fichier avec sudo bash sur l’hôte. Les deux mots de passe y seront demandés. Le script installe Net-SNMP et filtre le port UDP 161 avec nftables. Il conserve les configurations personnalisées.</p><p role="status"></p>'+
+                ui.createModalActionsMarkup({buttons:[{type:"button",name:"cancel",label:"Fermer"},
+                    {type:"submit",className:"primary-btn",label:"Télécharger le script"}]})+'</form>'});
+            unregister=shell.registerViewDisposer(host,()=>modal.close("navigation"));
+            const form=modal.body.querySelector("form"),feedback=form.querySelector("[role=status]");
+            form.elements.namedItem("cancel").onclick=()=>modal.close("cancel");
+            form.onsubmit=async event=>{
+                event.preventDefault();
+                const submit=form.querySelector('[type="submit"]');
+                submit.disabled=true;
+                feedback.textContent="";
+                try{
+                    const data=await post("agent_script",{...Object.fromEntries(new FormData(form)),revision:state.revision});
+                    if(!form.isConnected)return;
+                    if(data.error){feedback.textContent=data.error;return;}
+                    await window.NMPSharedDownload.saveBlob(new Blob([data.script],{type:"text/plain"}),"itops-snmp.sh");
+                    modal.close("saved");
+                    notifications.show({key:"collector",kind:"success",message:"Script SNMP généré sans mot de passe."});
+                }catch(e){feedback.textContent=e.message;}
+                finally{submit.disabled=false;}
+            };
+        };
         host.querySelector("[name=add]").onclick=()=>edit();
     }
 

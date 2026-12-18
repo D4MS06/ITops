@@ -208,6 +208,8 @@ def register_collectors(app, admin, configure=None, authenticated=None):
                 raise ValueError
             if operation == "cycle":
                 return await engine.collect_cycle(actor, data["revision"])
+            if operation == "agent_script":
+                return await asyncio.to_thread(engine.agent_script, data, actor)
             if operation == "probe":
                 return await engine.probe_assignment(data, actor)
             if operation == "device_mode":
