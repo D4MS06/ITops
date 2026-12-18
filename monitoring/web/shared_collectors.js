@@ -10,7 +10,7 @@
         const series = new Map();
         for (const sample of samples.slice().reverse()) {
             for (const row of sample.values) {
-                if (row.attempt !== sample.observed_at) continue;
+                if (row.archive===false || !Number.isFinite(row.attempt) || row.attempt !== sample.observed_at) continue;
                 const id = JSON.stringify([row.metric || row.field,row.instance ?? ""]);
                 if (!series.has(id)) series.set(id,{points:[],label:""});
                 const entry = series.get(id);
@@ -27,6 +27,7 @@
             const low = Math.min(...values), high = Math.max(...values);
             const span = points.at(-1).time-points[0].time || 1;
             const line = [];
+            const regions=[];
             const dots = [];
             let connected = false;
             for (const p of points) {
@@ -34,17 +35,22 @@
                 const x = 5+390*(p.time-points[0].time)/span;
                 const y = high===low ? 42 : 80-75*(p.value-low)/(high-low);
                 line.push((connected ? "L":"M")+x+" "+y);
-                dots.push(`<circle cx="${x}" cy="${y}" r="2" fill="currentColor"/>`);
+                if(!connected)regions.push([]);
+                regions.at(-1).push([x,y]);
+                dots.push(`<circle cx="${x}" cy="${y}" r="2" fill="currentColor"><title>${scheduleDate(p.time)} · ${p.value}</title></circle>`);
                 connected = true;
             }
-            const caption = window.NMPSharedApi.escapeHtml(label+" · min "+low+" · max "+high);
-            graphs.push(`<figure class="shared-measure-series"><figcaption>${caption}</figcaption>
-                <svg role="img" aria-label="${caption}" viewBox="0 0 400 85"><path fill="none"
-                stroke="currentColor" stroke-width="2" d="${line.join(" ")}"/>${dots.join("")}</svg></figure>`);
+            const caption=window.NMPSharedApi.escapeHtml(label);
+            const areas=regions.filter(r=>r.length>1).map(r=>`<polygon points="${r[0][0]},85 ${r.join(" ")} ${r.at(-1)[0]},85" fill="currentColor" opacity=".14"/>`).join("");
+            const ticks=[5,30,55,80].map(y=>`<line x1="5" x2="395" y1="${y}" y2="${y}" stroke="currentColor" opacity=".22" stroke-dasharray="3 4"/>`).join("");
+            graphs.push(`<figure class="shared-measure-series"><figcaption><b>${caption}</b><span>Min ${low} · Max ${high}</span></figcaption>
+                <svg role="img" aria-label="${caption}" viewBox="0 0 400 85">${ticks}${areas}<path fill="none"
+                stroke="currentColor" stroke-width="2" d="${line.join(" ")}"/>${dots.join("")}</svg>
+                <small><span>${scheduleDate(points[0].time)}</span><span>${scheduleDate(points.at(-1).time)}</span></small></figure>`);
             if (graphs.length === 8) break;
         }
         return graphs.length ? window.NMPSharedUi.formControls.createFormSectionMarkup({
-            title:"Évolution des mesures",description:"Huit premières séries numériques · de la plus ancienne à la plus récente",
+            title:"Évolution des mesures",description:"Relevés enregistrés · survolez un point pour afficher sa valeur",
             columns:2,fields:graphs}) : "";
     }
 
@@ -60,7 +66,7 @@
         const view = new CollectorTree({
             headElement:host.querySelector("#"+prefix+"-head"),bodyElement:host.querySelector("#"+prefix+"-body"),
             searchInput:host.querySelector("#"+prefix+"-search"),columnAttr:"snmp-col",
-            emptyMessage:"Aucun résultat",searchThreshold:5,
+            emptyMessage:"Aucun résultat",searchThreshold:layout.searchThreshold??5,
             getRows:()=>rows,getRowKey:row=>row.id,...actions,
             getColumns:()=>[...Object.entries(columns).map(([key,label])=>({
                 key,label,renderCell:row=>escape(String(row[key] ?? "—"))
@@ -389,17 +395,21 @@
         host.querySelector("[name=add]").onclick=()=>edit();
     }
 
+    const scheduleDate=stamp=>stamp?new Date(stamp*1000).toLocaleString("fr-FR"):"—";
+    const durationLabel=seconds=>seconds%3600===0?seconds/3600+" h":
+        (seconds/60).toLocaleString("fr-FR",{maximumFractionDigits:3})+" min";
+
     function supervisionPanel(host,state,items,refreshList){
         const rows=items.flatMap(item=>{
             const b=state.bindings.find(b=>b.code===item.code);
             if(!b)return [];
             return [{id:b.code,b,name:item.name||b.record_id,ip:b.approved_ip,profile:profileName(state,b.profile_id),
                 origin:b.source==="custom"?"Module":scopeNames[originOf(b)],
-                last:item.started?new Date(item.started*1000).toLocaleString("fr-FR"):"—",
+                last:scheduleDate(item.started),next:scheduleDate(item.next_collection),
                 status:item.disabled?"Désactivée":({success:"OK",partial:"Partiel",error:"Erreur"}[item.outcome]||"En attente"),
                 disabled:item.disabled}];
         });
-        renderResults(host,"Supervision",{name:"Équipement",ip:"Adresse IP",profile:"Profil",origin:"Origine",last:"Dernier relevé",status:"État"},rows,"",{
+        renderResults(host,"Supervision",{name:"Équipement",ip:"Adresse IP",profile:"Profil",origin:"Origine",last:"Dernier relevé",next:"Prochaine collecte",status:"État"},rows,"",{
             rowActions:([r])=>r.disabled?[]:[{id:"details",icon:"telemetry",label:"Détails"},{id:"diagnostic",icon:"alert",label:"Diagnostic"},
                 ...(!state.paused?[{id:"refresh",icon:"restore",label:"Actualiser"}]:[])],
             onTreeAction:async({actionId,rows:[r]})=>{
@@ -635,8 +645,20 @@
             options:[{value:"",label:global?"Aucun par défaut":"Hériter"},...state.credentials.map(value=>({value,label:accessName(state,value)}))]});
         const numeric = (data,key,label,min,max,global=false)=>field({key,label,inputType:"number",min,max,
             required:global,value:data[key]??"",help:global?"":"Vide pour hériter"});
+        function duration(key,label,seconds,inherit=false){
+            const presets=[60,300,900,1800,3600,21600,43200,86400];
+            const custom=!!seconds && !presets.includes(seconds);
+            return field({key,label,value:custom?"custom":String(seconds||""),options:[
+                ...(inherit?[{value:"",label:"Hériter"}]:[]),
+                ...presets.map(v=>({value:String(v),label:durationLabel(v)})),
+                {value:"custom",label:"Personnalisée"}]})+
+                ui.createConditionalFieldsMarkup({name:key,value:"custom",active:custom,fields:[
+                    field({key:key+"_minutes",label:"Durée personnalisée (minutes)",inputType:"number",required:true,
+                        min:0.5,max:1440,step:"any",value:custom?Number((seconds/60).toFixed(6)):"",help:"De 0,5 à 1 440 minutes."})]});
+        }
+        const readDuration=(v,key)=>v[key]==="custom"?Math.round(Number(v[key+"_minutes"])*60):Number(v[key])||null;
         const timing = (data,global=false)=>[
-            numeric(data,"interval_s","Fréquence (secondes)",30,86400,global),
+            duration("interval_s",global?"Fréquence par défaut":"Fréquence",data.interval_s,!global),
             field({key:"history",label:"Historisation",value:data.history==null?"":String(data.history),
                 options:[...global?[]:[{value:"",label:"Hériter"}],{value:"true",label:"Active"},{value:"false",label:"Inactive"}]})
         ];
@@ -645,7 +667,7 @@
             numeric(data,"retries","Tentatives supplémentaires",0,3,global)
         ];
         const readSettings = v=>({credential_id:v.credential_id||null,history:v.history===""?null:v.history==="true",
-            ...Object.fromEntries(["interval_s","port","timeout_s","retries"].map(k=>[k,v[k]?Number(v[k]):null]))});
+            interval_s:readDuration(v,"interval_s"),...Object.fromEntries(["port","timeout_s","retries"].map(k=>[k,v[k]?Number(v[k]):null]))});
         const slug = label=>label.normalize("NFD").replace(/[\u0300-\u036f]/g,"").toLowerCase()
             .replace(/[^a-z0-9]+/g,"_").replace(/^[^a-z]+/,"").slice(0,64)||"profil_"+randomCode().slice(0,8);
         function editDefinition(op, initial, importedProfile=false) {
@@ -664,10 +686,16 @@
                 ])+'<div data-metrics></div>'+fold("Fréquence et historisation",
                     group("Réglages du profil",timing(data))));
                 const container = fields.querySelector("[data-metrics]");
+                for(const key of ["history","interval_s","interval_s_minutes"])form.elements.namedItem(key).addEventListener("change",draw);
                 function draw(){
+                    const current=Object.fromEntries(new FormData(form));
+                    const interval=readDuration(current,"interval_s");
+                    const archive=current.history===""?defaults.history:current.history==="true";
                     const rows=metrics.map((m,i)=>({id:String(i),label:m.label,unit:m.unit,
-                        enabled:m.enabled===false?"Non":"Oui",frequency:m.interval_s?m.interval_s+" s":m.policy==="inventory"?"24 h":!data.interval_s && ["monitoring","performance"].includes(m.policy)?"5 min":"Héritée"}));
-                    renderResults(container,"Informations à collecter",{enabled:"Collecter",label:"Information",unit:"Unité",frequency:"Fréquence"},rows,"",{
+                        history:archive && ["inherit","performance"].includes(m.policy||"inherit")?"Oui":"Non",
+                        enabled:m.enabled===false?"Non":"Oui",frequency:m.interval_s?durationLabel(m.interval_s):m.policy==="inventory"?"24 h":interval?durationLabel(interval):
+                            ["monitoring","performance"].includes(m.policy)?"5 min":"Héritée · "+durationLabel(defaults.interval_s)}));
+                    renderResults(container,"Informations à collecter",{enabled:"Collecter",label:"Information",unit:"Unité",frequency:"Fréquence",history:"Historisation"},rows,"",{
                         rowActions:([row])=>[
                             {id:"toggle",label:row.enabled==="Oui"?"Désactiver":"Activer",icon:row.enabled==="Oui"?"ban":"play"},
                             {id:"edit",label:"Modifier",icon:"edit"},
@@ -707,6 +735,7 @@
                         input(n+"kind","Lecture",m.kind,["scalar","table"]),
                         input(n+"type","Type",m.type,["text","integer","boolean","counter64"]),
                         input(n+"unit","Unité",m.unit),
+                        duration(n+"interval_s","Fréquence",m.interval_s,true),
                         ]);
                     const advanced = group("Conversion et seuils",[
                         input(n+"policy","Usage de la mesure",m.policy||"inherit",[
@@ -718,8 +747,7 @@
                         input(n+"below","Alerte sous",m.threshold?.below,null,{inputType:"number",step:"any"}),
                         input(n+"recovery","Rétablissement à partir de",m.threshold?.recovery,null,{inputType:"number",step:"any"}),
                         input(n+"consecutive","Mesures consécutives",m.threshold?.consecutive ?? 2,null,{inputType:"number",min:1,max:100}),
-                        input(n+"interval_s","Intervalle en secondes",m.interval_s ?? "",null,
-                            {inputType:"number",min:30,max:86400,help:"Vide pour hériter"}),
+
                         input(n+"conversion","Conversion",m.conversion?.kind,["identity","scale","ratio","enum","complement","used_percent"]),
                         input(n+"parameter","Facteur, clé de capacité ou dictionnaire JSON",
                             m.conversion?.kind === "enum" ? JSON.stringify(m.conversion.choices) :
@@ -748,7 +776,7 @@
                         const updated = {enabled:m.enabled!==false,key:values[n+"key"],label:values[n+"label"],oid:values[n+"oid"],threshold,
                             policy:values[n+"policy"],category:values[n+"category"].trim(),display_order:Number(values[n+"display_order"]),highlight:values[n+"highlight"]==="true",
                             kind:values[n+"kind"],type:values[n+"type"],unit:values[n+"unit"],
-                            interval_s:Number(values[n+"interval_s"])||null,conversion};
+                            interval_s:readDuration(values,n+"interval_s"),conversion};
                         if(metrics.some((item,i)=>index!==i && item.key===updated.key)) throw Error("Clé déjà utilisée.");
                         metrics[index]=updated;
                         modal.close("saved");
@@ -765,7 +793,7 @@
                         let suffix=2;
                         while(state.profiles.some(p=>p.code===identifier)) identifier=generated.slice(0,59)+"_"+suffix++;
                     }
-                    return {interval_s:Number(v.interval_s)||null,history:v.history===""?null:v.history==="true",port:data.port,timeout_s:data.timeout_s,retries:data.retries,code:identifier,label:v.label,manufacturer:v.manufacturer,
+                    return {interval_s:readDuration(v,"interval_s"),history:v.history===""?null:v.history==="true",port:data.port,timeout_s:data.timeout_s,retries:data.retries,code:identifier,label:v.label,manufacturer:v.manufacturer,
                         device_type:v.device_type,description:v.description,metrics};
                 };
             }
@@ -851,15 +879,71 @@
                 return;
             }
             if (op === "paused") {
-                fields.innerHTML = ui.createFormSectionMarkup({title:"Général",fields:[
-                    field({key:"paused",label:"Planification SNMP",value:String(state.paused),
-                        options:[{value:"true",label:"Suspendue"},{value:"false",label:"Active"}]}),access(defaults,true)
-                ]})+fold("Planification et historique",timing(defaults,true).join("")+
-                    numeric(defaults,"retention_days","Conservation (jours)",1,365,true))+
-                    fold("Actualisation à la consultation",field({key:"smart_refresh",label:"Actualisation intelligente",
-                        value:String(defaults.smart_refresh??true),options:[{value:"true",label:"Activée"},{value:"false",label:"Désactivée"}]})+
-                        numeric({freshness_s:defaults.freshness_s??300},"freshness_s","Seuil de fraîcheur (secondes)",30,86400,true))+
-                    fold("Paramètres avancés",transport(defaults,true).join(""));
+                const schedule=state.schedule||{};
+                const section=(title,fields,description="")=>ui.createFormSectionMarkup({title,columns:2,fields,description});
+                const info=(key,label,value)=>field({key,label,readOnly:true,value});
+                const toggle=(key,label,enabled)=>field({key,label,inputType:"checkbox",checked:enabled,uncheckedValue:null});
+                const [frequency,history]=timing(defaults,true);
+                const windowField=(key,label,fallback)=>field({key,label,inputType:"time",value:defaults[key]||fallback,required:true});
+                const launch=ui.createActionButtonMarkup({name:"collectNow",type:"button",label:"Lancer une collecte maintenant"});
+                fields.innerHTML=section("Planification automatique",[
+                    toggle("automatic","Activer la collecte automatique",!state.paused),frequency,
+                    field({key:"window",label:"Plage horaire",value:defaults.window_start?"range":"all",
+                        options:[{value:"all",label:"Toute la journée"},{value:"range",label:"Plage personnalisée"}]}),
+                    ui.createConditionalFieldsMarkup({name:"window",value:"range",active:!!defaults.window_start,fields:[
+                        windowField("window_start","Début","08:00"),windowField("window_end","Fin","18:00")]}),
+                    info("count","Équipements concernés",String(schedule.targets??0)),
+                    info("last_cycle","Dernier cycle",scheduleDate(schedule.last_cycle)),
+                    info("next_cycle","Prochain contrôle",schedule.running?"En cours":scheduleDate(schedule.next_cycle)),
+                    info("next_read","Prochaine collecte",scheduleDate(schedule.next_collection)),launch
+                ],"Plage en heure du serveur ("+(schedule.timezone||"locale")+"). Les échéances sont affichées en heure locale du navigateur.")+
+                section("Actualisation à la consultation",[
+                    toggle("smart_refresh","Actualisation intelligente",defaults.smart_refresh??true),
+                    duration("freshness_s","Seuil de fraîcheur",defaults.freshness_s??300)])+
+                section("Historisation",[history,numeric(defaults,"retention_days","Conservation (jours)",1,365,true)])+
+                fold("Paramètres avancés",section("Connexion et charge",[
+                    access(defaults,true),...transport(defaults,true),
+                    numeric({concurrency:defaults.concurrency??8},"concurrency","Interrogations simultanées",1,32,true)]));
+                const run=form.elements.collectNow;
+                let launching=false,refreshing=false;
+                const syncCycle=async()=>{
+                    if(refreshing || !form.isConnected || document.hidden)return;
+                    refreshing=true;
+                    try{
+                        const latest=await requestJson("/collectors/schedule",{showGlobalLoading:false,errorPresentation:"inline"});
+                        if(!form.isConnected || !latest.schedule)return;
+                        if(latest.revision!==state.revision){
+                            run.disabled=true;
+                            error.textContent="Configuration modifiée. Rouvrez les paramètres avant d’enregistrer.";
+                            return;
+                        }
+                        Object.assign(schedule,latest.schedule);
+                        form.elements.last_cycle.value=scheduleDate(schedule.last_cycle);
+                        form.elements.next_cycle.value=schedule.running?"En cours":scheduleDate(schedule.next_cycle);
+                        form.elements.next_read.value=scheduleDate(schedule.next_collection);
+                        form.elements.namedItem("count").value=String(schedule.targets);
+                        run.disabled=launching || !!latest.paused || !schedule.targets || !!schedule.running;
+                    }catch{
+                        if(form.isConnected)form.elements.next_cycle.value="Indisponible";
+                    }finally{refreshing=false;}
+                };
+                run.disabled=!!state.paused || !schedule.targets || !!schedule.running;
+                const timer=setInterval(syncCycle,15000);
+                window.NMPSharedUi.shell.registerViewDisposer(form,()=>clearInterval(timer));
+                syncCycle();
+                run.onclick=async()=>{
+                    if(!await window.NMPSharedUi.dialogs.showConfirm({title:"Lancer une collecte maintenant",
+                        message:"Interroger les "+schedule.targets+" équipements avec les réglages enregistrés, même hors plage horaire ? Les mesures et correspondances seront appliquées.",
+                        confirmLabel:"Lancer"}) || !form.isConnected)return;
+                    const key="snmp-cycle",notifications=window.NMPSharedUi.notifications;
+                    launching=true;run.disabled=true;
+                    notifications.show({key,kind:"loading",message:"Collecte SNMP en cours…"});
+                    try{
+                        const result=await requestJson("/collectors/cycle",{method:"POST",body:JSON.stringify({revision:state.revision}),showGlobalLoading:false,errorPresentation:"inline"});
+                        notifications.show({key,kind:result.error?"error":"success",message:result.ok+" réussies, "+result.error+" en erreur ou partielles, "+result.skipped+" ignorées."});
+                    }catch(e){notifications.show({key,kind:"error",message:e.message});}
+                    finally{launching=false;run.disabled=false;await syncCycle();}
+                };
                 return;
             }
             const editing = ["profiles","bindings","credentials"].includes(op);
@@ -992,7 +1076,10 @@
                             throw Error("Ce code existe déjà. Sélectionnez-le pour le modifier.");
                     }
                     else if (op === "paused") {
-                        body.value={paused:data.paused==="true",defaults:{...readSettings(data),smart_refresh:data.smart_refresh==="true",freshness_s:Number(data.freshness_s),retention_days:Number(data.retention_days)}};
+                        if(data.window==="range" && data.window_start===data.window_end)throw Error("Le début et la fin doivent être différents.");
+                        body.value={paused:!form.elements.automatic.checked,defaults:{...readSettings(data),
+                            window_start:data.window_start||null,window_end:data.window_end||null,concurrency:Number(data.concurrency),
+                            smart_refresh:form.elements.smart_refresh.checked,freshness_s:readDuration(data,"freshness_s"),retention_days:Number(data.retention_days)}};
                         if(body.value.defaults.retention_days<defaults.retention_days && !await window.NMPSharedUi.dialogs.showConfirm({
                             title:"Réduire la conservation",message:"Les anciennes mesures et alertes seront supprimées à la prochaine purge."})) return false;
                     }
@@ -1056,6 +1143,11 @@
         if(/^1\.3\.6\.1\.4\.1\.6574\.(2\.1\.1\.5|3\.1\.1\.3)$/.test(oid) && row.value===1) return "Normal";
         if(/^1\.3\.6\.1\.4\.1\.6574\.3\.1\.1\.[45]$/.test(oid) && !row.unit && Number.isFinite(Number(row.value)))
             return capacity(Number(row.value));
+        if(row.unit==="Kio" && Number.isFinite(row.value) && row.value>=1024){
+            const gib=row.value>=1048576;
+            return (row.value/(gib?1048576:1024)).toLocaleString("fr-FR",{maximumFractionDigits:2})+(gib?" Gio":" Mio");
+        }
+        if(row.unit==="%" && Number.isFinite(row.value))return row.value.toLocaleString("fr-FR",{maximumFractionDigits:2})+" %";
         return String(row.value)+(row.unit?" "+row.unit:"");
     }
     function detailData(group) {
@@ -1077,11 +1169,121 @@
         }
         return {summary,tabs,issues};
     }
+    // Group table columns by SNMP index, independently of the labels and order in the profile.
+    function deviceDashboard(group,data){
+        const esc=window.NMPSharedApi.escapeHtml, icon=window.NMPSharedIcons.markup;
+        const items=[...data.summary,...Array.from(data.tabs.values()).flat()];
+        const byKey=new Map(items.filter(i=>!i.row.instance).map(i=>[i.row.metric,i]));
+        const series=(branch,keys)=>{
+            const rows=new Map();
+            for(const item of items){
+                const oid=group.metrics[item.row.metric]?.oid||"";
+                const prefix="1.3.6.1.4.1.6574."+branch+".1.1.";
+                const col=oid.startsWith(prefix)?keys[oid.slice(prefix.length)]:null;
+                if(!col || item.row.instance==null || item.row.instance==="")continue;
+                const id=String(item.row.instance);
+                if(!rows.has(id))rows.set(id,{id});
+                rows.get(id)[col]=item;
+            }
+            return Array.from(rows.values()).sort((a,b)=>a.id.localeCompare(b.id,"fr",{numeric:true}));
+        };
+        const disks=series(2,{2:"name",3:"model",5:"state",6:"temperature"});
+        const volumes=series(3,{2:"name",3:"state",4:"free",5:"total"});
+        const indicator=item=>item?'<span class="snmp-indicator" data-state="'+(item.warning?"warn":item.value==="Normal"?"ok":"info")+'">'+
+            esc(item.value)+(item.warning && item.warning!==item.value?" · "+esc(item.warning):"")+'</span>':"";
+        const title=(image,text)=>'<h3>'+icon(image)+esc(text)+'</h3>';
+        const ring=(ratio,image)=>'<div class="snmp-ring" aria-hidden="true"><svg viewBox="0 0 80 80"><circle cx="40" cy="40" r="34"/>'+
+            '<circle cx="40" cy="40" r="34" pathLength="100" stroke-dasharray="'+ratio+' 100"/></svg>'+icon(image)+'</div>';
+        const kpis=[];
+        const sections=Array.from(data.tabs.keys());
+        function tile(label,value,description,visual,tone,section,related){
+            const destination=data.tabs.has(section)?section:sections.find(name=>name!=="Général" &&
+                data.tabs.get(name).some(item=>related.includes(item.row.metric)));
+            const link=destination?window.NMPSharedUi.createActionButtonMarkup({
+                name:"section",value:String(sections.indexOf(destination)),type:"button",className:"snmp-kpi-link",
+                title:"Ouvrir "+destination,ariaLabel:label+" · "+value+" · Ouvrir "+destination
+            }):"";
+            return '<article class="snmp-kpi" data-tone="'+tone+'"><div><span>'+esc(label)+'</span><strong>'+
+                esc(value)+'</strong><small>'+esc(description)+'</small></div>'+visual+link+'</article>';
+        }
+        const featured=new Set();
+        for(const [key,label,image,tone,section,related] of [
+            ["cpu","Processeur","telemetry","blue","Processeurs",["cores"]],
+            ["memory","Mémoire RAM","server","violet","Mémoire",["ram_total","ram_cached","ram_buffers"]],
+            ["temperature","Température","telemetry","gold","Disques",["disk_temp"]]
+        ]){
+            const item=byKey.get(key);
+            if(!item || (key==="temperature"?!["°C","°F"].includes(item.row.unit):item.row.unit!=="%"))continue;
+            const n=Number(item.row.value);
+            const percent=item.row.unit==="%" && Number.isFinite(n) && n>=0 && n<=100;
+            const temps=disks.map(d=>d.temperature).filter(i=>i && i.row.unit==="°C" && !i.warning && Number.isFinite(Number(i.row.value)));
+            const hint=key==="temperature" && item.row.unit==="°C" && temps.length?"Disque le plus chaud · "+Math.max(...temps.map(i=>Number(i.row.value)))+" °C":
+                key==="memory" && byKey.has("ram_total")?"Total · "+byKey.get("ram_total").value:item.label;
+            const thermometer='<svg class="snmp-thermo" aria-hidden="true" viewBox="0 0 48 64"><path d="M17 37V12a7 7 0 0 1 14 0v25a13 13 0 1 1-14 0Z M38 12h6 M38 21h4 M38 30h6"/><path d="M24 24v24"/><circle cx="24" cy="48" r="5"/></svg>';
+            kpis.push(tile(label,item.value,item.warning||hint,percent?ring(n,image):key==="temperature"?thermometer:icon(image),item.warning?"warn":tone,section,related));
+            featured.add(item);
+        }
+        const pools=[];
+        for(const v of volumes){
+            const free=Number(v.free?.row.value),total=Number(v.total?.row.value);
+            const valid=!v.free?.warning && !v.total?.warning && !v.free?.row.unit && !v.total?.row.unit && Number.isFinite(total) && total>0 && free>=0 && free<=total;
+            const name=v.name?.value||"RAID "+v.id;
+            const used=valid?Math.round(100*(1-free/total)):0;
+            if(valid && kpis.length<4)kpis.push(tile(name,used+" %",capacity(free)+" libres",ring(used,"database"),"green","Stockage",[v.total.row.metric]));
+            pools.push('<div class="snmp-pool"><div><b>'+esc(name)+'</b>'+indicator(v.state)+'</div>'+
+                (valid?'<div><span>'+esc(capacity(total-free)+" utilisés sur "+capacity(total))+'</span><b>'+used+' %</b></div>'+
+                '<progress data-usage max="100" aria-label="'+esc(name)+'" value="'+used+'"></progress><small>'+esc(capacity(free))+' libres</small>':
+                '<small>'+esc(v.free?.warning||v.total?.warning||"Capacité indisponible")+'</small>')+'</div>');
+        }
+        const drives=disks.map(d=>'<article class="snmp-drive"><div class="snmp-bay" aria-hidden="true">'+icon("server")+'</div><div><b>'+
+            esc(d.name?.value||"Disque "+d.id)+'</b><small>'+esc(d.model?.value||"Index "+d.id)+'</small></div><div>'+
+            (d.temperature?'<b>'+esc(d.temperature.value)+'</b>':"")+indicator(d.state)+(d.temperature?.warning?'<small>'+esc(d.temperature.warning)+'</small>':"")+'</div></article>').join("");
+        const cores=items.filter(i=>group.metrics[i.row.metric]?.oid==="1.3.6.1.2.1.25.3.3.1.2" &&
+            !i.warning && Number.isFinite(i.row.value) && i.row.value>=0 && i.row.value<=100);
+        const load=cores.map(i=>'<div class="snmp-core"><span>CPU '+esc(String(i.row.instance))+'</span>'+
+            '<progress max="100" aria-label="'+esc("CPU "+i.row.instance)+'" value="'+i.row.value+'"></progress><b>'+i.row.value+' %</b></div>').join("");
+        // The DSM memory percentage excludes cache and buffers. Show the remaining
+        // physical memory as an estimate because this percentage is rounded.
+        const parts=["memory","ram_total","ram_cached","ram_buffers"].map(k=>byKey.get(k));
+        let ram="";
+        if(parts.every(i=>i && !i.warning && Number.isFinite(i.row.value) && i.row.value>=0) &&
+            parts[0].row.unit==="%" && parts.slice(1).every(i=>i.row.unit==="Kio") &&
+            group.metrics.memory?.oid==="1.3.6.1.4.1.2021.4.6.0"){
+            const [percent,total,cache,buffers]=parts.map(i=>i.row.value);
+            const used=total*percent/100,free=total-used-cache-buffers;
+            if(total>0 && free>=0){
+                let x=0;
+                const amounts=[["Utilisée",used],["Cache",cache],["Tampons",buffers],["Libre ≈",free]];
+                const segments=amounts.map(([,v])=>{
+                    const start=x,width=v/total*100;
+                    x+=width;
+                    return '<rect x="'+start+'" y="0" height="10" width="'+width+'"/>';
+                }).join("");
+                ram='<svg class="snmp-memory" role="img" aria-label="Répartition de la mémoire physique" viewBox="0 0 100 10" preserveAspectRatio="none">'+segments+'</svg>'+
+                    '<div class="snmp-legend">'+amounts.map(([name,v])=>'<span>'+name+' <b>'+esc((v/1024).toLocaleString("fr-FR",{maximumFractionDigits:1}))+' Mio</b></span>').join("")+'</div>';
+            }
+        }
+        const hardware=data.summary.filter(i=>!featured.has(i));
+        const health=hardware.map(i=>'<div class="snmp-health"><span>'+esc(i.label)+'</span>'+indicator(i)+'</div>').join("");
+        const panel=(name,image,body)=>body?'<section class="snmp-block">'+title(image,name)+body+'</section>':"";
+        const diskPanel=panel("Disques physiques · "+disks.length,"server",drives);
+        const poolPanel=panel("Occupation du stockage","database",pools.join(""));
+        const identity=["model","dsm","serial"].map(k=>byKey.get(k)).filter(i=>i && !data.summary.includes(i));
+        const identityBar=identity.length?'<div class="snmp-identity">'+icon("server")+identity.map(i=>'<span>'+esc(i.label)+'<b>'+esc(i.value)+(i.warning?" · "+esc(i.warning):"")+'</b></span>').join("")+'</div>':"";
+        const processorPanel=panel("Charge par processeur","telemetry",load?'<div class="snmp-cores">'+load+'</div>':"");
+        const memoryPanel=panel("Mémoire physique","server",ram);
+        const resources=processorPanel||memoryPanel?'<div class="snmp-overview">'+processorPanel+memoryPanel+'</div>':"";
+        return {top:identityBar+(kpis.length?'<div class="snmp-kpis">'+kpis.join("")+'</div>':""),
+            overview:'<div class="snmp-overview">'+panel("État du matériel","shield",health)+poolPanel+diskPanel+'</div>'+resources,
+            diskPanel,poolPanel,featured,identity};
+    }
+
     async function details(row,module,options={}) {
         const {shell,formControls:ui,notifications}=window.NMPSharedUi;
         const escape=window.NMPSharedApi.escapeHtml;
         const params={source:module?"custom":"device",module:module||row.device_type,record_id:String(row.id)};
         const subject=state.sessionSubject;
+        const explorer=Symbol("oids");
         let groups,index=0,selected="Général",tree,expanded=false;
         const modal=shell.createChildModal({expandInContent:true,onClose:()=>tree?.destroy?.(),title:"Détails SNMP · "+(row.name||row.label||row.ip||row.id),
             bodyMarkup:'<div class="snmp-details" aria-live="polite">Chargement des mesures…</div>'});
@@ -1100,6 +1302,7 @@
         async function reload(code,group,smart=false){
             if(group.loading || !current() || !permitted()) return;
             group.loading=true;
+            group.chartRequest=null;
             group.error="";
             draw();
             if(!smart) notifications.show({key,kind:"loading",message:"Lecture SNMP en cours…"});
@@ -1142,7 +1345,9 @@
         async function charts(code,group,node){
             if(!group.chartRequest){
                 group.chartRequest=read("history",code).then(samples=>{
-                    return historySummary(samples,group.metrics)||"Courbes disponibles après deux relevés numériques historisés pour une même mesure.";
+                    return historySummary(samples,group.metrics)||'<div class="snmp-history-note">'+window.NMPSharedIcons.markup("telemetry")+
+                        '<span>Les courbes apparaîtront après deux relevés numériques historisés pour une même mesure.'+
+                        (group.paused?" La planification est suspendue.":"")+'</span></div>';
                 }).catch(()=>{
                     group.chartRequest=null;
                     return "Historique indisponible.";
@@ -1163,8 +1368,10 @@
             tree?.destroy?.();
             tree=null;
             const [code,group]=groups[index];
-            const {tabs,summary,issues}=detailData(group);
-            const names=[...tabs.keys(),null];
+            const data=detailData(group);
+            const {tabs,summary,issues}=data;
+            const dashboard=expanded?deviceDashboard(group,data):null;
+            const names=[...tabs.keys(),explorer,null];
             const highlights=summary.length?summary:[...tabs.values()].flat().filter(item=>!item.row.instance).slice(0,4);
             const count=group.values.filter(r=>r.quality==="ok").length;
             const status=group.loading?"Actualisation en cours…":group.error?
@@ -1176,45 +1383,63 @@
                 date?new Date(date*1000).toLocaleString("fr-FR"):"",
                 group.values.length?count+" valeurs reçues":"Aucune mesure enregistrée",
                 group.previewAt?"Lecture sans enregistrement":""].filter(Boolean).join(" · ");
+            const controls=ui.createModalActionsMarkup({buttons:[...(expanded?[]:[{name:"dismiss",label:"Fermer",type:"button"}]),
+                ...(permitted()?[{name:"reload",label:"Actualiser",type:"button"}]:[]),
+                {name:"expand",label:expanded?"Retour au résumé":"Voir la fiche complète",type:"button",className:"primary-btn"}]});
             const selectors=(items,field)=>'<div class="snmp-switcher">'+items.map((name,i)=>button(field,name,i)).join("")+'</div>';
             shell.replaceContent(host,(groups.length>1?selectors(groups.map(([,g])=>g.label),"profile"):"")+
-                '<div class="muted">'+escape(info)+'</div>'+
+                '<div class="snmp-reading"><span class="muted">'+escape(info)+'</span>'+(expanded?controls:"")+'</div>'+
                 (status?'<div role="status">'+escape(status)+'</div>':"")+
-                cards(expanded?summary:highlights)+
-                (expanded?selectors(names.map(n=>n??"Diagnostic ("+issues.length+")"),"section")+
+                (expanded?dashboard.top:cards(highlights))+
+                (expanded?selectors(names.map(n=>n===explorer?"Explorateur OID":n==="Général"?"Vue d’ensemble":n??"Diagnostic ("+issues.length+")"),"section")+
                     '<div data-results></div>'+(permitted()?'<div data-charts>Chargement des courbes…</div>':""):
                     (issues.length?'<div>'+escape(issues.length+(issues.length===1?" anomalie · ":" anomalies · ")+issues.slice(0,3).map(i=>i.label+" — "+i.warning).join(" · "))+'</div>':""))+
-                ui.createModalActionsMarkup({buttons:[{name:"dismiss",label:"Fermer",type:"button"},
-                ...(permitted()?[{name:"reload",label:"Actualiser",type:"button"}]:[]),
-                {name:"expand",label:expanded?"Retour au résumé":"Voir la fiche complète",type:"button",className:"primary-btn"}]}));
+                (expanded?"":controls));
             const output=host.querySelector("[data-results]");
-            if(expanded && permitted()) charts(code,group,host.querySelector("[data-charts]"));
+            if(expanded && permitted()){
+                const node=host.querySelector("[data-charts]");
+                if(selected==="Général")charts(code,group,node);
+                else node.remove();
+            }
             if(expanded && selected===null){
                 tree=renderResults(output,"Diagnostic",{label:"Information",instance:"Instance",warning:"État",value:"Valeur"},issues);
+            }else if(expanded && selected===explorer){
+                const readings=new Map();
+                for(const r of group.values){
+                    if(!readings.has(r.metric))readings.set(r.metric,[]);
+                    readings.get(r.metric).push(r);
+                }
+                const values=Object.entries(group.metrics).flatMap(([key,metric])=>{
+                    const matches=readings.get(key)||[];
+                    return (matches.length?matches:[{}]).map((r,i)=>({
+                        id:key+"-"+i,label:metric.label||key,oid:metric.oid?metric.oid+(r.instance!=null && r.instance!==""?"."+r.instance:""):"—",
+                        kind:metric.kind==="table"?"Table":"Scalaire",value:displayValue(r,metric),
+                        quality:r.stale?"Périmé":qualityName(r.quality)||"Non relevé"}));
+                });
+                tree=renderResults(output,"Explorateur OID",{label:"Information",oid:"OID",kind:"Nature",value:"Valeur",quality:"État"},values,"",{
+                    rowActions:([r])=>r.oid==="—"?[]:[{id:"copy",icon:"copy",label:"Copier l’OID"}],
+                    onTreeAction:async({rows:[r]})=>{
+                        try{
+                            await navigator.clipboard.writeText(r.oid);
+                            notifications.show({key,kind:"success",message:"OID copié."});
+                        }catch{notifications.show({key,kind:"error",message:"Copie indisponible. Sélectionnez l’OID dans le tableau."});}
+                    }
+                },{searchThreshold:0});
             }else if(expanded){
                 const items=tabs.get(selected),instances=new Map(),columns={instance:"Instance"};
-                const fields=[],space=new Map();
+                const fields=[];
                 for(const item of items){
+                    if(dashboard.identity.includes(item)||dashboard.featured.has(item))continue;
                     const {row,label,value,warning}=item;
                     if(group.metrics[row.metric]?.kind!=="table"){fields.push(item);continue;}
                     const id=String(row.instance||"—"),col="m_"+row.metric;
                     columns[col]=label;
                     if(!instances.has(id)) instances.set(id,{id,instance:id});
-                    const capacityOid=group.metrics[row.metric]?.oid?.match(/^1\.3\.6\.1\.4\.1\.6574\.3\.1\.1\.([45])$/);
-                    if(capacityOid && !warning && !row.unit){
-                        if(!space.has(id)) space.set(id,{});
-                        space.get(id)[capacityOid[1]==="4"?"free":"total"]=Number(row.value);
-                    }
                     instances.get(id)[col]=value+(warning?" · "+warning:"");
                 }
                 const values=Array.from(instances.values()).sort((a,b)=>a.id.localeCompare(b.id,"fr",{numeric:true}));
-                const bars=values.map(v=>{
-                    const {free,total}=space.get(v.id)||{};
-                    if(!(total>0 && free>=0 && free<=total)) return "";
-                    const used=Math.round(100*(1-free/total));
-                    return '<label>'+escape(v.m_raid||v.id)+' · '+used+' % utilisés <progress data-usage max="100" value="'+used+'"></progress></label>';
-                }).join("");
-                const intro=cards(fields)+bars;
+                const intro=(selected==="Général"?dashboard.overview:selected==="Disques"?dashboard.diskPanel:
+                    selected==="Stockage"?dashboard.poolPanel:"")+cards(fields);
                 if(values.length) tree=renderResults(output,selected,columns,values,intro);
                 else shell.replaceContent(output,intro||(!group.values.length && permitted()?"Cliquez sur Actualiser pour lire les mesures.":issues.length?"Consultez le diagnostic pour les mesures indisponibles.":""));
             }
@@ -1229,10 +1454,13 @@
                     }else{
                         selected=names[+node.value];
                         draw();
+                        const tab=host.querySelector('.snmp-switcher [name=section][aria-pressed=true]');
+                        tab?.focus({preventScroll:true});
+                        if(node.classList.contains("snmp-kpi-link"))tab?.scrollIntoView({block:"nearest"});
                     }
                 };
             });
-            host.querySelector("[name=dismiss]").onclick=()=>modal.close();
+            if(!expanded)host.querySelector("[name=dismiss]").onclick=()=>modal.close();
             host.querySelector("[name=expand]").onclick=()=>{
                 expanded=!expanded;
                 modal.setExpanded(expanded);

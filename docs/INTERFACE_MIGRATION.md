@@ -51,6 +51,8 @@ Les rapports et scripts de recette sont versionnes. Les PNG regenerables et le d
 
 ## Regles communes
 
+Sur ordinateur, à partir de 961 pixels avec un pointeur précis, les variables communes de `app.css` réduisent les espacements, la navigation et la taille des contrôles. Les boutons et les champs standards visent 34 pixels de haut et la barre latérale occupe 228 pixels. Les écrans tactiles conservent les dimensions de contrôle usuelles. La vue compacte des tableaux reste indépendante de la vue confortable et le zoom du navigateur reste libre.
+
 - Etendre les contrats existants avant d'ajouter un composant. Une extraction nouvelle exige plusieurs usages identifies.
 - Conserver les interfaces publiques et les valeurs par defaut pendant la migration. Les extensions restent compatibles avec les consommateurs non encore migres.
 - Centraliser les styles dans `app.css`, les menus dans `shared_menu.js`, les controles et modalites dans `shared_ui.js`, les appels HTTP dans `shared_api.js` et les sessions dans `shared_auth.js`.

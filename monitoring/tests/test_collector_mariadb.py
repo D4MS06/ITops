@@ -664,3 +664,25 @@ def test_central_assignments(isolated_db, tmp_path):
     assert engine.store.publish(key, 10, 200, rows, True)
     current, archived = engine.store.samples(key, 2)
     assert current["values"] == rows and archived["values"] == rows[:1]
+
+    assert client.post("/collectors/cycle", json={"revision": 10}).status_code == 409
+    assert client.get("/collectors/schedule").json()["schedule"]["targets"] == 1
+    driver.side_effect = None
+    driver.return_value = [dict(metric="name", quality="ok", value="Test")]
+    engine.change("paused", False, 10, actor="sa")
+    assert client.post("/collectors/cycle", json={"revision": 10}).status_code == 409
+    response = client.post("/collectors/cycle", json={"revision": 11})
+    assert response.json() == dict(ok=1, error=0, skipped=0)
+    schedule = client.get("/collectors/schedule").json()["schedule"]
+    assert schedule["last_cycle"] <= time.time() < schedule["next_collection"]
+    rows = client.get("/collectors/supervision").json()["items"]
+    assert (
+        next(row for row in rows if not row["disabled"])["next_collection"]
+        == schedule["next_collection"]
+    )
+    from unittest.mock import patch
+
+    with patch.object(engine, "snapshot", wraps=engine.snapshot) as snapshot:
+        assert asyncio.run(engine.collect_cycle())["skipped"] == 1
+        snapshot.assert_called_once()
+    assert client.post("/collectors/cycle", json={"revision": 11}).json()["ok"] == 1

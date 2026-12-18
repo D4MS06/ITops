@@ -42,7 +42,11 @@ aucune session utilisateur. Vérifier de nouveau les abonnements WebSocket
   résultat et compteurs. Exclure les paquets bruts et les messages libres
   du pilote. Limiter les lectures manuelles par utilisateur et par cible.
 
-## Algorithme du planificateur
+## Planification en service
+
+Le moteur conserve les échéances en mémoire par affectation et révision. Il les reconstitue à partir des dernières tentatives enregistrées. Les erreurs retardent les reprises par mesure et une erreur d’authentification suspend la reprise automatique. Les lots comportent au plus 32 affectations. Le plafond commun de lectures concurrentes s’applique aux cycles, aux aperçus et aux tests. Les contrôles de révision et de plage sont renouvelés avant la lecture automatique. Les horaires et les commandes disponibles sont décrits dans [Piloter la collecte automatique](../collector_snmp.md#piloter-la-collecte-automatique).
+
+## Algorithme cible du planificateur
 
 1. Vérifier activation globale et affectations. Charger les échéances par
    pages indexées. Étaler la première exécution par décalage déterministe

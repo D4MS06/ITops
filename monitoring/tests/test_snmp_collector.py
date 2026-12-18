@@ -534,3 +534,55 @@ def test_custom_module_must_opt_in_to_snmp(enabled, system, expected):
     binding = SimpleNamespace(source="custom", module="copieur")
     assert engine.can_read("sa", binding) is expected
     assert engine.can_read("sa", SimpleNamespace(source="device", module="server"))
+
+
+def test_calendar_and_backoff():
+    from datetime import datetime
+    from monitoring.services.collector_service import Defaults
+
+    def at(hour, day=10):
+        return datetime(2026, 1, day, hour).timestamp()
+
+    night = Defaults(window_start="22:00", window_end="06:00")
+    assert night.next_open(at(2)) == at(2)
+    assert night.next_open(at(6)) == at(22)
+    assert night.next_open(at(22)) == at(22)
+    day = Defaults(window_start="08:00", window_end="18:00")
+    assert day.next_open(at(19)) == at(8, 11)
+    assert day.next_open(at(8)) == at(8)
+    assert Defaults().next_open(at(0)) == at(0)
+    for invalid in [
+        dict(window_start="12:00"),
+        dict(window_start="24:00", window_end="00:00"),
+        dict(window_start="12:00", window_end="12:00"),
+        dict(concurrency=33),
+    ]:
+        with pytest.raises(ValueError):
+            Defaults(**invalid)
+    profile = SimpleNamespace(metrics=[SimpleNamespace(key="cpu", interval_s=300)])
+    sample = dict(metric="cpu", quality="timeout", attempt=100, failures=2)
+    assert Collector.metric_deadlines(profile, [sample])[1] == {"cpu": 1300}
+    assert (
+        Collector.metric_deadlines(profile, [dict(sample, quality="auth_error")])[1]
+        == {}
+    )
+
+
+def test_read_limit():
+    engine = Collector(SimpleNamespace(), SimpleNamespace())
+    cfg = Configuration()
+    cfg.defaults.concurrency = 2
+    engine._cached_snapshot = (cfg, 1)
+    peak = 0
+
+    async def read():
+        nonlocal peak
+        async with engine.read_slot():
+            peak = max(peak, engine.active_reads)
+            await asyncio.sleep(0)
+
+    async def scenario():
+        await asyncio.gather(*(read() for _ in range(10)))
+
+    asyncio.run(scenario())
+    assert peak == 2 and engine.active_reads == 0

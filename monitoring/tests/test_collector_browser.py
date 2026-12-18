@@ -94,7 +94,9 @@ def test_shared_forms(browser_loop):
             window.state = {sessionSubject:"sa"};
             window.writes=[];
             window.requestJson = async (path,options) => ["/collectors/profiles","/collectors/settings","/collectors/assignments","/collectors/credentials","/collectors/device_mode"].includes(path) ?
-                (writes.push(JSON.parse(options.body)),{revision:2}) : path.endsWith("/catalog") ? {types:[{code:"switch",label:"Switch",systems:["Synology DSM","Linux"]}], devices:[{module:"switch",type:"Synology DSM",id:"x",ip:"192.0.2.1",name:"Syno-Info"}]} : path.endsWith("/supervision")?{items:[{code:"fixture",name:"Syno-Info",outcome:"success",started:42}]}: path.endsWith("/probe")?{quality:"ok"}: path.includes("runs") ?
+                (writes.push(JSON.parse(options.body)),{revision:2}) : path.endsWith("/cycle") ? (window.cycleRequest=JSON.parse(options.body),{ok:1,error:0,skipped:0}) :
+                path.endsWith("/schedule") ? {revision:1,paused:false,schedule:{targets:1,last_cycle:100,next_cycle:115,next_collection:160}} :
+                path.endsWith("/catalog") ? {types:[{code:"switch",label:"Switch",systems:["Synology DSM","Linux"]}], devices:[{module:"switch",type:"Synology DSM",id:"x",ip:"192.0.2.1",name:"Syno-Info"}]} : path.endsWith("/supervision")?{items:[{code:"fixture",name:"Syno-Info",outcome:"success",started:42}]}: path.endsWith("/probe")?{quality:"ok"}: path.includes("runs") ?
                 {summary:{success:{count:1,average_ms:10}},runs:[{code:"fixture",started:1,duration_ms:10,outcome:"success"}]} :
                 path.includes("history") ? [3,2,1].map(n=>({observed_at:n,values:[
                     {attempt:n,value:n,field:"Ink",quality:n===2?"timeout":"ok"}]})) :
@@ -170,6 +172,8 @@ def test_shared_forms(browser_loop):
         page.fill("[name=m0_oid]", "1.3.6.1.2.1.1.5.0")
         page.fill("[name=m0_key]", "name")
         page.fill("[name=m0_label]", "Nom")
+        page.select_option("[name=m0_interval_s]", "3600")
+        page.select_option("[name=m0_interval_s]", "")
         page.get_by_text("Valider la métrique", exact=True).click()
         assert "Héritée" in page.locator("#metric-body").inner_text()
         actions = page.locator("#metric-body .shared-treeview-row-actions button")
@@ -186,8 +190,19 @@ def test_shared_forms(browser_loop):
         assert page.evaluate("writes[1].value.metrics[0].key") == "name"
         assert page.evaluate("writes[1].value.code") == "saved_2"
         page.click("[name=settings]")
-        assert page.locator("[name=paused]").count() == 1
+        assert page.locator("[name=automatic]").count() == 1
         page.get_by_role("button", name="Fermer la notification").click()
+        page.click("[name=collectNow]")
+        page.click("[data-itops-confirm-ok]")
+        page.wait_for_function("window.cycleRequest?.revision===1")
+        assert page.input_value("[name=next_read]") != "—"
+        page.get_by_role("button", name="Fermer la notification").click()
+        page.check("[name=automatic]")
+        page.select_option("[name=window]", "range")
+        page.fill("[name=window_start]", "22:30")
+        page.fill("[name=window_end]", "05:45")
+        page.select_option("[name=interval_s]", "custom")
+        page.fill("[name=interval_s_minutes]", "7.5")
         assert not page.locator("[name=port]").is_visible()
         page.get_by_text("Paramètres avancés", exact=True).click()
         assert page.locator("#collector-editor").evaluate("""form =>
@@ -198,6 +213,10 @@ def test_shared_forms(browser_loop):
         page.click("#collector-editor button[type=submit]")
         page.wait_for_function("writes.length===3")
         assert page.evaluate("writes[2].value.defaults.port") == 1161
+        assert page.evaluate("writes[2].value.defaults.interval_s") == 450
+        assert page.evaluate("writes[2].value.defaults.window_start") == "22:30"
+        assert page.evaluate("writes[2].value.defaults.window_end") == "05:45"
+        assert not page.evaluate("writes[2].value.paused")
         assert page.evaluate("writes[2].value.defaults.smart_refresh") is True
         assert page.evaluate("writes[2].value.defaults.freshness_s") == 300
         page.get_by_role("button", name="Fermer la notification").click()
@@ -436,17 +455,30 @@ def test_shared_forms(browser_loop):
                     os_rules:[{module:"server",os_name:"Synology DSM"}],disabled_devices:{server:["z"]}};
                 if(path.includes("/record?")) return {b:{paused:true,label:"Synology DSM",values:[],metrics:{
                     system:{label:"État système",oid:"1.3.6.1.4.1.6574.1.1.0"},
+                    temperature:{label:"Température"},missing:{label:"Indisponible"},
+                    memory:{label:"Mémoire",oid:"1.3.6.1.4.1.2021.4.6.0"},
+                    ram_total:{label:"Mémoire physique",category:"Mémoire"},
+                    ram_cached:{label:"Cache",category:"Mémoire"},
+                    ram_buffers:{label:"Tampons",category:"Mémoire"},
+                    cores:{label:"Charge",category:"Processeurs",kind:"table",oid:"1.3.6.1.2.1.25.3.3.1.2"},
                     raid_free:{kind:"table",label:"Libre",oid:"1.3.6.1.4.1.6574.3.1.1.4"},
                     raid_total:{kind:"table",label:"Total",oid:"1.3.6.1.4.1.6574.3.1.1.5"},
-                    disk:{kind:"table",label:"Disque",category:"Disques"},cpu:{label:"CPU"}}}};
+                    disk:{kind:"table",label:"Disque",category:"Disques",oid:"1.3.6.1.4.1.6574.2.1.1.2"},cpu:{label:"CPU"}}}};
                 if(path.endsWith("/history")) return [3,2,1].map(t=>({observed_at:t,
                     values:[{metric:"cpu",attempt:t,value:t===2?null:10*t,quality:t===2?"timeout":"ok"}]}));
                 if(path.endsWith("/preview")) window.previewCount=(window.previewCount||0)+1;
                 if(path.endsWith("/preview") && JSON.parse(options.body).code==="b") return [
+                    {metric:"memory",quality:"ok",value:27,unit:"%"},
+                    {metric:"ram_total",quality:"ok",value:1024000,unit:"Kio"},
+                    {metric:"ram_cached",quality:"ok",value:204800,unit:"Kio"},
+                    {metric:"ram_buffers",quality:"ok",value:102400,unit:"Kio"},
+                    {metric:"cores",instance:"1",quality:"ok",value:13,unit:"%"},
                     {metric:"system",quality:"ok",value:1},{metric:"disk",instance:"1",quality:"ok",value:"<img src=x>"},
                     {metric:"raid_free",instance:"0",quality:"ok",value:"250000000000"},
                     {metric:"raid_total",instance:"0",quality:"ok",value:"1000000000000"},
-                    {metric:"cpu",quality:"unsupported"}];
+                    {metric:"cpu",quality:"ok",value:18,unit:"%"},
+                    {metric:"temperature",quality:"ok",value:35,unit:"°C"},
+                    {metric:"missing",quality:"unsupported"}];
                 throw Error(path);
             };
             await NMPCollectors.loadTargets();
@@ -486,10 +518,40 @@ def test_shared_forms(browser_loop):
         panel.locator("[name=expand]").click(timeout=3000)
         panel.locator(".shared-measure-series svg").wait_for(timeout=3000)
         assert panel.locator(".shared-measure-series circle").count() == 2
+        assert panel.locator(".snmp-kpi").count() == 4
+        assert panel.locator(".snmp-kpi").first.bounding_box()["height"] <= 100
+        assert panel.locator(".snmp-kpi strong").first.evaluate(
+            "node => parseFloat(getComputedStyle(node).fontSize) <= 21"
+        )
+        assert "1 000 Mio" in panel.locator(".snmp-kpis").inner_text()
+        assert not panel.locator("[name=dismiss]").count()
+        assert "430 Mio" in panel.locator(".snmp-legend").inner_text()
+        assert panel.locator(".snmp-memory rect").count() == 4
+        assert panel.locator(".snmp-core progress").get_attribute("value") == "13"
+        assert panel.locator(".snmp-drive").count() == 1
+        assert not panel.locator("img").count()
+        assert panel.locator(".snmp-pool progress").get_attribute("value") == "75"
         assert "L" not in panel.locator(".shared-measure-series path").get_attribute(
             "d"
         )
         assert page.evaluate("window.previewCount") == 1
+        for label, target in [
+            ("Processeur", "Processeurs"),
+            ("Mémoire RAM", "Mémoire"),
+            ("Température", "Disques"),
+            ("RAID 0", "Stockage"),
+        ]:
+            tile = panel.locator(".snmp-kpi", has_text=label)
+            if target == "Mémoire":
+                tile.locator("button").press("Enter")
+            else:
+                tile.click()
+            assert (
+                panel.locator('.snmp-switcher [aria-pressed="true"]').inner_text()
+                == target
+            )
+        assert page.evaluate("window.previewCount") == 1
+        panel.get_by_role("button", name="Vue d’ensemble", exact=True).click()
         content = page.locator(".shared-page-content")
         detail = content.locator(".app-modal-panel:has(.snmp-details)")
         assert detail.bounding_box()["x"] >= content.bounding_box()["x"] > 0
@@ -506,6 +568,10 @@ def test_shared_forms(browser_loop):
         panel.get_by_text("Stockage", exact=True).click(timeout=3000)
         assert panel.locator("progress[data-usage]").get_attribute("value") == "75"
         assert "250 Go" in panel.inner_text()
+        panel.get_by_role("button", name="Explorateur OID", exact=True).click()
+        panel.locator("#snmp-detail-search").fill("1.3.6.1.4.1.6574.3.1.1.4.0")
+        assert "250 Go" in panel.locator("#snmp-detail-body").inner_text()
+        assert not panel.locator("img").count()
         panel.get_by_text("Diagnostic (1)", exact=True).click(timeout=3000)
         assert "Non pris en charge" in panel.inner_text()
         panel.locator("[name=expand]").click(timeout=3000)

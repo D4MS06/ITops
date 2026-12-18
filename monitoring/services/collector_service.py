@@ -1,4 +1,6 @@
 import asyncio
+from contextlib import asynccontextmanager
+from datetime import datetime, timedelta
 import hashlib
 import json
 import ipaddress
@@ -162,12 +164,46 @@ class AppliedBinding(Binding):
     origin: Literal["os", "type", "device"]
 
 
+ClockTime = Annotated[str, Field(pattern=r"^(?:[01][0-9]|2[0-3]):[0-5][0-9]$")]
+
+
 class Defaults(Overrides):
     interval_s: int = Field(default=900, ge=30, le=86400)
     port: int = Field(default=161, ge=1, le=65535)
     timeout_s: int = Field(default=3, ge=1, le=10)
     retries: int = Field(default=1, ge=0, le=3)
     history: bool = False
+    concurrency: int = Field(default=8, ge=1, le=32)
+    window_start: ClockTime | None = None
+    window_end: ClockTime | None = None
+
+    @model_validator(mode="after")
+    def validate_window(self):
+        if (self.window_start is None) != (self.window_end is None) or (
+            self.window_start and self.window_start == self.window_end
+        ):
+            raise ValueError("Plage horaire invalide")
+        return self
+
+    def next_open(self, stamp):
+        if not self.window_start:
+            return stamp
+        local = datetime.fromtimestamp(stamp)
+        clock = local.strftime("%H:%M")
+        start, end = self.window_start, self.window_end
+        inside = (
+            (start <= clock < end) if start < end else (clock >= start or clock < end)
+        )
+        if inside:
+            return stamp
+        hour, minute = map(int, start.split(":"))
+        opening = local.replace(
+            hour=hour, minute=minute, second=0, microsecond=0, fold=0
+        )
+        if opening <= local:
+            opening += timedelta(days=1)
+        return opening.timestamp()
+
     smart_refresh: bool = True
     freshness_s: int = Field(default=300, ge=30, le=86400)
     retention_days: int = Field(default=30, ge=1, le=365)
@@ -405,7 +441,12 @@ class Collector:
         self.inflight = {}
         self.preview_cache = {}
         self.jobs = {}
-        self.slots = asyncio.Semaphore(8)
+        self.slot_condition = asyncio.Condition()
+        self.active_reads = 0
+        self.last_cycle = None
+        self.next_check = None
+        self.running_cycle = False
+        self.deadlines = {}
         self.manual_requests = {}
         self._cached_snapshot = None
         self._projection = None
@@ -696,6 +737,26 @@ class Collector:
                 b.profile_id = rule.profile_id
         cfg.os_rules.append(rule)
 
+    @asynccontextmanager
+    async def read_slot(self):
+        def available():
+            limit = (
+                self._cached_snapshot[0].defaults.concurrency
+                if self._cached_snapshot
+                else 8
+            )
+            return self.active_reads < limit
+
+        async with self.slot_condition:
+            await self.slot_condition.wait_for(available)
+            self.active_reads += 1
+        try:
+            yield
+        finally:
+            async with self.slot_condition:
+                self.active_reads -= 1
+                self.slot_condition.notify_all()
+
     async def _read_metrics(self, ip, settings, metrics):
         try:
             return await self.driver(ip, settings, metrics)
@@ -739,7 +800,7 @@ class Collector:
                 retries=0,
             )
 
-        async with self.slots:
+        async with self.read_slot():
             ip, settings = await asyncio.to_thread(prepare)
             rows = await self._read_metrics(
                 ip,
@@ -1447,18 +1508,29 @@ class Collector:
         self.rate_limit(actor)
 
         async def run(code):
-            try:
-                values = await self.refresh(code, actor=actor, batch=True)
-                quality = (
-                    "ok"
-                    if values and all(v["quality"] == "ok" for v in values)
-                    else "partial"
-                )
-            except Exception:
-                quality = "error"
-            return dict(code=code, record_id=plan[code][2], quality=quality)
+            quality = await self._collect_one(code, actor, scheduled=False)
+            return dict(
+                code=code,
+                record_id=plan[code][2],
+                quality="partial" if quality == "skipped" else quality,
+            )
 
         return await asyncio.gather(*(run(code) for code in plan))
+
+    async def _collect_one(self, code, actor, scheduled):
+        try:
+            values = await self.refresh(
+                code, actor=actor, scheduled=scheduled, batch=True
+            )
+            if not values:
+                return "skipped"
+            return "ok" if all(v["quality"] == "ok" for v in values) else "partial"
+        except Exception:
+            self.deadlines.pop(code, None)
+            logging.getLogger(__name__).warning(
+                "Collecte SNMP impossible pour %s", code
+            )
+            return "error"
 
     def rate_limit(self, actor):
         if actor:
@@ -1514,6 +1586,47 @@ class Collector:
             )
         return results
 
+    @staticmethod
+    def metric_deadlines(profile, rows):
+        attempts = {}
+        failures = {}
+        for value in rows:
+            if value["quality"] == "auth_error":
+                return {}, {}
+            name = value["metric"]
+            attempts[name] = max(attempts.get(name, 0), value.get("attempt") or 0)
+            failures[name] = max(failures.get(name, 0), value.get("failures", 0))
+        return attempts, {
+            m.key: attempts.get(m.key, 0)
+            + m.interval_s * 2 ** min(4, failures.get(m.key, 0))
+            for m in profile.metrics
+        }
+
+    def next_collection(self, cfg, revision, b):
+        if cfg.paused or not b.enabled or cfg.excluded(b):
+            return None
+        version, deadline = self.deadlines.get(b.code, (None, None))
+        if version != revision:
+            # Until the first evaluation, no exact deadline is available.
+            return None
+        if deadline is None:
+            return None
+        return cfg.defaults.next_open(max(time.time(), self.next_check or 0, deadline))
+
+    def schedule_status(self, cfg, revision, bindings):
+        active = [b for b in bindings if b.enabled and not cfg.excluded(b)]
+        dates = [self.next_collection(cfg, revision, b) for b in active]
+        return dict(
+            last_cycle=self.last_cycle,
+            running=self.running_cycle,
+            next_cycle=None
+            if cfg.paused or not active or not self.next_check
+            else cfg.defaults.next_open(max(time.time(), self.next_check)),
+            next_collection=min((d for d in dates if d is not None), default=None),
+            targets=len({(b.source, b.module, b.record_id) for b in active}),
+            timezone=time.strftime("%Z"),
+        )
+
     async def _refresh(self, code, preview, actor, scheduled):
         original = {}
         b, profile, access, ip, key, rev = await asyncio.to_thread(
@@ -1541,21 +1654,15 @@ class Collector:
             if previous
             else {}
         )
-        if scheduled and any(v["quality"] == "auth_error" for v in last.values()):
+        attempts, deadlines = self.metric_deadlines(profile, last.values())
+        if not preview:
+            self.deadlines[code] = (rev, min(deadlines.values(), default=None))
+        if scheduled and not deadlines:
             return []
-        attempts = {}
-        failures = {}
-        for value in last.values():
-            name = value["metric"]
-            attempts[name] = max(attempts.get(name, 0), value.get("attempt") or 0)
-            failures[name] = max(failures.get(name, 0), value.get("failures", 0))
         metrics = [
             m
             for m in profile.metrics
-            if not scheduled
-            or time.time()
-            >= attempts.get(m.key, 0)
-            + m.interval_s * 2 ** min(4, failures.get(m.key, 0))
+            if not scheduled or deadlines[m.key] <= time.time()
         ]
         cached = []
         if smart:
@@ -1590,7 +1697,7 @@ class Collector:
         )
 
         async def execute():
-            async with self.slots:
+            async with self.read_slot():
                 scope = hashlib.sha256(
                     (ip + "|" + b.credential_id).encode()
                 ).hexdigest()
@@ -1603,6 +1710,13 @@ class Collector:
                     ] != (key, rev):
                         raise Conflict
                     started = time.time()
+                    if scheduled and not preview:
+                        current, current_rev = await asyncio.to_thread(self.snapshot)
+                        if (
+                            current_rev != rev
+                            or current.defaults.next_open(started) > started
+                        ):
+                            raise Conflict
                     return started, await self._read_metrics(
                         ip,
                         dict(
@@ -1688,7 +1802,10 @@ class Collector:
         if token is None:
             raise Conflict
         try:
-            return await self._publish(b, key, rev, now, rows, original, metrics)
+            result = await self._publish(b, key, rev, now, rows, original, metrics)
+            _, deadlines = self.metric_deadlines(profile, rows)
+            self.deadlines[code] = (rev, min(deadlines.values(), default=None))
+            return result
         finally:
             await asyncio.to_thread(self.store.release, scope, token)
 
@@ -1774,40 +1891,85 @@ class Collector:
             return await self._apply_pending(b, key, rev, latest[0], original)
         return rows
 
+    async def collect_cycle(self, actor=None, revision=None):
+        manual = actor is not None
+        if manual:
+            if not await asyncio.to_thread(self.is_admin, actor):
+                raise PermissionError
+            self.rate_limit(actor)
+        if self.running_cycle:
+            raise Busy
+        self.running_cycle = True
+        try:
+            cfg, rev = await asyncio.to_thread(self.runtime_snapshot, refresh=True)
+            if manual and (cfg.paused or type(revision) is not int or revision != rev):
+                raise Conflict
+            now = time.time()
+            if cfg.paused or (not manual and cfg.defaults.next_open(now) > now):
+                return
+            self.last_cycle = now
+            active = [b for b in cfg.bindings if b.enabled and not cfg.excluded(b)]
+            if manual:
+                active = await asyncio.to_thread(
+                    lambda: [b for b in active if self.can_read(actor, b)]
+                )
+            codes = {b.code for b in active}
+            if not manual:
+                self.deadlines = {
+                    k: v
+                    for k, v in self.deadlines.items()
+                    if k in codes and v[0] == rev
+                }
+
+            counts = dict(ok=0, error=0, skipped=0)
+            if not manual:
+                # Avoid loading a fresh snapshot per batch when nothing is due.
+                now = time.time()
+                pending = [
+                    b
+                    for b in active
+                    if b.code not in self.deadlines
+                    or (self.deadlines[b.code][1] or 0) <= now
+                ]
+                counts["skipped"] = len(active) - len(pending)
+                active = pending
+            for start in range(0, len(active), 32):
+                current, current_rev = await asyncio.to_thread(self.snapshot)
+                now = time.time()
+                if current_rev != rev or (
+                    not manual and current.defaults.next_open(now) > now
+                ):
+                    counts["skipped"] += len(active) - start
+                    break
+                batch = active[start : start + 32]
+                for status in await asyncio.gather(
+                    *(
+                        self._collect_one(b.code, actor, scheduled=not manual)
+                        for b in batch
+                    )
+                ):
+                    counts["error" if status == "partial" else status] += 1
+            return counts
+        finally:
+            self.running_cycle = False
+
     async def run(self):
         while True:
+            self.next_check = time.time() + 15
             await asyncio.sleep(15)
+            self.next_check = None
             try:
                 cfg, _ = await asyncio.to_thread(self.snapshot)
                 if cfg.paused:
                     continue
-
-                cfg, _ = await asyncio.to_thread(self.runtime_snapshot, refresh=True)
-
-                async def process(binding):
-                    if not binding.enabled or cfg.excluded(binding):
-                        return
-                    try:
-                        await self.refresh(binding.code, scheduled=True)
-                    except (Conflict, KeyError, ValueError, PermissionError):
-                        logging.getLogger(__name__).warning(
-                            "Collecte SNMP suspendue pour %s", binding.code
-                        )
-                    except Exception:
-                        logging.getLogger(__name__).warning(
-                            "Collecte SNMP impossible pour %s", binding.code
-                        )
-
-                for start in range(0, len(cfg.bindings), 32):
-                    await asyncio.gather(
-                        *(process(b) for b in cfg.bindings[start : start + 32])
-                    )
+                await self.collect_cycle()
                 await asyncio.to_thread(
                     self.store.retain, time.time() - cfg.defaults.retention_days * 86400
                 )
+            except Busy:
+                continue
             except Exception:
                 logging.getLogger(__name__).warning("Planificateur SNMP indisponible")
-                continue
 
 
 def inventory_patch(rows, original, attempt):

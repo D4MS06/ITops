@@ -127,6 +127,20 @@ def register_collectors(app, admin, configure=None, authenticated=None):
         except PermissionError:
             raise HTTPException(403, "Accès refusé.") from None
 
+    @app.get("/collectors/schedule")
+    def schedule(request: Request, engine=Depends(service)):
+        actor = request.state.collector_actor
+        if not engine.is_admin(actor):
+            raise HTTPException(403, "Accès refusé.")
+        cfg, revision = engine.runtime_snapshot()
+        return dict(
+            revision=revision,
+            paused=cfg.paused,
+            schedule=engine.schedule_status(
+                cfg, revision, readable_bindings(engine, cfg, actor)
+            ),
+        )
+
     @app.get("/collectors/supervision")
     def supervision(request: Request, engine=Depends(service)):
         actor = request.state.collector_actor
@@ -147,6 +161,7 @@ def register_collectors(app, admin, configure=None, authenticated=None):
                     if b.source == "device"
                     else "",
                     disabled=not b.enabled or cfg.excluded(b),
+                    next_collection=engine.next_collection(cfg, revision, b),
                     **runs.get(b.code, {}),
                 )
                 for b in allowed
@@ -158,7 +173,11 @@ def register_collectors(app, admin, configure=None, authenticated=None):
         cfg, revision = engine.runtime_snapshot(refresh=True)
         actor = request.state.collector_actor
         privileged = engine.is_admin(actor)
+        bindings = list(readable_bindings(engine, cfg, actor))
         return dict(
+            schedule=engine.schedule_status(cfg, revision, bindings)
+            if privileged
+            else None,
             revision=revision,
             paused=cfg.paused,
             profiles=cfg.profiles,
@@ -172,7 +191,7 @@ def register_collectors(app, admin, configure=None, authenticated=None):
             credential_labels=cfg.credential_labels if privileged else {},
             account_codes=list(cfg.technical_accounts) if privileged else [],
             credentials=list(cfg.credentials) if privileged else [],
-            bindings=list(readable_bindings(engine, cfg, actor)),
+            bindings=bindings,
         )
 
     @app.post("/collectors/{operation}")
@@ -187,6 +206,8 @@ def register_collectors(app, admin, configure=None, authenticated=None):
             actor = request.state.collector_actor
             if not isinstance(data, dict):
                 raise ValueError
+            if operation == "cycle":
+                return await engine.collect_cycle(actor, data["revision"])
             if operation == "probe":
                 return await engine.probe_assignment(data, actor)
             if operation == "device_mode":
