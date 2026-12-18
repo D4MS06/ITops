@@ -2,7 +2,9 @@
 
 ITops est un portail web d'administration IT : inventaire et supervision reseau, services dynamiques no-code, annuaires et outils d'exploitation.
 
-## Demarrage local
+La production est exclusivement web, hébergée sous Linux (Debian). Les utilisateurs accèdent à ITops depuis leur navigateur. Les procédures de livraison utilisent les scripts de `scripts/linux/` et les dépendances de `requirements.txt`.
+
+## Développement local sous Windows
 
 Prerequis : Python 3.12, MariaDB configure et les dependances de `requirements.txt`.
 
@@ -31,6 +33,8 @@ node --check monitoring\web\portal.js
 Adapter le controle JavaScript aux fichiers modifies. Les tests et les contrats a privilegier sont decrits dans `AGENTS.md` et `docs/CONVENTIONS.md`.
 
 La recette complete de l'interface se lance avec `node scripts/verify_interface_migration.cjs` ; `--quick` conserve les tests JavaScript et le scenario navigateur de consolidation. Chrome doit etre disponible au chemin utilise par le script de capture. Les rapports sont conserves dans `docs/interface-reference/`, les PNG sont regeneres localement. Le dossier temporaire `Inter/` est facultatif : lorsqu'il est present, la capture ajoute la comparaison graphique CTM ; l'application et la recette ITops fonctionnent sans ce dossier.
+
+Le contrôle de démarrage `monitoring/tests/test_web_deployment.py` utilise le même point d’entrée Python que le service Debian. Il vérifie la réponse HTTP de `/health` et le chargement du module SNMP. Pour exécuter ce scénario, utiliser une instance MariaDB jetable configurée via `NMP_MARIADB_*` et activer `ITOPS_TEST_MARIADB=1` uniquement dans cet environnement de test. Sur le poste de développement, `scripts/prepare_mariadb_installer.ps1` prépare MariaDB pour `scripts/restore_windows_dev_environment.ps1`.
 
 ## Travail courant et mise a jour du serveur Linux
 
@@ -82,7 +86,7 @@ bash /opt/itops/scripts/linux/production_checkout.sh /opt/itops
 
 Les prochains `git pull` respectent cette selection. Git conserve l'historique complet du depot. L'activation refuse les modifications locales des fichiers suivis et preserve les fichiers locaux non suivis, notamment l'environnement Python et les donnees. Pour revenir a une extraction complete sur un poste de developpement, utiliser `git -C /opt/itops sparse-checkout disable`.
 
-Apres la mise a jour, verifier les fonctions touchees dans le navigateur. Conserver l'identifiant du commit precedent pour un retour arriere du code ; Git ne restaure ni la base ni les fichiers de donnees. La procedure Windows depend du mode d'installation utilise et n'est pas couverte par le script Linux.
+Apres la mise a jour, verifier les fonctions touchees dans le navigateur. Conserver l'identifiant du commit precedent pour un retour arriere du code ; Git ne restaure ni la base ni les fichiers de donnees.
 
 ## Documentation
 
@@ -90,4 +94,4 @@ Commencer par [docs/INDEX.md](docs/INDEX.md). Il oriente vers l'architecture, le
 
 ## Distribution
 
-Les scripts d'installation et de mise a jour sont sous `scripts/`. Les builds et procedures de release doivent etre verifies contre leur code et leurs scripts avant utilisation ; le changelog conserve l'historique des versions.
+Les scripts d’installation et de mise à jour sont sous `scripts/linux/`. Le changelog conserve l’historique des versions.

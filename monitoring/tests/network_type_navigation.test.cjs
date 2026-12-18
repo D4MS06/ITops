@@ -26,3 +26,18 @@ test('a removed equipment type reports the error without opening a different inv
  const {context,calls}=functions();context.window.location.href='https://itops.example/network-equipment?device_type=removed';
  await context.consumeNetworkEquipmentDeviceNavigation();assert.equal(calls.length,0);assert.match(context.inventoryFeedback.textContent,/n’existe plus/);
 });
+
+test('SNMP shortcut opens the selected device at the approval field and clears navigation',async()=>{
+ const {context}=functions();
+ const device={id:'nas',device_type:'server'};
+ let opened,cleaned;
+ context.window.location.href='https://itops.example/network-equipment?device_type=server&device_id=nas&edit=1&focus=snmp';
+ context.window.history={replaceState:(_,__,url)=>{cleaned=url;}};
+ context.window.sessionStorage.removeItem=()=>{};
+ Object.assign(context,{inventoryDeviceByTypeAndId:(type,id)=>type==='server'&&id==='nas'?device:null,
+  deviceKey:()=>device.id,renderInventoryDetail:()=>{},ensureInventorySideData:async()=>{},
+  openDeviceModal:async(row,options)=>{opened={row,...options};}});
+ await context.consumeNetworkEquipmentDeviceNavigation();
+ assert.deepEqual(opened,{row:device,mode:'edit',focusSnmp:true});
+ assert.equal(cleaned,'/network-equipment');
+});

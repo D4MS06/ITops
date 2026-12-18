@@ -71,7 +71,7 @@ class MariaDBFileManager(ProviderRequestMixin):
     ALL_OS_SCOPE = "windows,linux,firmware,autre"
     HIDDEN_AUTH_MODULE_CODES = frozenset({"interventions"})
     # Native reference modules have no custom_services row to carry this flag.
-    TECHNICAL_SYSTEM_MODULE_CODES = frozenset({"directory_services"})
+    TECHNICAL_SYSTEM_MODULE_CODES = frozenset({"directory_services","snmp"})
     RELATION_SYSTEM_ENTITY_ALIASES = {
         "utilisateur": "utilisateurs",
         "utilisateurs": "utilisateurs",
@@ -2042,6 +2042,9 @@ class MariaDBFileManager(ProviderRequestMixin):
                 )
                 row = cursor.fetchone()
         return str((row or [""])[0] or "")
+
+    def patch_device_custom_data(self, dtype, device_id, original, changes):
+        return self._repo("devices").patch_custom_data(dtype, device_id, original, changes)
 
     def upsert_device(self, *, dtype: str, item: dict) -> None:
         self._repo("devices").upsert_device(dtype=dtype, item=item)
@@ -5125,6 +5128,8 @@ class MariaDBFileManager(ProviderRequestMixin):
                             """,
                             ("portal", self._custom_service_module_code(normalized_code), 0, 1, 0),
                         )
+                    from monitoring.storage.collector_store import CollectorStore
+                    CollectorStore.check_schema(cursor,"custom",normalized_code,normalized_fields)
                     cursor.execute("DELETE FROM custom_service_fields WHERE service_code = %s", (normalized_code,))
                     if normalized_fields:
                         cursor.executemany(
@@ -5222,6 +5227,8 @@ class MariaDBFileManager(ProviderRequestMixin):
                         (normalized, normalized),
                     )
                     cursor.execute("DELETE FROM custom_service_records WHERE service_code = %s", (normalized,))
+                    from monitoring.storage.collector_store import CollectorStore
+                    CollectorStore.detach(cursor,"custom",normalized)
                     cursor.execute("DELETE FROM custom_services WHERE code = %s", (normalized,))
                     deleted = int(cursor.rowcount or 0)
                 self._sync_custom_service_auth_modules(conn)
@@ -6071,6 +6078,14 @@ class MariaDBFileManager(ProviderRequestMixin):
                     )
                     existing = cursor.fetchone()
                     old_values = self._decode_json_map(existing[1]) if existing is not None else {}
+                    if existing:
+                        from monitoring.storage.collector_store import CollectorStore, managed_fields, protect_fields
+                        if (normalized_code == "technical_accounts"
+                                and old_values.get("account_name") != values.get("account_name")):
+                            CollectorStore.rename_account(cursor, normalized_record_id, values.get("account_name"))
+                        managed = managed_fields(cursor,"custom",normalized_code,normalized_record_id)
+                        protect_fields("custom",normalized_code,normalized_record_id,
+                                       [r[2] for r in managed],old_values,values)
                     if force_history_fields:
                         if existing is None:
                             raise ValueError("Une fiche existante est requise pour un contrôle.")
@@ -6603,6 +6618,8 @@ class MariaDBFileManager(ProviderRequestMixin):
                     current = cursor.fetchone()
                     if not current:
                         return 0
+                    from monitoring.storage.collector_store import CollectorStore
+                    CollectorStore.detach(cursor,"custom",normalized_code,normalized_record_id)
                     self.require_no_sending_record_reminder(module_code=normalized_code, record_id=normalized_record_id, cursor=cursor)
                     if normalized_code == "demandes_de_devis":
                         self.close_quote_followup(cursor, normalized_code, normalized_record_id, self._decode_json_map(current[0]),

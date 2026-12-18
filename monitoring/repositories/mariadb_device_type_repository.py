@@ -233,6 +233,8 @@ class DeviceTypeRepository(MariaDBRepository):
                     if used_count > 0:
                         cursor.execute("DELETE FROM devices WHERE dtype = %s", (normalized_code,))
                     cursor.execute("DELETE FROM status_logs WHERE dtype = %s", (normalized_code,))
+                    from monitoring.storage.collector_store import CollectorStore
+                    CollectorStore.detach(cursor,"device",normalized_code)
                     cursor.execute("DELETE FROM device_types WHERE code = %s", (normalized_code,))
                 conn.commit()
                 return True
@@ -272,6 +274,8 @@ class DeviceTypeRepository(MariaDBRepository):
                         monitoring_enabled=monitoring_enabled,
                     )
 
+                    from monitoring.storage.collector_store import CollectorStore
+                    CollectorStore.check_schema(cursor,"device",normalized_code,cleaned_fields)
                     cursor.execute("DELETE FROM device_type_fields WHERE type_code = %s", (normalized_code,))
                     cursor.execute("DELETE FROM device_type_actions WHERE type_code = %s", (normalized_code,))
 

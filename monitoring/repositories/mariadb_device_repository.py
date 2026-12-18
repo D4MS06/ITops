@@ -75,6 +75,28 @@ class DeviceRepository(MariaDBRepository):
         data.setdefault("server", [])
         return data
 
+    def patch_custom_data(self, dtype, device_id, original, changes):
+        """Only modify additional fields, preserving credentials and connection settings."""
+        from monitoring.storage.collector_store import managed_fields, protect_fields
+        with self._lock:
+            self._ensure_database()
+            with self._connect() as conn, conn.cursor() as cur:
+                managed = managed_fields(cur, "device", dtype, device_id)
+                cur.execute("SELECT ip,custom_data FROM devices WHERE dtype=%s AND id=%s FOR UPDATE",
+                            (dtype, device_id))
+                row = cur.fetchone()
+                if not row or row[0] != original["ip"]:
+                    return False
+                old = json.loads(row[1] or "{}")
+                if {k:str(v) for k,v in old.items()} != (original.get("custom_data") or {}):
+                    return False
+                updated = {**old, **changes}
+                protect_fields("device", dtype, device_id, [r[2] for r in managed], old, updated)
+                cur.execute("UPDATE devices SET custom_data=%s WHERE dtype=%s AND id=%s",
+                            (json.dumps(updated, ensure_ascii=False), dtype, device_id))
+                conn.commit()
+                return True
+
     def upsert_device(self, *, dtype: str, item: dict) -> None:
         payload = (
             str(item.get("id", "")),
@@ -96,6 +118,8 @@ class DeviceRepository(MariaDBRepository):
             self._ensure_database()
             with self._connect() as conn:
                 with conn.cursor() as cursor:
+                    from monitoring.storage.collector_store import protect_device
+                    protect_device(cursor,dtype,payload[0],item.get("custom_data") or {})
                     cursor.execute(
                         """
                         INSERT INTO devices (
@@ -127,6 +151,8 @@ class DeviceRepository(MariaDBRepository):
             self._ensure_database()
             with self._connect() as conn:
                 with conn.cursor() as cursor:
+                    from monitoring.storage.collector_store import CollectorStore
+                    CollectorStore.detach(cursor,"device",record_id=str(device_id))
                     cursor.execute("DELETE FROM devices WHERE id = %s", (str(device_id),))
                     deleted = int(cursor.rowcount or 0)
                 conn.commit()
@@ -193,6 +219,14 @@ class DeviceRepository(MariaDBRepository):
             self._ensure_database()
             with self._connect() as conn:
                 with conn.cursor() as cursor:
+                    from monitoring.storage.collector_store import managed_fields, protect_device
+                    managed = managed_fields(cursor,"device")
+                    if managed:
+                        for dtype, items in data.items():
+                            for item in items:
+                                rid = str(item.get("id",""))
+                                protect_device(cursor,dtype,rid,item.get("custom_data") or {},
+                                               [r for r in managed if r[:2] == (dtype,rid)])
                     cursor.execute("DELETE FROM devices")
                     rows: List[tuple] = []
                     for dtype, items in data.items():

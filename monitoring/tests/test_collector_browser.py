@@ -1,0 +1,517 @@
+"""Run with Playwright and an installed Chrome, without starting ITops."""
+
+from pathlib import Path
+import asyncio
+import shutil
+import pytest
+
+
+@pytest.fixture
+def browser_loop():
+    original = asyncio.get_event_loop_policy()
+    if hasattr(asyncio, "WindowsProactorEventLoopPolicy"):
+        asyncio.set_event_loop_policy(asyncio.WindowsProactorEventLoopPolicy())
+    try:
+        yield
+    finally:
+        asyncio.set_event_loop_policy(original)
+
+
+def test_shared_forms(browser_loop):
+    playwright = pytest.importorskip("playwright.sync_api")
+    web = Path(__file__).parents[1] / "web"
+    chrome = (
+        shutil.which("chrome")
+        or "C:/Program Files/Google/Chrome/Application/chrome.exe"
+    )
+    if not Path(chrome).exists():
+        pytest.skip("Chrome unavailable")
+    with playwright.sync_playwright() as pw:
+        browser = pw.chromium.launch(executable_path=chrome)
+        page = browser.new_page()
+        page.route("**/*", lambda route: route.abort())
+        errors = []
+        page.on("pageerror", lambda exc: errors.append(str(exc)))
+        page.route(
+            "https://fixture.invalid/",
+            lambda route: route.fulfill(
+                content_type="text/html", body='<main id="root"></main>'
+            ),
+        )
+        page.goto("https://fixture.invalid/")
+        page.add_style_tag(path=str(web / "app.css"))
+        for name in (
+            "shared_api",
+            "shared_icons",
+            "shared_menu",
+            "shared_auth",
+            "shared_ui",
+            "shared_collectors",
+            "shared_device_editor",
+            "shared_device_editor_controller",
+        ):
+            page.add_script_tag(path=str(web / (name + ".js")))
+        portal = (web / "portal.js").read_text(encoding="utf-8")
+        helpers = portal[
+            portal.index("const DIRECTORY_ACCOUNT_FIELDS") : portal.index(
+                "function noCodeRecordEditorFields"
+            )
+        ]
+        start = portal.index(
+            'const technical=service.code==="technical_accounts";',
+            portal.index("function buildNoCodeRecordEditorMarkup"),
+        )
+        markup = portal[
+            start : portal.index("const fields = noCodeRecordEditorFields", start)
+        ]
+        page.evaluate(
+            """() => {
+            const service = {code:"technical_accounts",fields:[{field_key:"upn",label:"UPN"}]};
+            const noCodeCustomServiceFields = service => service.fields;
+            """
+            + helpers
+            + """
+            for (const values of [{}, {ad_object_guid:"test",upn:"ad@example.test"}]) {
+                const editor = {values};
+                """
+            + markup
+            + """
+                const root = document.createElement("div");
+                root.innerHTML = originMarkup + directoryMarkup;
+                const details = root.querySelector("details");
+                if (values.upn) {
+                    if (!details || details.open || details.querySelector("input:disabled").value !== values.upn)
+                        throw Error("AD fields");
+                } else if (details || root.querySelector("input").value !== "Local ITops")
+                    throw Error("Local origin");
+            }
+        }"""
+        )
+        assert not errors
+        page.evaluate("""async () => {
+            window.WebSocket = null;
+            Object.defineProperty(crypto,"randomUUID",{value:undefined});
+            window.state = {sessionSubject:"sa"};
+            window.writes=[];
+            window.requestJson = async (path,options) => ["/collectors/profiles","/collectors/settings","/collectors/os_rules","/collectors/credentials","/collectors/device_mode"].includes(path) ?
+                (writes.push(JSON.parse(options.body)),{revision:2}) : path.includes("runs") ?
+                {summary:{success:{count:1,average_ms:10}},runs:[{code:"fixture",started:1,duration_ms:10,outcome:"success"}]} :
+                path.includes("history") ? [3,2,1].map(n=>({observed_at:n,values:[
+                    {attempt:n,value:n,field:"Ink",quality:n===2?"timeout":"ok"}]})) :
+                path.includes("record") ?
+                {b:{label:"Test",metrics:{disk:{label:"Disque",kind:"table",oid:"1.3.6.1.4.1.6574.2.1.1.2"}},
+                values:window.failed?[{quality:"auth_error"},{quality:"auth_error"}]:[
+                    {field:"Ink",quality:"ok",value:"<img src=x>"},{metric:"disk",instance:"1",quality:"ok",value:"SSD"}]}} :
+                {revision:1,privileged:!window.readOnly,profiles:Array.from({length:7},(_,i)=>({code:i?"other"+i:"saved",label:i?"other"+i:"saved",metrics:i===1?[{kind:"table"}]:[]})),
+                os_rules:[{module:"switch",os_name:"Synology DSM",profile_id:"saved",credential_id:"vault",enabled:true}],bindings:[{code:"fixture",profile_id:"saved",mappings:{},modes:{}}],credentials:["vault"],templates:[{code:"p",label:"P",metrics:[]}]};
+            await NMPCollectors.mount({root,requestJson});
+        }""")
+        page.set_default_timeout(4000)
+        assert "saved" in page.locator("#snmp-body").inner_text()
+        assert page.locator("[data-snmp-workspace]").count() == 1
+        assert not page.locator("[role=dialog]").count()
+        assert not page.locator("[name=section]").count()
+        assert page.get_by_role("button", name="Créer un profil").count() == 1
+        assert (
+            page.locator(
+                ".shared-inventory-actions [name=resetFilters] + [name=settings]:last-child svg"
+            ).count()
+            == 1
+        )
+        page.select_option("#snmp-usage", "yes")
+        assert page.locator("#snmp-body tr").count() == 1
+        page.get_by_role("button", name="Supprimer", exact=True).first.click()
+        assert not page.locator("[data-itops-confirm-ok]").count()
+        page.click("[name=resetFilters]")
+        page.select_option("#snmp-type", "yes")
+        assert "other1" in page.locator("#snmp-body").inner_text()
+        page.get_by_role("button", name="Supprimer", exact=True).first.click()
+        page.click("[data-itops-confirm-cancel]")
+        assert page.evaluate("writes") == []
+        page.get_by_role("button", name="Supprimer", exact=True).first.click()
+        page.click("[data-itops-confirm-ok]")
+        page.wait_for_function("writes.length===1")
+        assert page.evaluate("writes[0]") == {
+            "revision": 1,
+            "remove": True,
+            "value": "other1",
+        }
+        page.click("[name=resetFilters]")
+        page.fill("#snmp-search", "saved")
+        page.locator("#snmp-body").get_by_text("other1", exact=True).wait_for(
+            state="hidden"
+        )
+        page.get_by_role("button", name="Modifier", exact=True).first.click()
+        assert not page.locator("[name=code]").count()
+        page.click("[name=back]")
+        assert page.input_value("#snmp-search") == "saved"
+        page.click("[name=resetFilters]")
+        page.select_option("#snmp-type", "yes")
+        page.get_by_role("button", name="Modifier", exact=True).first.click()
+        page.fill("[name=label]", "Modifié")
+        page.click("#collector-editor button[type=submit]")
+        page.wait_for_function("writes.length===2")
+        assert page.evaluate("writes.pop().value.code") == "other1"
+        page.get_by_role("button", name="Fermer la notification").click()
+        page.click("[name=resetFilters]")
+        page.fill("#snmp-search", "saved")
+        page.click("[name=add]")
+        assert not page.locator("[name=code]").count()
+        page.fill("[name=label]", "Saved")
+        assert not page.locator("[name=credential_id]").count()
+        page.click("#add-metric")
+        assert page.locator("[name=m0_oid]").count() == 1
+        page.fill("[name=m0_oid]", "1.3.6.1.2.1.1.5.0")
+        page.fill("[name=m0_key]", "name")
+        page.fill("[name=m0_label]", "Nom")
+        page.get_by_text("Valider la métrique", exact=True).click()
+        assert "Héritée" in page.locator("#metric-body").inner_text()
+        actions = page.locator("#metric-body .shared-treeview-row-actions button")
+        assert actions.locator(".ui-action-btn-icon").count() == 3
+        assert not actions.locator(".ui-action-btn-label").count()
+        assert (
+            actions.evaluate_all("buttons => new Set(buttons.map(b=>b.offsetTop)).size")
+            == 1
+        )
+        page.get_by_role("button", name="Désactiver", exact=True).click()
+        page.get_by_role("button", name="Activer", exact=True).click()
+        page.click("#collector-editor button[type=submit]")
+        page.wait_for_function("writes.length===2")
+        assert page.evaluate("writes[1].value.metrics[0].key") == "name"
+        assert page.evaluate("writes[1].value.code") == "saved_2"
+        page.click("[name=settings]")
+        assert page.locator("[name=paused]").count() == 1
+        page.get_by_role("button", name="Fermer la notification").click()
+        assert not page.locator("[name=port]").is_visible()
+        page.get_by_text("Paramètres avancés", exact=True).click()
+        assert page.locator("#collector-editor").evaluate("""form =>
+            form.querySelector(".modal-actions button").getBoundingClientRect().top -
+            form.querySelector("[name=retries]").getBoundingClientRect().bottom >= 12
+        """)
+        page.fill("[name=port]", "1161")
+        page.click("#collector-editor button[type=submit]")
+        page.wait_for_function("writes.length===3")
+        assert page.evaluate("writes[2].value.defaults.port") == 1161
+        page.get_by_role("button", name="Fermer la notification").click()
+        page.click("[name=navigate][value=credentials]")
+        assert not page.locator("[name=add]").count()
+        page.get_by_role("button", name="Modifier", exact=True).first.click()
+        page.check("[name=replaceAccess]")
+        assert page.locator("input[type=password]:visible").count() == 2
+        assert page.input_value("[name=auth_protocol]") == "sha256"
+        page.select_option("[name=auth_protocol]", "sha1")
+        page.fill("[name=auth]", "test-only")
+        keys = "el=>Array.from(new FormData(el.form).keys())"
+        page.select_option("[name=version]", "v2c")
+        assert page.locator("input[type=password]:visible").count() == 1
+        assert page.locator("[name=community]").is_visible()
+        assert set(page.locator("[name=version]").evaluate(keys)) == {
+            "version",
+            "label",
+            "networkMode",
+            "community",
+            "replaceAccess",
+        }
+        page.fill("[name=community]", "fixture")
+        page.select_option("[name=version]", "v3")
+        assert "community" not in page.locator("[name=version]").evaluate(keys)
+        assert page.input_value("[name=auth_protocol]") == "sha1"
+        page.get_by_text("Fermer", exact=True).first.click()
+        assert "vault" in page.locator("#snmp-body").inner_text()
+        page.get_by_role("button", name="Modifier", exact=True).first.click()
+        assert not page.locator("[name=version]").is_visible()
+        page.check("[name=replaceAccess]")
+        assert page.locator("[name=username]").is_visible()
+        page.uncheck("[name=replaceAccess]")
+        assert set(page.locator("[name=replaceAccess]").evaluate(keys)) == {"label"}
+        page.check("[name=replaceAccess]")
+        assert not page.locator("[name=networks]").is_visible()
+        page.fill("[name=username]", "fixture")
+        page.select_option("[name=auth_protocol]", "sha1")
+        page.fill("[name=auth]", "test-only-auth")
+        page.fill("[name=privacy]", "test-only-privacy")
+        page.get_by_role("button", name="Enregistrer les identifiants").click()
+        page.click("[data-itops-confirm-ok]")
+        page.wait_for_function("writes.length===4")
+        access = page.evaluate("writes.pop().value")
+        assert access["auth_protocol"] == "sha1" and access["code"] == "vault"
+        assert "networks" not in access and "networkMode" not in access
+        assert "community" not in access and "replaceAccess" not in access
+        page.get_by_role("button", name="Fermer la notification").click()
+        page.click("[name=navigate][value=profiles]")
+        assert page.input_value("#snmp-search") == "saved"
+        page.click("[name=monitor]")
+        page.click("[name=navigate][value=preview]")
+        page.click("[name=test]")
+        assert page.locator("[data-shared-child-modal] [name=item]").count() == 1
+        page.get_by_text("Fermer", exact=True).first.click()
+        page.click("[name=navigate][value=profiles]")
+        page.click("[name=settings]")
+        page.click("[name=navigate][value=bindings]")
+        page.click("[name=add]")
+        assert page.locator("[name=approved_ip]").count() == 1
+        page.click("[name=navigate][value=profiles]")
+        page.click("[name=monitor]")
+        page.click("#collector-editor button[type=submit]")
+        assert "fixture" in page.locator("#snmp-body").inner_text(timeout=3000)
+        page.click("[name=navigate][value=history]")
+        page.click("#collector-editor button[type=submit]")
+        path = page.locator(".shared-measure-series path").get_attribute(
+            "d", timeout=3000
+        )
+        assert path.count("M") == 2 and "L" not in path
+        page.get_by_role("button", name="Fermer la notification").click()
+        page.evaluate(
+            "NMPCollectors.configureOs({requestJson,module:'switch',label:'Synology DSM'})"
+        )
+        assert page.input_value("[name=profile_id]") == "saved"
+        assert not page.locator("[name=newAccess],[name=interval_s]").count()
+        page.select_option("[name=credential_id]", "vault")
+        page.get_by_text("Enregistrer le réglage SNMP").click()
+        page.wait_for_function("writes.length===4")
+        assert page.evaluate(
+            "writes.at(-1).revision===1 && writes.at(-1).value.credential_id==='vault'"
+        )
+        assert page.evaluate("writes.at(-1).value.os_name") == "Synology DSM"
+        page.get_by_role("button", name="Fermer la notification").click()
+        page.evaluate("""async () => {
+            window.state={sessionSubject:"admin",sessionRoleCode:""};
+            const controller=NMPDeviceEditorController.create({
+                repository:{load:async()=>({}),loadSchema:async()=>({fields:[
+                    {field_key:"type",label:"OS",options:"Windows,Synology DSM"}
+                ]}),accessCredentials:async()=>({items:[],can_manage:true})},
+                workflow:{updateDevice:async()=>{}}
+            });
+            window.openFixture=()=>controller.openEdit({device:{device_type:"switch",name:"Syno-Info",id:"x",ip:"192.0.2.1",device_subtype:"Synology DSM"},
+                deviceId:"x",present:({bodyMarkup})=>{root.innerHTML=bodyMarkup;return {body:root};}});
+            await openFixture();
+        }""")
+        assert page.locator("itops-measures input").first.input_value() == "<img src=x>"
+        assert not page.locator("itops-measures img").count()
+        page.get_by_text("Disques", exact=True).click()
+        assert page.locator("itops-measures details input").input_value() == "SSD"
+        page.evaluate(
+            "async()=>{window.failed=true;const el=document.querySelector('itops-measures'); await el.load(el.generation,false)}"
+        )
+        assert (
+            page.locator("itops-measures")
+            .inner_text()
+            .count("Authentification refusée")
+            == 1
+        )
+        assert not page.locator("itops-measures input").count()
+        assert not page.locator("[name=configure_snmp]").count()
+        assert (
+            "SNMP" not in page.locator("[data-device-access-credentials]").inner_text()
+        )
+        assert page.locator("[name=snmp_mode]").is_visible()
+        assert page.input_value("[name=snmp_mode]") == "auto"
+        assert "saved" in page.locator("[name=snmp_mode]").locator("..").inner_text()
+        page.select_option("[name=snmp_mode]", "off")
+        page.select_option("[name=device_subtype]", "Windows")
+        assert page.input_value("[name=snmp_mode]") == "off"
+        page.click("#shared-device-editor-form button[type=submit]")
+        page.wait_for_function("writes.length===5")
+        assert page.evaluate("writes.at(-1).value") == dict(
+            module="switch", record_id="x", disabled=True
+        )
+        page.evaluate("async()=>{window.readOnly=true; await openFixture()}")
+        assert page.locator("[name=snmp_mode]").is_disabled()
+        assert "Droits" in page.locator('[data-shared-field="snmp_mode"]').inner_text()
+        page.evaluate("""async()=>{
+            const original=window.requestJson;
+            window.requestJson=(path,...args)=>path==="/collectors/status"?Promise.reject(Error()):original(path,...args);
+            try { await openFixture(); } finally { window.requestJson=original; }
+        }""")
+        assert page.locator("[name=snmp_mode]").is_disabled()
+        assert (
+            "Chargement SNMP impossible"
+            in page.locator('[data-shared-field="snmp_mode"]').inner_text()
+        )
+        page.evaluate(
+            "async () => { window.readOnly=true; await NMPCollectors.mount({root,requestJson}); }"
+        )
+        assert not page.locator("[name=settings],[name=add]").count()
+        assert not page.get_by_role("button", name="Modifier", exact=True).count()
+        page.click("[name=monitor]")
+        assert "fixture" in page.locator("#snmp-body").inner_text()
+        page.click("[name=navigate][value=preview]")
+        page.click("[name=test]")
+        page.evaluate("NMPSharedUi.shell.replaceContent(root,'Autre rubrique')")
+        assert not page.locator("[data-shared-child-modal]").count()
+        assert not errors
+        page.evaluate("""()=>{
+            window.readOnly=false;
+            window.state={sessionSubject:"sa"};
+            root.innerHTML='<form><input name="record_field_adresse_ip" value="192.0.2.9">'+
+                NMPCollectors.markup("custom","copieur","demo","adresse_ip")+'</form>';
+        }""")
+        page.locator("[name=configure_snmp]").click(timeout=3000)
+        assert page.input_value("[name=address_field]", timeout=3000) == "adresse_ip"
+        assert page.input_value("[name=approved_ip]") == "192.0.2.9"
+        page.get_by_text("Fermer", exact=True).first.click(timeout=3000)
+        page.evaluate("""async()=>{
+            const rows=[{id:"one"},{id:"two"},{id:"three"}];
+            await NMPCollectors.enrichAccounts(rows,async()=>[
+                {record_id:"one",id:"v",version:"v3",systems:"Synology DSM"},
+                {record_id:"two",id:"c",version:"v2c"}]);
+            window.accountTypes=rows.map(row=>row.technicalIdentity.version);
+            window.accountActions=rows.map(row=>NMPCollectors.secretActions(row.technicalIdentity).map(a=>a.id));
+            await NMPCollectors.enrichAccounts(rows,async()=>{throw Error("Accès refusé")});
+            window.denied=NMPCollectors.secretActions(rows[0].technicalIdentity);
+        }""")
+        assert page.evaluate("accountTypes") == ["v3", "v2c", "standard"]
+        assert page.evaluate("accountActions") == [
+            ["credential:auth", "credential:privacy"],
+            ["credential:community"],
+            [],
+        ]
+        assert page.evaluate("denied") == []
+        page.evaluate("""async()=>{
+            window.identityWrites=[];
+            window.requestJson=async(path,options)=>options?.method==="PUT" ?
+                identityWrites.push(JSON.parse(options.body)) :
+                {revision:3,version:"v3",code:"v",username:"fixture",auth_protocol:"sha1"};
+            window.revealSnmpSecret=(code,field)=>window.lastReveal=[code,field];
+            root.innerHTML='<form><itops-technical-identity data-record="id" data-edit="true"></itops-technical-identity>'+
+                '<div class="modal-settings-grid" data-standard-credentials><input name="record_credential_login"></div></form>';
+            window.identity=root.querySelector("itops-technical-identity");
+            await identity.ready;
+        }""")
+        assert page.input_value("[name=credential_type]", timeout=3000) == "v3"
+        assert not page.locator("[name=record_credential_login]").is_visible()
+        assert page.input_value("[name=snmp_auth_protocol]") == "sha1"
+        assert page.input_value("[name=snmp_auth]") == ""
+        assert page.evaluate("identity.prepare()") is None
+        page.locator("[data-snmp-reveal=privacy]").click(timeout=3000)
+        assert page.evaluate("lastReveal") == ["v", "privacy"]
+        page.select_option("[name=credential_type]", "standard")
+        assert page.locator("[name=record_credential_login]").is_visible()
+        assert not page.locator("[name=snmp_auth]").count()
+        page.select_option("[name=credential_type]", "v2c")
+        page.fill("[name=snmp_community]", "fixture-v2")
+        page.evaluate("()=>{identity.prepare().then(save=>save())}")
+        page.click("[data-itops-confirm-ok]", timeout=3000)
+        page.wait_for_function("identityWrites.length===1", timeout=3000)
+        assert page.evaluate("identityWrites[0].value") == {
+            "version": "v2c",
+            "community": "fixture-v2",
+        }
+        page.evaluate("""async()=>{
+            window.requestJson=async(path,options)=>options?.method==="PUT" ?
+                identityWrites.push({path,...JSON.parse(options.body)}) : {revision:4,version:"standard"};
+            root.innerHTML='<form><itops-technical-identity data-record="" data-edit="true"></itops-technical-identity>'+
+                '<div data-standard-credentials><input name="record_credential_login"></div></form>';
+            window.identity=root.querySelector("itops-technical-identity");
+            await identity.ready;
+        }""")
+        assert page.input_value("[name=credential_type]", timeout=3000) == "standard"
+        page.select_option("[name=credential_type]", "v2c")
+        page.fill("[name=snmp_community]", "new-fixture")
+        page.evaluate(
+            "async()=>{const save=await identity.prepare(); await save('created')}"
+        )
+        assert (
+            page.evaluate("identityWrites.at(-1).path")
+            == "/collectors/accounts/created/identity"
+        )
+        page.evaluate("""async()=>{
+            window.state={sessionSubject:"sa"};
+            const row={device_type:"switch",id:"x",name:"Syno-Info",ip:"192.0.2.1"};
+            window.requestJson=async(path,options)=>{
+                if(path.endsWith("visible-targets")) return {paused:true,targets:[["device","switch","x"]],
+                    os_rules:[{module:"server",os_name:"Synology DSM"}],disabled_devices:{server:["z"]}};
+                if(path.includes("/record?")) return {b:{paused:true,label:"Synology DSM",values:[],metrics:{
+                    system:{label:"État système",oid:"1.3.6.1.4.1.6574.1.1.0"},
+                    raid_free:{kind:"table",label:"Libre",oid:"1.3.6.1.4.1.6574.3.1.1.4"},
+                    raid_total:{kind:"table",label:"Total",oid:"1.3.6.1.4.1.6574.3.1.1.5"},
+                    disk:{kind:"table",label:"Disque",category:"Disques"},cpu:{label:"CPU"}}}};
+                if(path.endsWith("/history")) return [3,2,1].map(t=>({observed_at:t,
+                    values:[{metric:"cpu",attempt:t,value:t===2?null:10*t,quality:t===2?"timeout":"ok"}]}));
+                if(path.endsWith("/preview")) window.previewCount=(window.previewCount||0)+1;
+                if(path.endsWith("/preview") && JSON.parse(options.body).code==="b") return [
+                    {metric:"system",quality:"ok",value:1},{metric:"disk",instance:"1",quality:"ok",value:"<img src=x>"},
+                    {metric:"raid_free",instance:"0",quality:"ok",value:"250000000000"},
+                    {metric:"raid_total",instance:"0",quality:"ok",value:"1000000000000"},
+                    {metric:"cpu",quality:"unsupported"}];
+                throw Error(path);
+            };
+            await NMPCollectors.loadTargets();
+            if(NMPCollectors.detailActions([row])[0].id!=="snmp:details" || NMPCollectors.actions([row]).length ||
+               NMPCollectors.detailActions([{...row,id:"y"}]).length) throw Error("actions");
+            const inherited={device_type:"server",type:"Synology DSM",id:"y"};
+            if(!NMPCollectors.detailActions([inherited]).length ||
+               NMPCollectors.detailActions([{...inherited,id:"z"}]).length ||
+               NMPCollectors.detailActions([{...inherited,type:"Linux"}]).length) throw Error("inheritance");
+            const tree=NMPSharedUi.treeView;
+            root.innerHTML=tree.buildSectionMarkup({title:"Serveurs",headId:"head",bodyId:"body",searchId:"search"});
+            class Devices extends tree.SharedTreeView {}
+            new Devices({headElement:root.querySelector("#head"),bodyElement:root.querySelector("#body"),
+                getRows:()=>[row,inherited],getRowKey:item=>item.id,getColumns:()=>[{key:"actions",label:"Actions",actions:true}],
+                rowActions:rows=>NMPCollectors.detailActions(rows),
+                onTreeAction:({actionId,rows})=>actionId==="snmp:configure"?
+                    window.configureId=rows[0].id:NMPCollectors.details(rows[0])}).render();
+        }""")
+        pending = page.locator('[data-tree-action="snmp:configure"].is-muted')
+        assert pending.is_enabled()
+        pending.click(timeout=3000)
+        assert page.evaluate("window.configureId") == "y"
+        assert not page.locator(".snmp-details").count()
+        page.locator('[data-tree-action="snmp:details"] svg').click(timeout=3000)
+        panel = page.locator(".snmp-details")
+        panel.get_by_text("Normal", exact=True).wait_for(timeout=3000)
+        assert page.evaluate("window.previewCount") == 1
+        assert not panel.locator("[name=section]").count()
+        panel.locator("[name=expand]").click(timeout=3000)
+        panel.locator(".shared-measure-series svg").wait_for(timeout=3000)
+        assert panel.locator(".shared-measure-series circle").count() == 2
+        assert "L" not in panel.locator(".shared-measure-series path").get_attribute(
+            "d"
+        )
+        assert page.evaluate("window.previewCount") == 1
+        assert (
+            page.locator(".app-modal-panel:has(.snmp-details)").bounding_box()["width"]
+            >= page.viewport_size["width"] - 1
+        )
+        panel.locator("[name=reload]").click(timeout=3000)
+        assert "Normal" in panel.inner_text()
+        panel.get_by_text("Disques", exact=True).click(timeout=3000)
+        assert "<img src=x>" in panel.inner_text()
+        assert not panel.locator("img").count()
+        panel.get_by_text("Stockage", exact=True).click(timeout=3000)
+        assert panel.locator("progress[data-usage]").get_attribute("value") == "75"
+        assert "250 Go" in panel.inner_text()
+        panel.get_by_text("Diagnostic (1)", exact=True).click(timeout=3000)
+        assert "Non pris en charge" in panel.inner_text()
+        panel.locator("[name=expand]").click(timeout=3000)
+        assert not panel.locator("[name=section]").count()
+        page.evaluate("""() => {
+            const original = window.requestJson;
+            window.requestJson = async (path,options) => {
+                if(path.endsWith("/preview")) throw Error("Lecture impossible");
+                if(path.endsWith("/history")) return [];
+                return original(path,options);
+            };
+        }""")
+        panel.locator("[name=reload]").click(timeout=3000)
+        assert not errors, (errors, panel.inner_text())
+        panel.get_by_text("Dernières valeurs conservées").wait_for(timeout=3000)
+        assert "Normal" in panel.inner_text()
+        panel.locator("[name=dismiss]").click(timeout=3000)
+        page.evaluate('NMPCollectors.details({device_type:"switch",id:"x"})')
+        panel.locator("[name=expand]").click(timeout=3000)
+        panel.get_by_text("deux relevés").wait_for(timeout=3000)
+        panel.locator("[name=dismiss]").click(timeout=3000)
+        page.evaluate("""async()=> {
+            state.sessionSubject="reader";
+            window.requestJson=async(path)=> {
+                if(!path.includes("/record?")) throw Error("Unexpected request");
+                return {b:{label:"Lecture",metrics:{},values:[]}};
+            };
+            await NMPCollectors.details({device_type:"switch",id:"x"});
+        }""")
+        assert "Consultation des mesures enregistrées" in panel.inner_text()
+        assert not panel.locator("[name=reload]").count()
+        panel.locator("[name=dismiss]").click(timeout=3000)
+        assert not errors
+        browser.close()

@@ -4,6 +4,8 @@ Les courriers depuis une fiche sont une capacité déclarative du module : `tile
 
 ## Runtime
 
+La production ITops est exclusivement web sous Debian. Le service systemd lance `main.py` dans l’environnement Python du serveur. L’installation, la mise à jour et la sélection des fichiers de production sont gérées par `scripts/linux/`. Voir le [README](../README.md) pour la procédure. Windows reste un environnement de développement et une plateforme d’équipements administrés.
+
 ITops est une application web Python. `main.py` demarre FastAPI ; `monitoring/api/app.py` compose les routes, les dependances d'autorisation et les services. MariaDB est la persistance runtime. Le front statique est servi depuis `monitoring/web` : `portal.html` est la surface d'entree, `index.html` porte Monitoring et Equipements reseau, `setup.html` est reserve a l'installation.
 
 ## Couches
@@ -79,3 +81,7 @@ La structure de navigation est construite par `shared_ui.js:shell.createPageShel
 L'accueil du portail utilise `dashboard.createCardMarkup` et `createEditor({overviewOnly:true})` : un module fournit titre, indicateurs, disponibilite et actions, le moteur rend les cartes et leur personnalisation. `setWorkspaceActive` masque l'accueil entier lorsqu'un espace est ouvert. Ordre et masquage reutilisent les preferences existantes ; les anciennes dispositions laterales restent stockees, tandis que cet accueil utilise une grille pleine largeur. Les commandes globales gardent leur emplacement ; `SharedModalController.setWorkspaceActions` rend les commandes contextuelles dans l'en-tete du module et les masque dans une fiche. Les ouvertures et retours passent par le controleur de navigation existant.
 
 `shell.captureViewState/restoreViewState` conservent focus et defilements pour les retours et rafraichissements. La capture facultative de brouillon reste en memoire et exclut mots de passe, fichiers et champs caches. L'adaptateur no-code synchronise ses valeurs avant un retour imbrique, preserve recherche, tri et selection lors d'une actualisation, puis reconsomme les versions serveur. Le retour a un inventaire suspendu retrouve aussi son objet de contexte initial afin de conserver les callbacks de son TreeView. La fin de session ferme et detruit l'espace suspendu, meme si un formulaire est marque en cours de soumission.
+
+### Identifiants des comptes techniques et des équipements
+
+Les modules et le collecteur passent par la fabrique de stockage de `monitoring/config/settings.py` et les fonctions de `settings_secrets.py`. Les mots de passe simples conservent leur entrée texte. Les couples d’accès aux équipements et les identifiants SNMP utilisent des entrées JSON chiffrées, avec validation métier à la lecture. Chaque écriture d’identifiant est relue avant l’abandon d’une ancienne référence. Les références du collecteur conservent le répertoire historique du coffre et excluent la recherche dans le trousseau système, qui ne concerne que les anciennes entrées standard. La vérification du mot de passe de session est partagée. Les autorisations restent propres à chaque module.

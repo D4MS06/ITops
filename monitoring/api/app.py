@@ -37,7 +37,8 @@ from monitoring.services.shared_list_sources import resolve_field_options, valid
 from monitoring.services.custom_service_uniqueness import normalize_duplicate_value
 from monitoring.storage.mariadb_settings import MariaDBSettingsStore
 from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request, WebSocket, WebSocketDisconnect, status
-from fastapi.responses import FileResponse, RedirectResponse, Response, StreamingResponse
+from monitoring.config.settings_secrets import store_credential
+from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.background import BackgroundTask
@@ -684,6 +685,10 @@ def _build_lifespan(services: ApiServices, stop_runtime_on_shutdown: bool):
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         app.state.services = services
+        from monitoring.services.collector_service import Collector
+        app.state.collector = Collector(services.logs, write=app.state.collector_write,
+                                        device_reader=getattr(services.model, "get_device_row", None))
+        collector_runner = asyncio.create_task(app.state.collector.run())
         notification_task_runner = asyncio.create_task(_run_notification_task_processor(services))
         config_sync_runner = asyncio.create_task(_run_config_storage_auto_sync_processor(services))
         switch_proxy_client = httpx.AsyncClient(
@@ -697,6 +702,10 @@ def _build_lifespan(services: ApiServices, stop_runtime_on_shutdown: bool):
             yield
         finally:
             notification_task_runner.cancel()
+            collector_runner.cancel()
+            with suppress(asyncio.CancelledError):
+                await collector_runner
+            await app.state.collector.close()
             config_sync_runner.cancel()
             with suppress(asyncio.CancelledError):
                 await notification_task_runner
@@ -2258,6 +2267,12 @@ def _extract_custom_service_credential_values(values: dict[str, object] | None, 
     return output
 
 
+def verify_credential_session(api, session, payload):
+    subject = str(getattr(session, "subject", "") or "").strip()
+    if not subject or not api.auth.verify_user_password(subject, str(payload.session_password or "")):
+        raise HTTPException(status_code=403, detail="Mot de passe de session invalide.")
+
+
 def _custom_service_credential_secret_account(service_code: str, record_id: str) -> str:
     """Stable vault key; secrets never belong in the record payload."""
     return f"__custom_service_credential__{str(service_code or '').strip().lower()}__{str(record_id or '').strip()}"
@@ -2269,15 +2284,7 @@ def _custom_service_record_password(service_code: str, record_id: str) -> str:
 
 def _store_custom_service_record_password(service_code: str, record_id: str, password: str) -> None:
     account = _custom_service_credential_secret_account(service_code, record_id)
-    secrets = _secrets_store()
-    normalized_password = str(password or "")
-    # A blank credential that is already absent needs no vault rewrite. This
-    # avoids hundreds of encrypted-file fsyncs during a duplicate batch.
-    if not normalized_password and not secrets.get_password(account):
-        return
-    secrets.set_or_delete_password(account, normalized_password)
-    if normalized_password and secrets.get_password(account) != normalized_password:
-        raise RuntimeError("Ecriture du mot de passe dans le coffre de secrets impossible.")
+    store_credential(_secrets_store(), account, str(password or ""))
 
 
 def _strip_custom_service_credential_password(values: dict[str, object] | None) -> tuple[dict[str, object], str]:
@@ -3049,6 +3056,16 @@ _SWITCH_PROXY_IMAGE_COMPLETE_DELAY_SECONDS = max(
 SYSTEM_CUSTOM_SERVICE_INTERNAL_FIELD_KEYS = {
     "technical_accounts": frozenset({"ad_object_guid"}),
 }
+
+
+_DIRECTORY_ACCOUNT_METADATA = frozenset({"display_name", "upn", "status_ad", "ou_ad_dn", "last_changed"})
+
+
+def _local_account_fields(fields, submitted):
+    directory_keys = _DIRECTORY_ACCOUNT_METADATA | {"ad_object_guid"}
+    if directory_keys.intersection(submitted):
+        raise HTTPException(422, "Les champs Active Directory sont réservés à la synchronisation.")
+    return [field for field in fields if field["field_key"] not in directory_keys]
 
 
 def _is_system_custom_service_internal_field(service_code: str, field_key: str) -> bool:
@@ -5006,8 +5023,7 @@ def _register_devices_routes(app: FastAPI, get_services, require_session, requir
             for module_code in ("network_equipment", "monitoring")
         ):
             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Droit de consultation des identifiants requis.")
-        if not api.auth.verify_user_password(subject, str(payload.session_password or "")):
-            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Mot de passe de session invalide.")
+        verify_credential_session(api, session, payload)
 
         _, fields, actions, service = _access_credential_context(api, device_type, device_id)
         access = default_device_access(fields=fields, actions=actions, row=row)
@@ -5071,8 +5087,7 @@ def _register_devices_routes(app: FastAPI, get_services, require_session, requir
     def reveal_device_access_credentials(device_type: str, device_id: str, access: str, payload: DeviceCredentialRevealRequest, api: ApiServices = Depends(get_services), session=Depends(require_session)):
         require_inventory_permission(api=api, session=session, permission="credentials_view")
         _row, _fields, _actions, service = _access_credential_context(api, device_type, device_id)
-        if not api.auth.verify_user_password(str(getattr(session, "subject", "") or ""), payload.session_password):
-            raise HTTPException(status_code=403, detail="Mot de passe de session invalide.")
+        verify_credential_session(api, session, payload)
         try:
             values = service.get_access_credentials(dtype=device_type, device_id=device_id, access=access)
         except ValueError as exc:
@@ -5086,8 +5101,7 @@ def _register_devices_routes(app: FastAPI, get_services, require_session, requir
         require_inventory_permission(api=api, session=session, permission="credentials_manage")
         require_inventory_permission(api=api, session=session, permission="credentials_view")
         row, fields, actions, service = _access_credential_context(api, device_type, device_id)
-        if not api.auth.verify_user_password(str(getattr(session, "subject", "") or ""), payload.session_password):
-            raise HTTPException(status_code=403, detail="Mot de passe de session invalide.")
+        verify_credential_session(api, session, payload)
         _require_device_access_active(access, row, fields, actions)
         try:
             existing = service.get_access_credentials(dtype=device_type, device_id=device_id, access=access)
@@ -7568,7 +7582,7 @@ def _register_config_routes(app: FastAPI, get_services, require_session, require
         if service is None:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Service introuvable.")
         if not _configured_document(service, payload.root_id, payload.document_field_key):
-            raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Rubrique ou racine documentaire non configuree pour ce module.")
+            raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail="Rubrique ou racine documentaire non configuree pour ce module.")
         root, target, relative_path = _safe_storage_explorer_path(api, root_id=payload.root_id, relative_path=payload.path)
         _storage_permission(api, session, root, target, relative_path, "update", link_owner=(service_code, record_id, payload.document_field_key))
         if not target.is_file():
@@ -8183,6 +8197,58 @@ def _register_admin_routes(app: FastAPI, get_services, require_session) -> None:
         if not _subject_has_role(api=api, subject=normalized_subject, role_code="admin"):
             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Seul le role admin peut gerer les roles.")
         return session
+
+    from monitoring.api.collectors import register_collectors
+    def require_snmp_config(session=Depends(require_session), api=Depends(get_services)):
+        if api.logs.subject_has_module_permission(subject=session.subject, module_code="snmp", permission="configure"):
+            return session
+        return require_role_manager_role(session=session, api=api)
+
+    def require_snmp_accounts(session=Depends(require_role_manager_role), api=Depends(get_services)):
+        for permission in ("read", "credentials_view"):
+            require_custom_service_permission(api=api, session=session, service_code="technical_accounts", permission=permission)
+        return session
+
+    @app.get("/collectors/accounts/{record_id}/identity")
+    def technical_identity(record_id: str, request: Request, session=Depends(require_snmp_accounts)):
+        try:
+            result = request.app.state.collector.technical_identity(record_id)
+        except KeyError:
+            raise HTTPException(404, "Compte ou identifiant indisponible.") from None
+        return JSONResponse(result, headers={"Cache-Control": "no-store"})
+
+    @app.put("/collectors/accounts/{record_id}/identity")
+    def save_technical_identity(record_id: str, payload: dict, request: Request,
+                                session=Depends(require_snmp_accounts), api=Depends(get_services)):
+        from monitoring.services.collector_service import Conflict
+        for permission in ("update","credentials_manage"):
+            require_custom_service_permission(api=api, session=session, service_code="technical_accounts", permission=permission)
+        try:
+            revision = request.app.state.collector.set_technical_identity(
+                record_id, payload.get("value"), payload.get("revision"), session.subject)
+            return {"revision": revision}
+        except Conflict:
+            raise HTTPException(409, "Configuration modifiée. Rouvrez la fiche.") from None
+        except PermissionError:
+            raise HTTPException(403, "Accès refusé.") from None
+        except (ValueError, KeyError, TypeError):
+            raise HTTPException(422, "Vérifiez les identifiants. Pour revenir en Standard, retirez les associations SNMP du compte.") from None
+
+    @app.get("/collectors/accounts")
+    def list_snmp_accounts(request: Request, session=Depends(require_snmp_accounts)):
+        return JSONResponse(request.app.state.collector.account_inventory(), headers={"Cache-Control": "no-store"})
+
+    @app.post("/collectors/accounts/{code}/{field}/reveal")
+    def reveal_snmp_account(code: str, field: str, payload: DeviceCredentialRevealRequest, request: Request,
+                            session=Depends(require_snmp_accounts), api=Depends(get_services)):
+        verify_credential_session(api, session, payload)
+        try:
+            password = request.app.state.collector.account_secret(code, field)
+        except KeyError:
+            raise HTTPException(status_code=404, detail="Identifiant SNMP indisponible.") from None
+        return JSONResponse({"device_password": password}, headers={"Cache-Control": "no-store"})
+
+    register_collectors(app, require_role_manager_role, require_snmp_config, require_session)
 
     def require_user_manager_access(
         session=Depends(require_session),
@@ -9142,7 +9208,7 @@ def _register_admin_routes(app: FastAPI, get_services, require_session) -> None:
     def _validate_custom_service_conditional_rules(service: dict, values: dict) -> None:
         errors = validate_conditional_rules(list(service.get("validation_rules") or []), values)
         if errors:
-            raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=" ".join(errors))
+            raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=" ".join(errors))
 
     def _sync_custom_service_date_notification_tasks(api: ApiServices, *, service: dict, record: dict) -> None:
         rules = list(service.get("notification_rules") or [])
@@ -9516,6 +9582,10 @@ def _register_admin_routes(app: FastAPI, get_services, require_session) -> None:
         if normalized_code != "emails" and any(rule["trigger"]["type"] == "provider_creation_sent" for rule in payload.automation_rules):
             raise HTTPException(422, "Le déclencheur de création prestataire est réservé au module Emails.")
         _validate_custom_service_document_automation_rules(payload.tile_config, payload.automation_rules)
+        if "snmp_enabled" in payload.tile_config:
+            enabled = payload.tile_config["snmp_enabled"]
+            if type(enabled) is not bool or (enabled and _is_system_custom_service_code(api, normalized_code)):
+                raise HTTPException(status_code=422, detail="Configuration SNMP du module invalide.")
         if "record_mail" in payload.tile_config:
             try:
                 payload.tile_config["record_mail"] = validate_record_mail_config(api.logs, service_code=normalized_code, value=payload.tile_config["record_mail"])
@@ -11127,7 +11197,7 @@ def _register_admin_routes(app: FastAPI, get_services, require_session) -> None:
         except HTTPException:
             raise
         except ValueError as exc:
-            raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
+            raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)) from exc
         except Exception as exc:
             raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=f"Analyse du fichier impossible: {exc}") from exc
 
@@ -11136,7 +11206,7 @@ def _register_admin_routes(app: FastAPI, get_services, require_session) -> None:
         history_date_source_column = str(payload.history_date_source_column or "").strip()
         if bool(history_date_field_key) != bool(history_date_source_column):
             raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
                 detail="La date d'historique requiert un champ historise et une colonne du fichier.",
             )
         if history_date_field_key:
@@ -11146,7 +11216,7 @@ def _register_admin_routes(app: FastAPI, get_services, require_session) -> None:
             )
             if not history_field or not bool(history_field.get("track_history")):
                 raise HTTPException(
-                    status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                    status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
                     detail="Le champ choisi pour la date doit etre configure avec l'historique.",
                 )
             matched_history_column = next(
@@ -11155,7 +11225,7 @@ def _register_admin_routes(app: FastAPI, get_services, require_session) -> None:
             )
             if not matched_history_column:
                 raise HTTPException(
-                    status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                    status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
                     detail="La colonne de date d'historique est introuvable dans le fichier.",
                 )
             history_date_source_column = str(matched_history_column)
@@ -11212,7 +11282,7 @@ def _register_admin_routes(app: FastAPI, get_services, require_session) -> None:
         optionalized_field_keys = missing_keys if payload.make_missing_required_optional else set()
         if optionalized_field_keys:
             if _is_system_custom_service_code(api, normalized_service_code):
-                raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Les champs obligatoires d'un module systeme ne peuvent pas etre rendus optionnels par import.")
+                raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail="Les champs obligatoires d'un module systeme ne peuvent pas etre rendus optionnels par import.")
             require_custom_service_permission(api=api, session=session, service_code=normalized_service_code, permission="configure")
             effective_fields = [
                 {**field, "required": False} if str(field.get("field_key") or "") in optionalized_field_keys else field
@@ -11365,7 +11435,7 @@ def _register_admin_routes(app: FastAPI, get_services, require_session) -> None:
         if created_fields or optionalized_field_keys:
             if _is_system_custom_service_code(api, normalized_service_code):
                 raise HTTPException(
-                    status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                    status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
                     detail="Ce module systeme n'autorise pas la creation de nouveaux champs par import. Mappez les colonnes vers les champs existants.",
                 )
             require_custom_service_permission(api=api, session=session, service_code=normalized_service_code, permission="configure")
@@ -11732,16 +11802,16 @@ def _register_admin_routes(app: FastAPI, get_services, require_session) -> None:
                 and str(field.get("field_key") or "").strip().lower() not in {"device_login", "device_password", "password"}
             }
             if not match or match.group(1) not in sortable:
-                raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Tri invalide.")
+                raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail="Tri invalide.")
         normalized_direction = str(direction or "asc").strip().lower()
         if normalized_direction not in {"asc", "desc"}:
-            raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Direction de tri invalide.")
+            raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail="Direction de tri invalide.")
         try:
             requested_filters = json.loads(filters) if str(filters or "").strip() else {}
         except (TypeError, ValueError, json.JSONDecodeError) as exc:
-            raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Filtres rapides invalides.") from exc
+            raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail="Filtres rapides invalides.") from exc
         if not isinstance(requested_filters, dict):
-            raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Filtres rapides invalides.")
+            raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail="Filtres rapides invalides.")
         try:
             query_filters = normalize_record_query_filters(service, requested_filters)
         except ValueError as exc:
@@ -11758,7 +11828,7 @@ def _register_admin_routes(app: FastAPI, get_services, require_session) -> None:
                 direction=normalized_direction,
             )
         except ValueError as exc:
-            raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
+            raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)) from exc
         except Exception as exc:
             raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=f"Recherche des fiches impossible: {exc}") from exc
         page_items = list((page or {}).get("items") or [])
@@ -12200,10 +12270,7 @@ def _register_admin_routes(app: FastAPI, get_services, require_session) -> None:
         normalized_service_code = str(service.get("code") or service_code).strip().lower()
         include_credentials = can_view_custom_service_credentials(api=api, session=session, service_code=normalized_service_code)
         if normalized_service_code == TECHNICAL_ACCOUNTS_SERVICE_CODE:
-            raise HTTPException(
-                status_code=status.HTTP_409_CONFLICT,
-                detail="Les comptes techniques sont crees exclusivement par la synchronisation Active Directory.",
-            )
+            service_fields = _local_account_fields(service_fields, payload.values)
         relation_links = {
             str(relation_id or "").strip(): [str(record_id or "").strip() for record_id in list(record_ids or []) if str(record_id or "").strip()]
             for relation_id, record_ids in dict(payload.relation_links or {}).items()
@@ -12224,7 +12291,7 @@ def _register_admin_routes(app: FastAPI, get_services, require_session) -> None:
                 if not relation_links.get(str(relation.get("id") or "")):
                     label = str(relation.get("display_label") or relation.get("target_service_code") or "element lie").strip()
                     raise HTTPException(
-                        status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                        status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
                         detail=f"La relation obligatoire « {label} » doit etre renseignee avant la creation.",
                     )
         for relation_id, linked_ids in relation_links.items():
@@ -12244,7 +12311,7 @@ def _register_admin_routes(app: FastAPI, get_services, require_session) -> None:
             normalized_values, credential_password = _strip_custom_service_credential_password(normalized_values)
             normalized_children = normalize_child_rows([row.model_dump() for row in list(payload.children or [])])
         except ValueError as exc:
-            raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
+            raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)) from exc
         submitted_credential_keys = {CUSTOM_SERVICE_CREDENTIAL_LOGIN_KEY, CUSTOM_SERVICE_CREDENTIAL_PASSWORD_KEY, "login", "password"}
         if credentials_enabled and submitted_credential_keys.intersection(dict(payload.values or {})):
             require_custom_service_permission(api=api, session=session, service_code=normalized_service_code, permission="credentials_manage")
@@ -12254,7 +12321,7 @@ def _register_admin_routes(app: FastAPI, get_services, require_session) -> None:
         if str(service.get("code") or service_code).strip().lower() == "emails" and str(normalized_values.get("status") or "").strip().lower() == "a supprimer":
             if not _normalize_notification_due_at(str(payload.reminder_due_at or "")):
                 raise HTTPException(
-                    status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                    status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
                     detail="Date de rappel requise pour passer un Email a supprimer.",
                 )
         try:
@@ -12267,7 +12334,7 @@ def _register_admin_routes(app: FastAPI, get_services, require_session) -> None:
         except HTTPException:
             raise
         except ValueError as exc:
-            raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
+            raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)) from exc
         except Exception as exc:
             raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=f"Creation de la fiche impossible: {exc}") from exc
         if credentials_enabled and credential_password:
@@ -12354,7 +12421,32 @@ def _register_admin_routes(app: FastAPI, get_services, require_session) -> None:
     ) -> CustomServiceRecordResponse:
         return _update_service_record(service_code, record_id, payload, api, session)
 
-    def _update_service_record(service_code, record_id, payload, api, session, *, locked_service=None):
+    def apply_collector_patch(binding, original, changes):
+        api = app.state.services
+        require_role_manager_role(session=binding, api=api)
+        if binding.source == "device":
+            if binding.owner.lower() != "sa" and not any(
+                api.logs.subject_has_module_permission(subject=binding.owner, module_code=code, permission="update")
+                for code in ("network_equipment","monitoring")
+            ):
+                raise PermissionError
+            allowed = {f["field_key"] for f in api.logs.list_type_fields(binding.module)
+                       if f.get("field_kind") in {"text","textarea"}}
+            if set(changes) - allowed:
+                raise PermissionError
+            if not api.model.patch_device_custom_data(binding.module, binding.record_id, original, changes):
+                raise HTTPException(409, "Équipement modifié.")
+            return
+        if binding.source != "custom" or _is_system_custom_service_code(api, binding.module):
+            raise PermissionError
+        payload = CustomServiceRecordUpsertRequest(
+            values=changes, confirm_history_changes=True,
+            version_token=_custom_service_record_version_token(original))
+        return _update_service_record(binding.module, binding.record_id, payload, api, binding, collector=True)
+
+    app.state.collector_write = apply_collector_patch
+
+    def _update_service_record(service_code, record_id, payload, api, session, *, locked_service=None, collector=False):
         saver = getattr(api.logs, "save_custom_service_record", None)
         lister = getattr(api.logs, "list_custom_service_records", None)
         if not callable(saver) or not callable(lister):
@@ -12381,20 +12473,31 @@ def _register_admin_routes(app: FastAPI, get_services, require_session) -> None:
             resource_label=f"Fiche {record_id}",
         )
         service_fields = list(service.get("fields") or [])
-        if normalized_service_code.strip().lower() == TECHNICAL_ACCOUNTS_SERVICE_CODE:
-            submitted_guid = dict(payload.values or {}).get("ad_object_guid")
-            stored_guid = dict(existing.get("values") or {}).get("ad_object_guid")
-            if submitted_guid is not None and str(submitted_guid or "").strip() != str(stored_guid or "").strip():
+        if (normalized_service_code == TECHNICAL_ACCOUNTS_SERVICE_CODE
+                and not existing["values"].get("ad_object_guid")
+                and existing.get("sync_source_kind") != "active_directory"):
+            service_fields = _local_account_fields(service_fields, payload.values)
+        elif normalized_service_code == TECHNICAL_ACCOUNTS_SERVICE_CODE:
+            for key in _DIRECTORY_ACCOUNT_METADATA.intersection(payload.values):
+                if str(payload.values[key] or "") != str(existing["values"].get(key) or ""):
+                    raise HTTPException(409, "Les attributs synchronisés sont en lecture seule.")
+        editable_fields = []
+        for field in service_fields:
+            key = field["field_key"]
+            if not _is_system_custom_service_internal_field(normalized_service_code, key):
+                editable_fields.append(field)
+                continue
+            if key in payload.values and str(payload.values[key] or "").strip() != str(existing["values"].get(key) or "").strip():
                 raise HTTPException(
                     status_code=status.HTTP_409_CONFLICT,
                     detail="L'identifiant Active Directory est gere par la synchronisation et ne peut pas etre modifie.",
                 )
         try:
-            if audit:
-                normalized_values = validate_record_patch(fields=service_fields, existing=existing.get("values") or {},
+            if audit or collector or normalized_service_code == TECHNICAL_ACCOUNTS_SERVICE_CODE:
+                normalized_values = validate_record_patch(fields=editable_fields, existing=existing.get("values") or {},
                                                           changes=payload.values)
             else:
-                normalized_values = validate_record_values(fields=service_fields, values=dict(payload.values or {}), fill_defaults=False)
+                normalized_values = validate_record_values(fields=editable_fields, values=dict(payload.values or {}), fill_defaults=False)
             normalized_values.update(
                 _extract_custom_service_credential_values(
                     dict(payload.values or {}),
@@ -12408,7 +12511,7 @@ def _register_admin_routes(app: FastAPI, get_services, require_session) -> None:
             credential_password = credential_password or legacy_password
             normalized_children = normalize_child_rows([row.model_dump() for row in list(payload.children or [])])
         except ValueError as exc:
-            raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
+            raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)) from exc
         submitted_credential_keys = {CUSTOM_SERVICE_CREDENTIAL_LOGIN_KEY, CUSTOM_SERVICE_CREDENTIAL_PASSWORD_KEY, "login", "password"}
         if credentials_enabled and submitted_credential_keys.intersection(dict(payload.values or {})):
             require_custom_service_permission(api=api, session=session, service_code=normalized_service_code, permission="credentials_manage")
@@ -12451,7 +12554,7 @@ def _register_admin_routes(app: FastAPI, get_services, require_session) -> None:
         if normalized_service_code.strip().lower() == "emails" and new_status == "a supprimer" and old_status != "a supprimer":
             if not _normalize_notification_due_at(str(payload.reminder_due_at or "")):
                 raise HTTPException(
-                    status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                    status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
                     detail="Date de rappel requise pour passer un Email a supprimer.",
                 )
         completion = ""
@@ -12459,11 +12562,18 @@ def _register_admin_routes(app: FastAPI, get_services, require_session) -> None:
         if normalized_service_code == "emails" and not audit:
             completion = mail_completion_action(old_status, new_status)
         transaction = nullcontext(api.logs) if locked_service is not None else record_write_transaction(
-            api.logs, service=service, record_id=record_id, force=bool(audit or observations or completion))
+            api.logs, service=service, record_id=record_id, force=bool(audit or observations or completion or collector))
         with transaction as store:
             if store is None:
                 raise HTTPException(404, "Fiche introuvable.")
-            if store is not api.logs:
+            if collector:
+                current_service = store.get_custom_service(code=normalized_service_code)
+                writable = {f["field_key"] for f in current_service["fields"]
+                            if f.get("field_kind") in {"text", "decimal"} and not f.get("unique_value")}
+                if (set(payload.values) - writable or current_service.get("credentials_enabled")
+                        or current_service.get("fields") != service_fields):
+                    raise PermissionError
+            if store is not api.logs or collector:
                 current, = store.list_custom_service_records(service_code=normalized_service_code, record_id=record_id)
                 _assert_version_token(expected=_custom_service_record_version_token(current),
                                       received=str(payload.version_token or ""), resource_label=f"Fiche {record_id}")
@@ -12478,22 +12588,24 @@ def _register_admin_routes(app: FastAPI, get_services, require_session) -> None:
                 row = store.save_custom_service_record(
                     service_code=normalized_service_code,
                     values=merged_values,
-                    children=existing.get("children", []) if audit else normalized_children,
+                    children=existing.get("children", []) if audit or collector else normalized_children,
                     record_id=str(record_id or ""),
-                    change_source="audit" if audit else "manual",
+                    change_source="snmp" if collector else ("audit" if audit else "manual"),
                     record_history=not skip_history_changes,
                     changed_by=session.subject,
                     history_changed_at=str(payload.history_changed_at or ""),
                     **history_options,
                 )
             except ValueError as exc:
-                raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
+                raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)) from exc
             changed_key = next((str(event.get("field_key") or "") for event in history_events if str(event.get("old_value") or "") != str(event.get("new_value") or "")), "")
             if not changed_key and observations:
                 changed_key = next((key for key in observations if existing["values"].get(key) != merged_values.get(key)), "")
             row = _execute_custom_service_automation_event(
                 store, service=service, record=row,
-                event={"type": "field_changed" if changed_key else "record_updated", "field_key": changed_key, "source": "audit" if audit else "manual", "updated_at": str(row.get("updated_at") or "")},
+                event={"type": "synchronization_completed" if collector else ("field_changed" if changed_key else "record_updated"),
+                       "field_key": changed_key, "source": "snmp" if collector else ("audit" if audit else "manual"),
+                       "updated_at": str(row.get("updated_at") or "")},
                 old_values=dict(existing.get("values") or {}), actor=session.subject,
                 authorize=lambda code, permission: require_custom_service_permission(api=api, session=session, service_code=code, permission=permission),
             )
@@ -12571,9 +12683,7 @@ def _register_admin_routes(app: FastAPI, get_services, require_session) -> None:
         require_custom_service_permission(api=api, session=session, service_code=str(service.get("code") or service_code), permission="credentials_view")
         if not bool(service.get("credentials_enabled", False)):
             raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Ce service ne gere pas les mots de passe.")
-        subject = str(getattr(session, "subject", "") or "").strip()
-        if not api.auth.verify_user_password(subject, str(payload.session_password or "")):
-            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Mot de passe de session invalide.")
+        verify_credential_session(api, session, payload)
         rows = lister(service_code=str(service.get("code") or service_code))
         row = next((item for item in list(rows or []) if str(item.get("id") or "") == str(record_id or "")), None)
         if row is None:

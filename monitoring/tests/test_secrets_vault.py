@@ -112,3 +112,32 @@ def test_switch_web_migration_preserves_existing_values_and_runs_once(monkeypatc
     service.set_access_credentials(dtype="switch", device_id="two", access="web", login="existant", password="secret")
     service._migrate_switch_web_credentials(device_id="two", login="ancien", password="ancien-secret")
     assert service.get_access_credentials(dtype="switch", device_id="two", access="web") == {"login": "existant", "password": "secret"}
+
+
+def test_shared_credentials_reuse_encrypted_entries_without_legacy_fallback(tmp_path, monkeypatch):
+    from monitoring.config.settings_secrets import read_credential_fields, store_credential_fields
+    from monitoring.services.collector_service import Collector
+    monkeypatch.setattr(settings, "CONFIG_FILE", tmp_path / "settings.json")
+    monkeypatch.setenv("NMP_SECRETS_DIR", str(tmp_path))
+    vault = ApplicationSecretsVault(tmp_path)
+    vault.set_or_delete("collector-existing", '{"code":"nas","username":"fixture"}')
+    before = vault.data_path.read_bytes()
+    collector = Collector(None)
+    assert read_credential_fields(collector.secrets, "collector-existing")["username"] == "fixture"
+    assert vault.data_path.read_bytes() == before
+    shared = settings._secrets_store(legacy=False)
+    store_credential_fields(shared, "test-entry", {"login":"test", "password":"fixture"})
+    assert read_credential_fields(collector.secrets, "test-entry")["login"] == "test"
+    assert collector.secrets.get_password("missing") == ""
+    store_credential_fields(collector.secrets, "test-entry", {})
+    assert shared.get_password("test-entry") == ""
+
+
+def test_shared_credentials_reject_invalid_data_and_failed_writes():
+    from types import SimpleNamespace
+    from monitoring.config.settings_secrets import read_credential_fields, store_credential_fields
+    store = SimpleNamespace(get_password=lambda key: "[]", set_or_delete_password=lambda key, value: None)
+    with pytest.raises(ValueError):
+        read_credential_fields(store, "broken")
+    with pytest.raises(RuntimeError):
+        store_credential_fields(store, "broken", {"password": "fixture"})

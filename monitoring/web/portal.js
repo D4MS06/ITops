@@ -1790,7 +1790,7 @@ function activeModuleDataMenuEntries(context = activeModuleMenuContext()) {
     const service = findNoCodeService(context.serviceCode || context.code) || context;
     const labels = noCodeServiceActionLabels(service);
     const entries = [{ label: labels.refresh, compactLabel:"Actualiser", action: "menu:active-module:refresh" }];
-    if (noCodeServiceAllowsManualRecordCreation(service) && hasNoCodeServicePermission(service?.code || "", "create")) entries.push({ label: labels.add, action: "menu:active-module:data:add" });
+    if (hasNoCodeServicePermission(service?.code || "", "create")) entries.push({ label: labels.add, action: "menu:active-module:data:add" });
     const transfers = noCodeRecordsTransferEntries(service, {workspace:true});
     if (transfers.length) entries.push({label:"Importer / Exporter",items:transfers});
     entries.push({ label: labels.duplicates, action: "menu:active-module:data:duplicates" });
@@ -2332,6 +2332,8 @@ function topMenuDefinitions({moduleContext = null} = {}) {
         return Boolean(row?.granted) && (code === "users_admin" || code === "admin");
     });
     const canManageRoles = hasGlobalAdminRole();
+    const canConfigureSnmp = canManageRoles || (state.moduleAccess || []).some(
+        row => row.code === "snmp" && row.granted && row.permissions?.includes("configure"));
     const moduleBuilder = (state.moduleAccess || []).find((row) => String(row?.code || "").toLowerCase() === "module_builder");
     const canManageServices = canManageRoles || Boolean(moduleBuilder?.granted && moduleBuilder?.permissions?.includes("create"))
         || (state.portalModules || []).some((row) => {
@@ -2397,9 +2399,10 @@ function topMenuDefinitions({moduleContext = null} = {}) {
         },
         {
             label: "Synchronisation",
-            disabled: !canManageRoles,
+            disabled: !canManageRoles && !canConfigureSnmp,
             items: [
-                { label: "Active Directory...", action: "menu:sync:active-directory" },
+                ...(canManageRoles ? [{ label: "Active Directory...", action: "menu:sync:active-directory" }] : []),
+                ...(canConfigureSnmp ? [{ label: "SNMP", action: "menu:sync:snmp" }] : []),
             ],
         },
         {
@@ -10703,6 +10706,7 @@ async function loadPortalModules(options = {}) {
             monitoringPromise,editor.prepare(),ensurePortalPageShell().navigation.refreshPreferences().catch(()=>{})]);
         if(!current())return [];
         state.moduleAccess=modules;state.moduleAccessLoaded=true;
+        await globalThis.NMPCollectors?.loadTargets();
         portalModuleLoad=null;
         renderModuleCards(modules);
         scheduleMonitoringPrewarm(modules);
@@ -12749,6 +12753,10 @@ function syncNoCodeServiceEditorFromForm(form = document.getElementById("modal-s
     if (editor.is_technical) {
         editor.is_active = true;
     }
+    const snmpInput = form.querySelector('[name="service_snmp_enabled"]');
+    if (snmpInput instanceof HTMLInputElement) {
+        editor.tile_config = {...editor.tile_config, snmp_enabled:snmpInput.checked};
+    }
     const credentialsInput = form.querySelector('[name="service_credentials_enabled"]');
     if (credentialsInput instanceof HTMLInputElement) {
         editor.credentials_enabled = credentialsInput.checked;
@@ -13252,6 +13260,9 @@ function buildNoCodeServiceIdentityStepMarkup(editor) {
                     ]})}
                     ${section({title:"Fiches et tuile",fields:[
                         toggle("service_credentials_enabled","Identifiants login et mot de passe",Boolean(editor.credentials_enabled)),
+                        isSystemNoCodeService(editor) || editor.code==="technical_accounts" ? "" :
+                            toggle("service_snmp_enabled","Activer la collecte SNMP",editor.tile_config?.snmp_enabled===true,
+                                "Permet de configurer la collecte sur les fiches enregistrées de ce module. Chaque adresse doit être approuvée."),
                         toggle("service_tile_show_count","Afficher le nombre de fiches sur la tuile",editor.tile_config?.show_count !== false),
                     ]})}
                     ${section({title:"Cartographie",fields:[
@@ -16335,7 +16346,11 @@ async function persistNoCodeServiceFieldConfiguration(editor) {
 
 const NO_CODE_SYSTEM_INVENTORY_COLUMNS = Object.freeze({
     technical_accounts: Object.freeze([
-        Object.freeze({ key: "credential:login", label: "Compte", kind: "text" }),
+        Object.freeze({ key: "field:account_name", label: "Compte", kind: "text", field_key:"account_name" }),
+        Object.freeze({ key: "credential:origin", label: "Origine", kind: "text" }),
+        Object.freeze({ key: "credential:protocol", label: "Type d’identifiant", kind: "text" }),
+        Object.freeze({ key: "credential:login", label: "Utilisateur", kind: "text" }),
+        Object.freeze({ key: "credential:systems", label: "OS associés", kind: "text" }),
         Object.freeze({ key: "credential:password", label: "Mot de passe", kind: "password" }),
         Object.freeze({ key: "field:description", label: "Description", kind: "text", field_key: "description" }),
     ]),
@@ -16351,15 +16366,20 @@ function noCodeSystemInventoryColumns(service) {
     return Array.isArray(definition) ? definition.map((column) => ({ ...column })) : [];
 }
 
+const DIRECTORY_ACCOUNT_FIELDS = new Set(["display_name","upn","status_ad","ou_ad_dn","last_changed"]);
+
+function accountOrigin(values) {
+    return values?.ad_object_guid ? "Active Directory" : "Local ITops";
+}
+
 function noCodeRecordEditorFields(service) {
     const serviceCode = String(service?.code || "").trim().toLowerCase();
     const internalFields = new Set(NO_CODE_SYSTEM_RECORD_INTERNAL_FIELDS[serviceCode] || []);
     return noCodeCustomServiceFields(service)
-        .filter((field) => !internalFields.has(String(field?.field_key || "").trim()));
-}
-
-function noCodeServiceAllowsManualRecordCreation(service) {
-    return String(service?.code || "").trim().toLowerCase() !== "technical_accounts";
+        .filter((field) => !internalFields.has(String(field?.field_key || "").trim()))
+        .filter(field=>serviceCode!=="technical_accounts" || !DIRECTORY_ACCOUNT_FIELDS.has(field.field_key))
+        .map(field=>serviceCode==="technical_accounts" && field.field_key==="description"
+            ? {...field,label:"Description"} : field);
 }
 
 function noCodeRecordColumns(service) {
@@ -16440,6 +16460,14 @@ function noCodeRecordColumnValue(row, column) {
     const key = String(column?.key || "");
     if (key === "record_id") {
         return String(row?.id || "");
+    }
+    const identity=row?.technicalIdentity;
+    if (key==="credential:origin") return accountOrigin(row.values);
+    if (key==="credential:protocol") return identity?.protocol||"—";
+    if (key==="credential:systems") return identity?.systems||"—";
+    if (identity && identity.version!=="standard") {
+        if (key==="credential:login") return identity.username||"—";
+        if (key==="credential:password") return identity.version?"••••••••":"—";
     }
     if (key === "credential:login") {
         return noCodeCredentialValueFromMap(row?.values || {}, "login");
@@ -19680,14 +19708,21 @@ function buildNoCodeRecordsBatchToolbarMarkup(context) {
     `;
 }
 
+function noCodeSnmpEnabled(service) {
+    return service?.tile_config?.snmp_enabled===true && service.code!=="technical_accounts" && !isSystemNoCodeService(service);
+}
+
 function noCodeRecordRowActions(context, row) {
     const code = context?.service?.code || "";
     const update = hasNoCodeServicePermission(code, "update");
     const quoteLocked = code === "demandes_de_devis" && (row?.values?.date_envoi || !["Brouillon", "À valider"].includes(row?.values?.statut));
     return [
-        ...(Boolean(context?.service?.credentials_enabled) && hasNoCodeServicePermission(code, "credentials_view") && noCodeRecordHasStoredCredentialPassword(row)
+        ...(code==="technical_accounts" && row.technicalIdentity && row.technicalIdentity.version!=="standard"
+            ? window.NMPCollectors.secretActions(row.technicalIdentity)
+            : Boolean(context?.service?.credentials_enabled) && hasNoCodeServicePermission(code, "credentials_view") && noCodeRecordHasStoredCredentialPassword(row)
             ? [{ id: "credential-reveal", iconHtml: "&#128065;", title: "Afficher le mot de passe stocke" }] : []),
         { id: "edit", icon: update ? "edit" : "open", title: update ? "Modifier" : "Consulter" },
+        ...(noCodeSnmpEnabled(context.service) ? globalThis.NMPCollectors?.detailActions([row],code) || [] : []),
         ...(quoteLocked ? (row?.values?.statut !== "Annulée" && update ? [{ id: "cancel-quote", icon: "close", title: "Annuler la demande" }] : [])
             : hasNoCodeServicePermission(code, "delete") ? [{ id: "delete", icon: "delete", title: "Supprimer", danger: true }] : []),
     ];
@@ -19704,12 +19739,17 @@ function noCodeRecordBatchActions(context, rows) {
         : [];
     const allowDelete = hasNoCodeServicePermission(code, "delete") && (code !== "demandes_de_devis" || rows.every(row =>
         !row?.values?.date_envoi && ["Brouillon", "À valider"].includes(row?.values?.statut)));
-    return [...(update ? [...fieldActions, ...relationActions] : []), ...(allowDelete ? [{ id: "delete", label: "Supprimer la sélection", danger: true }] : [])];
+    return [...(noCodeSnmpEnabled(context.service) ? globalThis.NMPCollectors?.actions(rows,code) || [] : []), ...(update ? [...fieldActions, ...relationActions] : []), ...(allowDelete ? [{ id: "delete", label: "Supprimer la sélection", danger: true }] : [])];
 }
 
 async function handleNoCodeRecordTreeAction(context, actionId, rows = []) {
+    if (actionId === "snmp:details") return window.NMPCollectors.details(rows[0],context.service.code);
+    if (actionId === "snmp:refresh") return window.NMPCollectors.refresh(rows,context.service.code);
     const action = String(actionId || "");
     if (action === "edit" && rows[0]) return openNoCodeRecordEditor(rows[0]);
+    if (action.startsWith("credential:") && rows[0]?.technicalIdentity?.id && canViewTechnicalSnmp(context.service)) {
+        return revealSnmpSecret(rows[0].technicalIdentity.id,action.slice("credential:".length),document.getElementById("service-records-body"));
+    }
     if (action === "credential-reveal" && rows[0]) {
         const payload = await revealNoCodeRecordCredentialPassword({ serviceCode: context?.service?.code, recordId: rows[0].id });
         if (payload && !state.noCodeRecordEditor) await showRevealedCredentialPassword(payload.device_password);
@@ -20910,6 +20950,11 @@ function buildNoCodeDuplicateAnalysisMarkup(context, result = null, batchOutcome
         </section>`;
 }
 
+function canViewTechnicalSnmp(service) {
+    return service?.code === "technical_accounts" && hasGlobalAdminRole()
+        && hasNoCodeServicePermission(service.code, "credentials_view");
+}
+
 function buildNoCodeRecordsModalMarkup(context) {
     const service = context?.service || null;
     const serviceLabel = String(service?.label || service?.code || "").trim();
@@ -20918,8 +20963,7 @@ function buildNoCodeRecordsModalMarkup(context) {
     const quickFilters = buildNoCodeRecordsQuickFiltersMarkup(context);
     const batchToolbar = buildNoCodeRecordsBatchToolbarMarkup(context);
     const isEmailService = String(service?.code || "").trim().toLowerCase() === "emails";
-    const allowManualRecordCreation = noCodeServiceAllowsManualRecordCreation(service);
-    const canCreateManualRecord = allowManualRecordCreation && hasNoCodeServicePermission(service?.code || "", "create");
+    const canCreateManualRecord = hasNoCodeServicePermission(service?.code || "", "create");
     return buildTreeSectionMarkup({
         title: `Inventaire ${serviceLabel || "Service"}`,
         description: context.navigationLabel ? `Vue ${context.navigationLabel} — filtres d’ouverture propres à cette entité, modifiables dans cet inventaire.` : "",
@@ -23036,6 +23080,16 @@ function buildNoCodeRecordEditorMarkup() {
         return "";
     }
     const service = context.service;
+    const technical=service.code==="technical_accounts";
+    const directory=technical && Boolean(editor.values?.ad_object_guid);
+    const originMarkup=technical ? window.NMPSharedUi.createFieldMarkup({
+        key:"account_origin",label:"Origine",value:accountOrigin(editor.values),readOnly:true,disabled:true
+    }) : "";
+    const directoryMarkup=directory ? '<details class="modal-section"><summary>Active Directory</summary>'+
+        window.NMPSharedUi.formControls.createFormSectionMarkup({title:"Données synchronisées",columns:2,
+            fields:noCodeCustomServiceFields(service).filter(f=>DIRECTORY_ACCOUNT_FIELDS.has(f.field_key)).map(f=>
+                window.NMPSharedUi.createFieldMarkup({key:"directory_"+f.field_key,label:f.label,
+                    value:editor.values[f.field_key]||"—",readOnly:true,disabled:true}))})+"</details>" : "";
     const fields = noCodeRecordEditorFields(service);
     const formLayout = noCodeRecordFormLayout(service);
     const hiddenOnCreate = new Set(Array.isArray(formLayout.create_hidden_field_keys) ? formLayout.create_hidden_field_keys : []);
@@ -23199,19 +23253,25 @@ function buildNoCodeRecordEditorMarkup() {
         : "";
     return `
         <form data-shared-form-readonly="${!canEditRecord}" data-shared-readonly-selector="[name^=record_field_]" id="modal-service-record-form" class="modal-form ${formLayout.single_column ? "no-code-record-form-single-column" : ""}" data-record-id="${escapeHtml(String(editor.recordId || ""))}">
+            ${editor.recordId && noCodeSnmpEnabled(service) ? globalThis.NMPCollectors?.markup("custom", service.code, editor.recordId,
+                service.fields?.find(field=>field.field_kind==="ip")?.field_key || "ip") || "" : ""}
             ${window.NMPDatabaseMaintenance.reminderMarkup(reminder, highlightedLabel)}
             <section class="modal-section">
                 <h3>${escapeHtml(editor.mode === "edit" ? `Modifier — ${noCodeRecordEditorEntityLabel(service)}` : `Creer — ${noCodeRecordEditorEntityLabel(service)}`)}</h3>
                 <div class="modal-settings-grid">
                     ${fieldMarkup}
+                    ${originMarkup}
                     ${relationSelectorMarkup}
                 </div>
                 ${remoteAccessUrl ? `<p><a class="toolbar-btn" href="${escapeHtml(remoteAccessUrl)}" target="_blank" rel="noopener noreferrer">${escapeHtml(remoteAccessLabel)}</a></p>` : ""}
             </section>
+            ${directoryMarkup}
             ${credentialsEnabled ? `
                 <section class="modal-section">
                     <h3>${isEmailService ? "Mot de passe" : "Identifiants"}</h3>
-                    <div class="modal-settings-grid">
+                    ${!directory && canViewTechnicalSnmp(service) ?
+                        `<itops-technical-identity data-record="${escapeHtml(editor.recordId||"")}" data-edit="${canManageCredentials && canEditRecord && hasNoCodeServicePermission(service.code,"update")}">Chargement…</itops-technical-identity>` : ""}
+                    <div class="modal-settings-grid" data-standard-credentials>
                         ${isEmailService ? "" : `<label class="field">
                             <span>Login</span>
                             <input name="record_credential_login" type="text" value="${escapeHtml(credentialLogin)}" autocomplete="off" ${canManageCredentials ? "" : "disabled"}>
@@ -23609,6 +23669,9 @@ async function fetchNoCodeServiceRecordsPage(serviceCode, options = {}) {
         ? fetchDirectoryRelationEntityRecordsPage(systemEntity, options)
         : fetchCustomServiceRecordsPage(normalizedCode, options);
     const resolved = await page;
+    if (normalizedCode==="technical_accounts" && canViewTechnicalSnmp({code:normalizedCode}) && resolved?.items?.length) {
+        await window.NMPCollectors.enrichAccounts(resolved.items,requestJson);
+    }
     // "Actif uniquement" est une contrainte propre a l'annuaire des Agents.
     // Les autres modules peuvent employer librement un champ Statut (par
     // exemple "En service" pour un Copieur) : ce n'est pas un indicateur
@@ -24424,6 +24487,28 @@ function openNoCodeRecordEditor(record = null, options = {}) {
     }, 0);
 }
 
+async function revealSnmpSecret(code,field,host) {
+    const subject=state.sessionSubject;
+    try {
+        const value=await requestStoredCredential("/collectors/accounts/"+encodeURIComponent(code)+"/"+encodeURIComponent(field)+"/reveal");
+        if (value?.device_password && host?.isConnected && state.sessionSubject===subject) {
+            await window.NMPSharedUi.credentialDialogs.showPassword(value.device_password);
+        }
+    } catch(error) { window.NMPSharedUi.dialogs.reportActionError(error); }
+}
+
+function requestStoredCredential(path) {
+    return window.NMPSharedUi.credentialDialogs.requestWithSessionPassword({
+        initialPassword: isCredentialRevealSessionUnlocked() ? state.credentialRevealSessionPassword : "",
+        onInvalid: clearCredentialRevealState,
+        onSuccess: applyCredentialRevealSessionPassword,
+        request: sessionPassword => requestJson(path, {
+            method: "POST",
+            body: JSON.stringify({session_password:sessionPassword}),
+        }),
+    });
+}
+
 async function revealNoCodeRecordCredentialPassword({ serviceCode = "", recordId = "" } = {}) {
     const normalizedServiceCode = normalizeNoCodeText(serviceCode).toLowerCase();
     const normalizedRecordId = String(recordId || "").trim();
@@ -24438,15 +24523,7 @@ async function revealNoCodeRecordCredentialPassword({ serviceCode = "", recordId
         feedback.textContent = "Verification en cours...";
     }
     try {
-        const payload = await window.NMPSharedUi.credentialDialogs.requestWithSessionPassword({
-            initialPassword: isCredentialRevealSessionUnlocked() ? state.credentialRevealSessionPassword : "",
-            onInvalid: clearCredentialRevealState,
-            onSuccess: applyCredentialRevealSessionPassword,
-            request: (sessionPassword) => requestJson(`/admin/custom-services/${encodeURIComponent(normalizedServiceCode)}/records/${encodeURIComponent(normalizedRecordId)}/credentials/reveal`, {
-                method: "POST",
-                body: JSON.stringify({ session_password: sessionPassword }),
-            }),
-        });
+        const payload = await requestStoredCredential(`/admin/custom-services/${encodeURIComponent(normalizedServiceCode)}/records/${encodeURIComponent(normalizedRecordId)}/credentials/reveal`);
         if (!payload) { if (feedback) feedback.textContent = "Affichage du mot de passe annulé."; return null; }
         const password = String(payload?.device_password || "");
         state.revealedNoCodeRecordPasswords[noCodeRecordCredentialKey(normalizedServiceCode, normalizedRecordId)] = password;
@@ -27418,7 +27495,10 @@ async function handleNoCodeModalSubmit(form) {
                 throw new Error("Le contexte de creation de la fiche est indisponible. Fermez puis rouvrez le module.");
             }
             let service = context.service;
-            const fields = noCodeCustomServiceFields(service);
+            const fields = noCodeRecordEditorFields(service);
+            const identity=form.querySelector("itops-technical-identity");
+            const saveIdentity=await identity?.prepare();
+            if(saveIdentity===false) return true;
             const formData = new window.FormData(form);
             const values = {};
             const relationSelections = readNoCodeRecordRelationSelectionsFromDom();
@@ -27439,7 +27519,7 @@ async function handleNoCodeModalSubmit(form) {
             }
                 values[key] = normalizedDate;
             }
-            if (Boolean(service?.credentials_enabled)) {
+            if (Boolean(service?.credentials_enabled) && (!identity || identity.version==="standard")) {
             if (String(service?.code || "").trim().toLowerCase() !== "emails") {
                 values[NO_CODE_CREDENTIAL_LOGIN_KEY] = normalizeNoCodeText(formData.get("record_credential_login"));
             }
@@ -27510,6 +27590,13 @@ async function handleNoCodeModalSubmit(form) {
                 savedRecord = await saveRecord();
             }
             const savedRecordId = String(savedRecord?.id || editor.recordId || "").trim();
+            if(saveIdentity) {
+                try { await saveIdentity(savedRecordId); }
+                catch(error) {
+                    if(editor.mode==="create" && savedRecordId) openNoCodeRecordEditor(savedRecord);
+                    throw Error("Fiche enregistrée, identifiants SNMP inchangés. "+error.message);
+                }
+            }
             let relationResult = { created: 0, deleted: 0 };
             if (savedRecordId) {
                 relationResult = await syncNoCodeRecordRelationSelections({
@@ -27914,6 +28001,10 @@ topMenuPanel.addEventListener("click", async (event) => {
         }
         if (action === "menu:passwords") {
             await openPasswordInventory();
+            return;
+        }
+        if (action === "menu:sync:snmp") {
+            await openConfigurationWorkspace("Synchronisation · SNMP", window.NMPCollectors.mount);
             return;
         }
         if (action === "menu:sync:active-directory") {

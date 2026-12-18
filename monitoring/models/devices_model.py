@@ -254,6 +254,18 @@ class DevicesModel:
         self._notify_observers()
         return result.device_id
 
+    def patch_device_custom_data(self, device_type, device_id, original, changes):
+        """Apply a partial field update only while the original inventory row is current."""
+        with self._lock:
+            row = self.get_device_row(device_type, device_id)
+            if row is None or row != original:
+                return False
+            device = self._state.device(device_type, device_id)
+            if not self._device_service.patch_custom_data(device_type, device_id, device, original, changes):
+                return False
+        self._notify_observers()
+        return True
+
     def update_device(
         self,
         device_type: str,

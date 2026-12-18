@@ -30,8 +30,12 @@ Les fichiers de configuration possedent un stockage specialise. Les modules no-c
 
 ## Collecte et integrations
 
-Les synchronisations Active Directory sont presentes dans les settings et services d'annuaire. Le collecteur universel SNMPv3 reste un projet documente, non un composant runtime confirme. Voir [modules/collector_snmp.md](modules/collector_snmp.md).
+Le menu Synchronisation propose Active Directory et SNMP avec des configurations indépendantes. Le collecteur SNMP est suspendu par défaut et sa recette matérielle reste à effectuer. Voir [modules/collector_snmp.md](modules/collector_snmp.md).
 
 ## Exploitation
 
-Le reverse proxy Caddy est documente pour les deploiements Windows et Linux dans [caddy_reverse_proxy.md](caddy_reverse_proxy.md). Les contraintes d'installation et de lancement sont conservees dans le README.
+ITops est une application entièrement web hébergée sous Linux. Le reverse proxy Caddy optionnel est documenté dans [caddy_reverse_proxy.md](caddy_reverse_proxy.md). Les contraintes d'installation et de lancement sont conservees dans le README.
+
+Le nettoyage du 18 décembre 2026 a retiré l’installateur de bureau, le téléchargeur de mises à jour et les utilitaires natifs de glisser-déposer et d’élévation. La configuration historique et le coffre restent compatibles. L’export du certificat Caddy utilise les fichiers du serveur. L’ancienne méthode Python `DeviceActionService.run_action` subsiste dans `monitoring/services/device_actions_service.py` sans appel identifié depuis le portail. Pour les accès distants, conserver les actions web existantes.
+
+Après retrait des tests spécifiques à la distribution de bureau, 792 tests Python et 196 tests JavaScript ont réussi. Le contrôle de démarrage web utilise une base jetable et vérifie `/health` et le chargement du JavaScript SNMP. Ces essais locaux ne couvrent pas le démarrage sous systemd sur un hôte Debian réel.

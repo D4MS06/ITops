@@ -98,11 +98,12 @@ def _resolve_keyring():
     return _KEYRING_IMPL
 
 
-def _secrets_store() -> SettingsSecretsStore:
+def _secrets_store(*, vault=None, legacy=True, vault_directory=None) -> SettingsSecretsStore:
     return SettingsSecretsStore(
-        keyring_impl=_resolve_keyring(),
+        keyring_impl=_resolve_keyring() if legacy else None,
         service_name=KEYRING_SERVICE,
-        vault_directory=CONFIG_FILE.parent,
+        vault_directory=vault_directory or CONFIG_FILE.parent,
+        vault=vault,
     )
 
 

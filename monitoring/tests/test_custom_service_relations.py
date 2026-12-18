@@ -445,7 +445,9 @@ class _FakeCursor:
         normalized = " ".join(str(sql).split())
         self.conn.statements.append(normalized)
         self.conn.params.append(params)
-        if "INFORMATION_SCHEMA.COLUMNS" in str(sql):
+        if "collector_state" in normalized:
+            self.conn.fetchone_value = None
+        elif "INFORMATION_SCHEMA.COLUMNS" in str(sql):
             table_name = str((params or ["", ""])[1])
             column_name = str((params or ["", "", ""])[2])
             self.conn.fetchone_value = 1 if (table_name, column_name) in self.conn.existing_columns else 0
@@ -470,6 +472,8 @@ class _FakeCursor:
         self.lastrowid = self.conn.lastrowid
 
     def fetchone(self):
+        if self.conn.statements[-1].startswith("SELECT payload,revision FROM collector_state"):
+            return ("{}", 0)
         return (self.conn.fetchone_value,)
 
     def fetchall(self):
@@ -1129,7 +1133,9 @@ def test_delete_custom_service_cleans_incoming_outgoing_relations_and_links():
     deleted = manager.delete_custom_service(code="copieurs")
 
     assert deleted == 1
-    assert conn.params[:6] == [
+    operations = [(sql, params) for sql, params in zip(conn.statements, conn.params)
+                  if "collector_state" not in sql]
+    assert [params for _, params in operations[:6]] == [
         ("copieurs", "copieurs"),
         ("copieurs", "copieurs"),
         ("copieurs",),
@@ -1141,7 +1147,7 @@ def test_delete_custom_service_cleans_incoming_outgoing_relations_and_links():
     assert "custom_service_record_history" in conn.statements[1]
     assert "custom_service_relations" in conn.statements[3]
     assert "DELETE FROM custom_service_records" in conn.statements[4]
-    assert "DELETE FROM custom_services" in conn.statements[5]
+    assert "DELETE FROM custom_services" in operations[5][0]
 
 
 def test_delete_local_custom_record_cleans_relation_links(monkeypatch):

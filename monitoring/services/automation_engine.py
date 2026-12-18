@@ -250,6 +250,19 @@ class AutomationResult:
     error: str = ""
 
 
+def threshold_transition(previous, value, *, below, recovery, consecutive=2):
+    """Evaluate one observation with hysteresis using the shared threshold contract."""
+    active = bool(previous.get("active"))
+    trigger = dict(type="threshold", field_key="sample",
+                   operator="greater_or_equal" if active else "less_than",
+                   value=recovery if active else below)
+    match = trigger_matches(trigger, {"type":"synchronization_completed"}, {"sample":str(value)}, {})
+    count = previous.get("count",0) + 1 if match else 0
+    if count >= (1 if active else consecutive):
+        return dict(active=not active, count=0, transition="recovery" if active else "alert")
+    return dict(active=active, count=count, transition="")
+
+
 def execute_rules(rules: list[dict], *, event: dict, values: dict, old_values: dict | None = None, apply_action: Callable[[dict], None] | None = None, today: date | None = None, atomic: bool = False) -> list[AutomationResult]:
     """Evaluate rules once. Callers persist mutations and own transaction scope.
 

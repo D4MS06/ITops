@@ -164,11 +164,13 @@
                 width,
             });
             const root = modal?.body;
+            window.NMPCollectors?.attach(root, "device", typeCode, id);
             const form = root?.querySelector?.(`#${formId}`);
             if (!form || typeof form.addEventListener !== "function") {
                 throw new Error("Le formulaire d'équipement est indisponible.");
             }
 
+            const snmp = await window.NMPCollectors?.deviceMode?.(form,typeCode,id,current);
             const credentials = await mountCredentials({
                 form, schema, getCurrent: () => current, typeCode, id, feedbackId,
                 onCredentialsSaved: async () => onSaved?.(await repository.load(typeCode, id, requestOptions), current),
@@ -184,6 +186,7 @@
                 if (name !== "device_subtype") return;
                 current = { ...current, ...editor.payload(form, current), action_double_click: "" };
                 editor.refreshFields(form, current, schema, { passwordRevealEnabled: typeof onRevealPassword === "function" });
+                snmp?.render();
                 credentials.render();
             });
             if (typeof onRemoteAction === "function") {
@@ -214,6 +217,7 @@
             window.NMPSharedUi.formControls.createController({ form, feedback: form.querySelector(`#${feedbackId}`), normalizeErrorMessage,
                 onSubmit: async () => {
                     const saved = await workflow.updateDevice(typeCode, id, editor.payload(form, current), { errorPresentation: "inline" });
+                    await snmp?.save(id);
                     await onSaved?.(saved, current);
                     modal?.close?.("saved");
                 },
@@ -249,6 +253,7 @@
             let drafts = new Map();
             draftsByType.set(current.device_type, drafts);
             let createdDevice = null;
+            let draftMode;
             function draftItems() {
                 return Array.from(drafts, ([access, values]) => ({
                     access, login: values.login, has_password: Boolean(values.password),
@@ -280,6 +285,7 @@
                 if (!form || typeof form.addEventListener !== "function") {
                     throw new Error("Le formulaire d'équipement est indisponible.");
                 }
+                const snmp = await window.NMPCollectors?.deviceMode?.(form,current.device_type,"",current,draftMode);
                 const credentialsEnabled = ["device_login", "device_password"].every((key) =>
                     (schema.fields || []).some((field) => field.field_key === key));
                 const credentials = credentialsEnabled ? await mountCredentials({
@@ -295,6 +301,7 @@
                         return;
                     }
                     if (!["device_type", "device_subtype"].includes(field)) return;
+                    draftMode=snmp?.value;
                     const nextType = field === "device_type"
                         ? text(event.target.value)
                         : text(form.querySelector('[name="device_type"]')?.value || current.device_type);
@@ -325,6 +332,7 @@
                             await repository.saveAccessCredentials(createdDevice.device_type, createdDevice.id, access, values, { errorPresentation: "inline" });
                             drafts.delete(access);
                         }
+                        await snmp?.save(createdDevice.id);
                         await onSaved?.(createdDevice, current);
                         draftsByType.clear();
                         modal?.close?.("saved");

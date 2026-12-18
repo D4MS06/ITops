@@ -1,16 +1,17 @@
 from __future__ import annotations
 
+import json
 import threading
 
 from monitoring.config.secrets_vault import ApplicationSecretsVault
 
 
 class SettingsSecretsStore:
-    def __init__(self, *, keyring_impl, service_name: str, vault_directory=None) -> None:
+    def __init__(self, *, keyring_impl, service_name: str, vault_directory=None, vault=None) -> None:
         self._keyring = keyring_impl
         self._service_name = service_name
         self._timeout_seconds = 1.0
-        self._vault = ApplicationSecretsVault(vault_directory)
+        self._vault = vault if vault is not None else ApplicationSecretsVault(vault_directory)
 
     def _run_with_timeout(self, func, *args, default=None):
         result = {"value": default}
@@ -71,3 +72,28 @@ class SettingsSecretsStore:
 
     def test_vault_access(self) -> None:
         self._vault.test_access()
+
+def store_credential(store, account: str, value: str) -> None:
+    """Verify persistence before the caller drops a previous credential."""
+    if not value and not store.get_password(account):
+        return
+    store.set_or_delete_password(account, value)
+    if store.get_password(account) != value:
+        raise RuntimeError("Écriture de l’identifiant dans le coffre impossible.")
+
+
+def read_credential_fields(store, account: str) -> dict:
+    raw = store.get_password(account)
+    if not raw:
+        return {}
+    try:
+        fields = json.loads(raw)
+        if isinstance(fields, dict):
+            return fields
+    except (ValueError, TypeError):
+        pass
+    raise ValueError("Format des identifiants invalide.")
+
+
+def store_credential_fields(store, account: str, fields: dict) -> None:
+    store_credential(store, account, json.dumps(fields, ensure_ascii=False, allow_nan=False) if fields else "")

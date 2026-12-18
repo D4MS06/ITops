@@ -8,7 +8,7 @@ Cette feuille ne reprend que les travaux non confirmes par le code ou explicitem
 
 ## Collecteur universel
 
-**Etat : projete.** Le prochain jalon envisage un moteur extensible avec SNMPv3 et profils generique/Synology. SSH, WinRM et REST ne sont pas inclus dans ce jalon. Voir [modules/collector_snmp.md](modules/collector_snmp.md).
+**Etat : partiel.** Collecteur SNMP en cours de qualification. Voir les critères et limites dans [modules/collector_snmp.md](modules/collector_snmp.md). SSH, WinRM et REST restent hors périmètre.
 
 ## Automatisation des sauvegardes de configuration
 

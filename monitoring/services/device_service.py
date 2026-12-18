@@ -1,10 +1,10 @@
 from __future__ import annotations
 
 import uuid
-import json
 from dataclasses import dataclass
 from typing import Dict, List, Optional
 
+from monitoring.config.settings_secrets import read_credential_fields, store_credential_fields, store_credential
 from monitoring.models.device import Device
 from monitoring.config.settings import _secrets_store
 from monitoring.services.device_action_policy import validate_action_double_click
@@ -74,9 +74,10 @@ class DeviceService:
                 account = self._device_secret_account(dtype, device_id)
                 legacy_password = str(item.get("device_password") or "")
                 if legacy_password:
-                    secrets.set_or_delete_password(account, legacy_password)
-                    if secrets.get_password(account) != legacy_password:
-                        raise DeviceReadingError(f"Migration coffre impossible pour l'equipement {device_id}.")
+                    try:
+                        store_credential(secrets,account,legacy_password)
+                    except RuntimeError as exc:
+                        raise DeviceReadingError(f"Migration coffre impossible pour l'equipement {device_id}.") from exc
                     self._mgr.clear_device_password(device_id=device_id)
                 item["device_password"] = secrets.get_password(account)
                 if str(dtype or "").strip().lower() == "switch":
@@ -313,15 +314,22 @@ class DeviceService:
             notify=True if notify is None else bool(notify),
         )
 
+    def patch_custom_data(self, device_type, device_id, device, original, changes):
+        if any(key.startswith("_") or (hasattr(device, key) and key not in original.get("custom_data", {}))
+               for key in changes):
+            raise ValueError("Champ réservé.")
+        if not self._mgr.patch_device_custom_data(device_type, device_id, original, changes):
+            return False
+        DevicePayloadMapper.apply_custom_fields(device, changes)
+        return True
+
     def save_device(self, *, dtype: str, device: Device, notify: bool | None) -> None:
         payload = self.serialize_device(device_type=dtype, device_id=str(device.id), device=device, notify=notify)
         password = str(payload.get("device_password") or "")
         account = self._device_secret_account(dtype, str(device.id))
         secrets = _secrets_store()
         if password:
-            secrets.set_or_delete_password(account, password)
-            if secrets.get_password(account) != password:
-                raise RuntimeError("Ecriture du mot de passe equipement dans le coffre impossible.")
+            store_credential(secrets,account,password)
         else:
             secrets.delete_password(account)
         # MariaDB deliberately retains no device password after this migration.
@@ -363,13 +371,8 @@ class DeviceService:
         key = str(access or "").strip().lower()
         if key not in {"web", "ssh", "remote_desktop", "teamviewer"}:
             raise ValueError("Accès distant inconnu.")
-        raw = _secrets_store().get_password(self._device_secret_account(dtype, device_id, f"access-{key}"))
-        if not raw:
-            return {"login": "", "password": ""}
         try:
-            data = json.loads(raw)
-            if not isinstance(data, dict):
-                raise ValueError("Format invalide")
+            data = read_credential_fields(_secrets_store(), self._device_secret_account(dtype, device_id, f"access-{key}"))
             return {"login": str(data.get("login") or ""), "password": str(data.get("password") or "")}
         except (ValueError, TypeError) as exc:
             raise RuntimeError("Identifiants de l'accès illisibles dans le coffre.") from exc
@@ -378,7 +381,7 @@ class DeviceService:
         previous = self.get_access_credentials(dtype=dtype, device_id=device_id, access=access)
         values = {"login": previous["login"] if login is None else str(login).strip(), "password": previous["password"] if password is None else str(password)}
         account = self._device_secret_account(dtype, device_id, f"access-{str(access).strip().lower()}")
-        _secrets_store().set_or_delete_password(account, json.dumps(values, ensure_ascii=False) if any(values.values()) else "")
+        store_credential_fields(_secrets_store(),account,values if any(values.values()) else {})
 
     def write_devices_map(
         self,

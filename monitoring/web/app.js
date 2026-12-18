@@ -1107,7 +1107,7 @@ class SupervisionDevicesTreeView extends (window.NMPSharedUi?.treeView?.SharedTr
             }),
             rowActions: ([row]) => [
                 ...(hasStoredDevicePassword(row)?[{id:"device:reveal-password",iconHtml:"&#128065;",title:"Afficher le mot de passe stocke"}]:[]),
-                ...networkEquipmentRowActions(row).filter(action=>action.id==="device:remote-default"),
+                ...networkEquipmentRowActions(row).filter(action=>["device:remote-default","snmp:details","snmp:configure"].includes(action.id)),
                 {id:"device:open-inventory-edit",icon:"edit",title:"Modifier dans Equipements reseau"},
             ],
             contextActions: rows => supervisionTreeContextActions(rows),
@@ -1179,6 +1179,7 @@ function ensureSupervisionTreeView() {
 function networkEquipmentRowActions(device) {
     const remote = configuredDefaultRemoteActionForTree(device);
     return [
+        ...(globalThis.NMPCollectors?.detailActions([device]) || []),
         ...(hasStoredDevicePassword(device) ? [{ id: "device:reveal-password", iconHtml: "&#128065;", title: "Afficher le mot de passe stocke" }] : []),
         ...(remote ? [{ id: "device:remote-default", icon: "screen", title: `Prise en main avec ${remote.label || remote.action_key}` }] : []),
         { id: "device:edit", icon: "edit", title: "Modifier" },
@@ -1197,7 +1198,7 @@ function networkEquipmentBatchActions() {
 }
 
 function networkEquipmentContextActions(rows) {
-    if (rows.length !== 1) return networkEquipmentBatchActions();
+    if (rows.length !== 1) return [...networkEquipmentBatchActions(),...(globalThis.NMPCollectors?.actions(rows) || [])];
     const device = rows[0], schema = state.deviceSchemas[device.device_type] || {};
     const configEnabled = typeHasConfigSupport(device.device_type), hasConfig = hasAssignedConfigFiles(device);
     return [
@@ -1238,6 +1239,8 @@ async function applyInventoryTypeFilter() {
 
 async function handleNetworkEquipmentTreeAction(actionId, rows) {
     closeTopMenu(); closeContextMenu();
+    if (actionId === "snmp:details") return window.NMPCollectors.details(rows[0]);
+    if (actionId === "snmp:refresh") return window.NMPCollectors.refresh(rows);
     if (actionId.startsWith("device:batch-")) state.deviceBatchContextRows = rows;
     const item = rows[0];
     if (item) { state.selectedDeviceKey = deviceKey(item); renderInventorySelectedDetail(item); }
@@ -1283,7 +1286,7 @@ class NetworkEquipmentTreeView extends (window.NMPSharedUi?.treeView?.SharedTree
                 "data-device-key": deviceKey(item),
             }),
             rowActions: ([row]) => networkEquipmentRowActions(row),
-            batchActions: () => networkEquipmentBatchActions(),
+            batchActions: rows => [...networkEquipmentBatchActions(),...(globalThis.NMPCollectors?.actions(rows) || [])],
             contextActions: rows => networkEquipmentContextActions(rows),
             backgroundActions: () => [{ id: "device:add", label: "Ajouter", disabled: !state.deviceTypes.length }],
             batchActionsElement: document.getElementById("inventory-batch-actions"),
@@ -6109,6 +6112,11 @@ async function openDeviceModal(device = getSelectedDevice(), options = {}) {
                 renderInventoryDetail();
             },
         });
+        if (options.focusSnmp) {
+            const field = appModalBody.querySelector('[name="snmp_mode"]');
+            field?.scrollIntoView({block:"center"});
+            field?.focus({preventScroll:true});
+        }
         return;
     }
     await ensureDeviceTypeSchema(targetType);
@@ -6306,7 +6314,7 @@ async function openTopMenu(button, menuKey) {
     topMenuController.open(button, menuKey);
 }
 
-function networkEquipmentModuleUrl(device = null) {
+function networkEquipmentModuleUrl(device = null, focusSnmp = false) {
     const url = new URL("/network-equipment", window.location.origin);
     const embedded = new URLSearchParams(window.location.search).get("embed") === "portal";
     if (embedded) {
@@ -6316,6 +6324,7 @@ function networkEquipmentModuleUrl(device = null) {
         url.searchParams.set("device_type", String(device.device_type || ""));
         url.searchParams.set("device_id", String(device.id || ""));
         url.searchParams.set("edit", "1");
+        if (focusSnmp) url.searchParams.set("focus", "snmp");
     }
     return `${url.pathname}${url.search}`;
 }
@@ -6324,7 +6333,7 @@ function openNetworkEquipmentModule() {
     window.location.assign(networkEquipmentModuleUrl());
 }
 
-function openDeviceInNetworkEquipmentModule(device) {
+function openDeviceInNetworkEquipmentModule(device, focusSnmp = false) {
     if (!device?.device_type || !device?.id) {
         return;
     }
@@ -6333,7 +6342,7 @@ function openDeviceInNetworkEquipmentModule(device) {
         device_id: String(device.id),
         edit: true,
     }));
-    window.location.assign(networkEquipmentModuleUrl(device));
+    window.location.assign(networkEquipmentModuleUrl(device, focusSnmp));
 }
 
 function pendingNetworkEquipmentDeviceNavigation(url) {
@@ -6383,7 +6392,12 @@ async function consumeNetworkEquipmentDeviceNavigation() {
     renderInventoryDetail();
     await ensureInventorySideData(device);
     if (shouldEdit) {
-        await openInventoryEditMode(device, { mode: "edit" });
+        if (url.searchParams.get("focus") === "snmp") {
+            url.searchParams.delete("focus");
+            await openDeviceModal(device, { mode: "edit", focusSnmp: true });
+        } else {
+            await openInventoryEditMode(device, { mode: "edit" });
+        }
     }
     window.sessionStorage.removeItem(NETWORK_EQUIPMENT_NAVIGATION_STORAGE_KEY);
     url.searchParams.delete("device_type");
@@ -8409,7 +8423,7 @@ async function boot() {
         redirectToPortal();
         return;
     }
-    await Promise.all([loadModuleAccess(), loadUiConfig(), loadCredentialRevealPolicy()]);
+    await Promise.all([loadModuleAccess(), loadUiConfig(), loadCredentialRevealPolicy(), globalThis.NMPCollectors?.loadTargets()]);
     const requiredModule = networkEquipmentModuleContext ? "network_equipment" : "monitoring";
     const hasRequiredModule = state.moduleAccess.some((row) => (
         String(row?.code || "").trim().toLowerCase() === requiredModule
@@ -8863,6 +8877,11 @@ contextMenu.addEventListener("click", async (event) => {
 });
 
 async function runDeviceContextAction(action, device, typeCode = "") {
+    if (action === "snmp:details") return window.NMPCollectors.details(device);
+    if (action === "snmp:configure") {
+        if (!networkEquipmentModuleContext) return openDeviceInNetworkEquipmentModule(device, true);
+        return openDeviceModal(device, { mode: "edit", focusSnmp: true });
+    }
     if (action === "type:view" && typeCode) {
         await viewDeviceTypeInventory(typeCode);
         return;
@@ -9637,26 +9656,30 @@ async function handleApplicationModalClick(event) {
         if (!oldLabel) {
             return;
         }
-        const renamed = await showItopsPrompt({
-            title: "Renommer l'OS",
-            label: "Nouveau nom OS",
-            value: oldLabel,
-            confirmLabel: "Renommer",
-        });
-        if (renamed == null) {
-            return;
-        }
-        const outcome = typeSchemaRenameOsOption(editor, oldLabel, renamed);
-        if (!outcome.ok) {
-            if (feedback) {
-                feedback.textContent = outcome.message || "Renommage OS impossible.";
+        const rename = async () => {
+            const renamed = await showItopsPrompt({
+                title: "Renommer l'OS",
+                label: "Nouveau nom OS",
+                value: oldLabel,
+                confirmLabel: "Renommer",
+            });
+            if (renamed == null) {
+                return;
             }
-            return;
-        }
-        if (feedback) {
-            feedback.textContent = "";
-        }
-        renderDeviceTypeSchemaEditor();
+            const outcome = typeSchemaRenameOsOption(editor, oldLabel, renamed);
+            if (!outcome.ok) {
+                if (feedback) {
+                    feedback.textContent = outcome.message || "Renommage OS impossible.";
+                }
+                return;
+            }
+            if (feedback) {
+                feedback.textContent = "";
+            }
+            renderDeviceTypeSchemaEditor();
+        };
+        if (editor.createMode || state.sessionRoleCode !== "admin") return rename();
+        await window.NMPCollectors.configureOs({requestJson,module:editor.typeCode,label:oldLabel,rename});
         return;
     }
     if (action === "types:os:delete") {

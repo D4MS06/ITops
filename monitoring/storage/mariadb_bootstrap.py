@@ -252,6 +252,71 @@ class MariaDBBootstrapper:
                 )
                 cursor.execute(
                     """
+                    CREATE TABLE IF NOT EXISTS collector_managed (
+                        source_kind VARCHAR(8) NOT NULL,
+                        module_code VARCHAR(64) NOT NULL,
+                        record_id VARCHAR(128) NOT NULL,
+                        field_key VARCHAR(64) NOT NULL,
+                        PRIMARY KEY(source_kind,module_code,record_id,field_key)
+                    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
+                    """
+                )
+                cursor.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS collector_state (
+                        scope VARCHAR(64) PRIMARY KEY,
+                        payload LONGTEXT NOT NULL,
+                        revision BIGINT NOT NULL DEFAULT 0
+                    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
+                    """
+                )
+                cursor.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS collector_events (
+                        id BIGINT AUTO_INCREMENT PRIMARY KEY,
+                        binding_id VARCHAR(64) NOT NULL,
+                        generation CHAR(64) NOT NULL,
+                        sample_id BIGINT NOT NULL,
+                        observed DOUBLE NOT NULL,
+                        metric VARCHAR(64) NOT NULL,
+                        instance_id VARCHAR(512) NOT NULL,
+                        category VARCHAR(32) NOT NULL,
+                        transition_kind VARCHAR(32) NOT NULL,
+                        KEY event_date (observed),
+                        KEY event_target (binding_id,generation,observed)
+                    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
+                    """
+                )
+                cursor.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS collector_runs (
+                        id BIGINT AUTO_INCREMENT PRIMARY KEY,
+                        binding_id VARCHAR(64) NOT NULL,
+                        started DOUBLE NOT NULL,
+                        duration_ms INT NOT NULL,
+                        outcome VARCHAR(32) NOT NULL,
+                        actor VARCHAR(191) NOT NULL,
+                        KEY run_date (started),
+                        KEY run_target (binding_id,started)
+                    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
+                    """
+                )
+                cursor.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS collector_samples (
+                        sequence BIGINT AUTO_INCREMENT PRIMARY KEY,
+                        binding_id VARCHAR(64) NOT NULL,
+                        record_id VARCHAR(128) NOT NULL,
+                        generation CHAR(64) NOT NULL,
+                        observed DOUBLE NOT NULL,
+                        payload LONGTEXT NOT NULL,
+                        KEY series (binding_id,record_id,generation,sequence),
+                        KEY retention (observed)
+                    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
+                    """
+                )
+                cursor.execute(
+                    """
                     CREATE TABLE IF NOT EXISTS app_settings (
                         setting_key VARCHAR(191) PRIMARY KEY,
                         payload_json LONGTEXT NOT NULL,
@@ -1748,6 +1813,7 @@ class MariaDBBootstrapper:
                     ("admin", "Administration", "/admin", 1, 50),
                     ("users_admin", "Gestion utilisateurs", "/admin/users", 1, 60),
                     ("module_builder", "Gestion des modules personnalisés", "", 1, 70),
+                    ("snmp", "Synchronisation SNMP", "", 1, 75),
                 ],
             )
             cursor.execute(

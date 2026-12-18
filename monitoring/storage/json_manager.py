@@ -1,7 +1,6 @@
 ﻿import json
 import os
 import shutil
-import sys
 import threading
 from typing import Optional
 
@@ -28,15 +27,8 @@ class JSONFileManager:
 
     @staticmethod
     def _resolve_seed_path(filename: str) -> Optional[str]:
-        candidates = [os.path.join(os.path.dirname(__file__), filename)]
-        meipass = getattr(sys, "_MEIPASS", None)
-        if meipass:
-            candidates.append(os.path.join(meipass, "monitoring", "storage", filename))
-
-        for path in candidates:
-            if path and os.path.isfile(path):
-                return path
-        return None
+        path = os.path.join(os.path.dirname(__file__), filename)
+        return path if os.path.isfile(path) else None
 
     def _ensure_data_file(self) -> None:
         os.makedirs(self.data_dir, exist_ok=True)

@@ -142,8 +142,9 @@ test('un changement de contexte recharge les preferences du bon inventaire', () 
 
 function noCodeActions(permissions) {
     const source = fs.readFileSync(path.join(__dirname, '../web/portal.js'), 'utf8');
-    const functions = source.slice(source.indexOf('function noCodeRecordRowActions('), source.indexOf('async function handleNoCodeRecordTreeAction('));
+    const functions = source.slice(source.indexOf('function noCodeSnmpEnabled('), source.indexOf('async function handleNoCodeRecordTreeAction('));
     const scope = {
+        isSystemNoCodeService: service => service.is_system || service.code === 'emails',
         hasNoCodeServicePermission: (_code, permission) => permissions.includes(permission),
         noCodeRecordHasStoredCredentialPassword: row => Boolean(row.password),
         noCodeRecordColumns: () => [{ field_key: 'site', kind: 'list', batch_editable: true }],
@@ -169,4 +170,15 @@ test('les statuts de devis proteges gardent la fiche et proposent seulement l an
     assert.deepEqual(Array.from(api.noCodeRecordRowActions(context, sent), action => action.id), ['edit', 'cancel-quote']);
     assert.ok(api.noCodeRecordRowActions(context, draft).some(action => action.id === 'delete'));
     assert.equal(api.noCodeRecordBatchActions(context, [sent, draft]).some(action => action.id === 'delete'), false);
+});
+
+test('SNMP requires an explicit custom module setting and excludes technical accounts', () => {
+    const api = noCodeActions(['read']);
+    api.NMPCollectors = {detailActions: () => [{id:'snmp:details'}], actions: () => [{id:'snmp:refresh'}]};
+    for (const [code, enabled, expected] of [['copieur',true,true],['copieur',false,false],
+        ['copieur',undefined,false],['technical_accounts',true,false],['emails',true,false]]) {
+        const context = {service:{code,tile_config:{snmp_enabled:enabled}}};
+        assert.equal(api.noCodeRecordRowActions(context,{id:'x'}).some(a=>a.id==='snmp:details'),expected);
+        assert.equal(api.noCodeRecordBatchActions(context,[{id:'x'}]).some(a=>a.id==='snmp:refresh'),expected);
+    }
 });

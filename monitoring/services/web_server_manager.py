@@ -134,7 +134,7 @@ class WebServerManager:
         if "unable to configure formatter 'default'" in lowered:
             return (
                 "Echec de demarrage du serveur web: "
-                "configuration de journalisation invalide dans le build Windows."
+                "configuration de journalisation invalide."
             )
         if "address already in use" in lowered or "only one usage of each socket address" in lowered:
             return (
@@ -144,6 +144,6 @@ class WebServerManager:
         if "no such file or directory" in lowered or "does not exist" in lowered:
             return (
                 "Echec de demarrage du serveur web: "
-                "une ressource du serveur web est absente du package installe."
+                "une ressource du serveur web est absente."
             )
         return f"Echec de demarrage du serveur web: {message}"

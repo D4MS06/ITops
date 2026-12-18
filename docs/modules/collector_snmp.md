@@ -2,10 +2,222 @@
 
 ## Etat
 
-Le moteur universel de collecte et les profils SNMPv3 generique/Synology sont des travaux projetes. Aucun composant runtime ne les declare ici comme livres.
+Implémentation en cours sur `feature/collecteur-snmp`, désactivée par défaut.
+Le diagnostic ponctuel SNMPv2c historique reste indépendant. Consulter le
+[journal de recette](collecteur/livraison.md) avant toute activation.
+
+## Dossier de développement
+
+Reprendre au premier critère sans preuve dans le plan de livraison.
+Les annexes décrivent la cible. Les noms
+techniques, seuils et paramètres de laboratoire sont des propositions à
+vérifier pendant les lots, sans présumer de la configuration du parc.
+
+1. [Cahier des charges et parcours](collecteur/fonctionnel.md) — administration, affectations, fiches et temps réel.
+2. [Contrats techniques](collecteur/contrats.md) — intégrations, formats, MariaDB, HTTP et WebSocket.
+3. [Exécution et exploitation](collecteur/execution.md) — droits, planification, incidents et retour arrière.
+4. [Plan de développement et de recette](collecteur/livraison.md) — lots, tests, qualification matérielle et reprise.
+
+Le périmètre validé couvre l'indépendance des profils, leur réutilisation
+entre modules et les règles d'affectation. Pour avancer sans parc disponible,
+utiliser des simulations isolées. Les modèles, versions SNMP, volumes et
+réseaux autorisés réels restent à confirmer avant la recette terrain.
 
 ## Direction retenue
 
-Le premier jalon envisage un orchestrateur extensible, un sous-moteur SNMPv3, des profils `generic_snmp` et `synology_dsm`, ainsi que des contrats anticipant SSH, WinRM et REST sans les implementer. Les secrets, la validation de profils, la journalisation et les droits doivent reutiliser les mecanismes existants.
+### Démarrage en laboratoire
+
+**Synchronisation → SNMP** ouvre directement la liste des profils enregistrés
+dans la colonne de droite. Rechercher un nom ou un code et filtrer par
+affectation ou présence de tables. Les administrateurs peuvent créer un
+profil, le modifier ou le supprimer après retrait de ses affectations.
+**Retour à la liste** conserve la recherche et les filtres.
+
+La roue crantée en fin de barre d’actions ouvre **Paramètres du moteur SNMP**.
+Elle donne accès à la planification, aux identifiants et aux affectations.
+**Suivi des collectes** ouvre le journal et donne accès aux mesures,
+à l'historique, aux alertes, aux tests et à l'actualisation manuelle.
+
+### Noms et références internes
+
+ITops génère les codes des accès, profils et affectations. Le compte technique conserve son identifiant de fiche et le moteur référence son accès par un code stable. Les anciens accès non rattachés restent modifiables depuis les paramètres SNMP pour préserver les configurations existantes.
+
+### Adresses autorisées
+
+L’adresse approuvée de chaque affectation détermine la destination. Le serveur
+la compare à l’adresse de la fiche avant toute lecture, y compris les tests.
+Une adresse différente bloque la collecte jusqu’à nouvelle approbation.
+Un accès partagé ne déclenche aucune découverte ni collecte supplémentaire.
+
+Pour les anciens accès, dans **Paramètres avancés** de l’accès, une restriction facultative par IP ou
+réseau CIDR permet de réduire encore ce périmètre. Remplacer un mot de passe
+conserve le filtre existant. Pour le retirer explicitement, sélectionner
+**Adresses approuvées sur les fiches uniquement**.
+
+### Associer un profil à un OS
+
+Dans l’éditeur d’un type déjà enregistré, la roue crantée d’un OS permet
+à un administrateur d’autoriser la collecte, de choisir un profil et de
+sélectionner un accès du coffre. Enregistrer un nouvel OS avant d’y associer
+un profil. Créer les identifiants dans la fiche du compte technique.
+
+Dans Équipements et Monitoring, les administrateurs disposent du champ
+**Collecte SNMP** près de l’OS. Le champ reste grisé avec une explication si
+les droits sont insuffisants ou si le chargement échoue.
+**Automatique** présente le profil hérité
+et sa fréquence. Les configurations individuelles existantes restent gérées
+par le moteur. Enregistrer la fiche puis approuver la cible si ITops le
+demande. Sans approbation, une nouvelle cible ne sera pas interrogée.
+**Désactivée** bloque la collecte de cet équipement, y compris les tests
+et les actions groupées, sans supprimer les affectations ou les mesures.
+Le tableau des identifiants par accès reste consacré aux accès directs.
+Les mesures apparaissent séparément lorsqu’elles sont disponibles.
+
+Lors de la reprise, les références des anciens profils passent aux règles
+OS et aux affectations individuelles concernées, sans écraser leurs choix
+explicites. Les anciens accès généraux et les dérogations de fréquence et
+d’historisation déjà enregistrées sont conservés.
+
+### Modules personnalisés
+
+Dans les paramètres d’un module personnalisé, sous **Fiches et tuile**, cocher **Activer la collecte SNMP** puis enregistrer. L’option est désactivée par défaut. Par exemple, dans Copieur, la fiche enregistrée propose **Configurer SNMP** aux administrateurs et reprend le premier champ de type IP (adresse_ip). Vérifier le champ, le profil et l’adresse avant approbation. Désactiver l’option bloque la collecte et masque les actions sans effacer les affectations. Les modules système de l’éditeur, notamment Comptes techniques et Emails, sont exclus. Les équipements natifs conservent leurs règles par OS.
+
+### Comptes techniques et accès SNMP
+
+**Ajouter** crée une fiche d’origine **Local ITops**, sans dépendance à l’annuaire. Une fiche importée garde son origine **Active Directory** et affiche les attributs synchronisés en lecture seule dans un volet replié. Le nom du compte est unique. Une collision avec une fiche locale ne la rattache pas automatiquement à l’annuaire. Le renommage d’un compte local met à jour son libellé SNMP dans la même transaction, sans rotation des secrets ni réaffectation des OS.
+
+Les comptes synchronisés sont réservés au type Standard. Créer un compte local distinct pour SNMP. Plusieurs OS peuvent sélectionner ce même compte avec des profils différents si les équipements partagent les mêmes paramètres et secrets SNMP. Chaque adresse reste soumise à approbation. Pour créer un accès SNMP, choisir SNMPv2c ou SNMPv3 dans **Identifiants**. La fiche est enregistrée avant les secrets SNMP. En cas d’échec de cette seconde étape, reprendre la fiche existante pour compléter les identifiants.
+
+Le tableau **Comptes techniques** regroupe les comptes standard, SNMPv2c et SNMPv3. Pour les administrateurs autorisés à consulter les identifiants, il indique le type, l’utilisateur et les OS associés. Les actions de ligne permettent de consulter séparément chaque secret après vérification de session. La liste ne contient aucun secret.
+
+Dans **Comptes techniques → Modifier → Identifiants**, choisir le type. **Standard** conserve les champs login et mot de passe existants. **SNMPv2c** demande la communauté. **SNMPv3** demande l’utilisateur, le protocole SHA-256 ou SHA (SHA-1) et les deux secrets d’authentification et de chiffrement AES-128. Pour modifier un seul secret, laisser l’autre vide. Les icônes de consultation utilisent la vérification de session habituelle. Les droits d’administration et de consultation sont requis, ainsi que les droits de modification de la fiche et de gestion des identifiants pour écrire.
+
+Le coffre conserve les secrets séparément des données AD et des exports de fiches. Le passage au SNMP préserve les valeurs standard. Le retour en Standard supprime les identifiants SNMP après confirmation et exige de retirer leurs associations au préalable. Un accès SNMP rattaché se modifie uniquement depuis le compte technique. La fiche et le coffre sont enregistrés successivement. Si le coffre refuse l’écriture, rouvrir la fiche après le message d’erreur et vérifier les valeurs.
+
+Choisir le compte dans les paramètres du moteur pour définir la valeur générale ou dans la roue crantée des OS concernés pour la remplacer. Le profil porte les OID et les fréquences. Chaque fiche équipement reste en Automatique ou Désactivée, avec approbation explicite de la destination.
+
+### Fiche Détails SNMP
+
+Dans Équipements, Monitoring et les inventaires personnalisés, l’icône graphique de la colonne Actions ouvre les mesures de la fiche en lecture seule. Une règle OS active rend aussi l’icône visible avant approbation. L’icône grisée reste cliquable et ouvre la fiche Équipements sur **Collecte SNMP**, y compris depuis Monitoring. Enregistrer en mode Automatique puis confirmer l’adresse IP. L’icône normale ouvre les mesures après approbation. La liste des cibles visibles respecte les droits de lecture et les exclusions individuelles, y compris quand la planification est suspendue. La lecture des mesures vérifie à nouveau l’affectation et l’adresse approuvée.
+
+Le volet affiche les mesures mises en avant et les anomalies. Avec le droit de configuration SNMP, l’ouverture lance une lecture ponctuelle par profil consulté, même si la planification est suspendue. **Actualiser** relance cette lecture. Elle ne modifie ni l’inventaire ni l’historique. En lecture seule, seules les mesures enregistrées sont affichées.
+
+**Voir la fiche complète** étend le volet sur toute la page sans relancer la lecture. La fiche comporte les rubriques du profil, le diagnostic et les jauges de pourcentage. Les utilisateurs autorisés à consulter l’historique disposent de courbes pour huit séries numériques au maximum sur les cent derniers relevés enregistrés. Deux points valides sont nécessaires par série. Une erreur de mesure interrompt le tracé. En cas de lecture partielle, les valeurs précédentes encore affichées portent une indication de péremption. Les alertes affichées pendant cet aperçu proviennent de la dernière collecte enregistrée. **Retour au résumé** conserve le relevé courant.
+
+Les paramètres avancés de chaque métrique proposent une rubrique, un ordre et une mise en avant des valeurs simples. Le profil DSM regroupe automatiquement les disques et le stockage par instance. Les capacités sont affichées en unités décimales. L’occupation est calculée lorsque les deux capacités sont disponibles et cohérentes. **Diagnostic** regroupe les erreurs, les valeurs périmées et les alertes. Les seuils existants restent évalués par la collecte enregistrée.
+
+### Consultation sans correspondances
+
+Laisser les correspondances vides évite les écritures dans les champs
+d’inventaire. La fiche présente les résultats du collecteur avec les
+libellés du profil. Les détails d’identification, disques et stockage
+sont repliables. Avec l’historisation désactivée, une publication remplace
+le dernier instantané de cette affectation dans MariaDB. Une lecture en
+échec peut conserver la dernière valeur connue avec son état et sa date.
+Les événements et le journal ont leur propre rétention. Pour une lecture
+ponctuelle sans publication, choisir **Tester sans enregistrer**.
+
+### Utiliser le profil Synology DSM
+
+1. Dans **Synchronisation → SNMP**, ouvrir **Synology DSM** avec **Modifier**.
+   Le moteur propose ce profil dès le premier chargement, sans remplacer un
+   profil de même code. La première sauvegarde de configuration le persiste.
+   Une suppression volontaire reste effective. **Créer un profil** permet
+   aussi de partir du modèle Synology avec un nouveau code automatique.
+2. Choisir les mesures dans le tableau. **Activer** et **Désactiver** modifient
+   le brouillon. **Modifier** ouvre les détails d'une seule métrique.
+   Enregistrer le profil pour appliquer les changements.
+3. Dans **Comptes techniques**, modifier la fiche et choisir le type SNMP. L’accès est limité
+   aux adresses approuvées. Le coffre conserve les secrets. La version suit
+   l'accès choisi (v3 SHA-256/AES par défaut, SHA-1 sur choix explicite, v2c explicite). Les échanges
+   de profils JSON excluent la référence aux identifiants dans l'interface.
+4. Dans les paramètres de l’OS Synology DSM, sélectionner le profil et l’accès. La planification est suspendue initialement. Les options
+   repliées proposent 900 secondes entre lectures, UDP 161, un délai de
+   3 secondes et une tentative supplémentaire. Le budget global de lecture
+   reste de 20 secondes. Historisation désactivée initialement, conservation
+   des mesures historiques et alertes de 30 jours par défaut.
+5. Sélectionner **Automatique** sur la fiche, vérifier le profil, enregistrer
+   puis approuver l’adresse. Avec la planification suspendue, tester depuis
+   **Suivi des collectes → Tester sans enregistrer**.
+6. Après contrôle, activer la planification. Une modification de l’adresse
+   impose une nouvelle approbation.
+
+Une valeur renseignée sur la fiche prime sur celle du profil, qui prime
+sur le moteur. Une fréquence explicite sur une métrique prime sur ces trois
+niveaux. Vider les valeurs spécifiques pour retrouver l'héritage. Les
+anciennes fréquences explicites sont conservées. Les identifiants ne
+s'appliquent qu'aux réseaux autorisés. La conservation est globale.
+
+Les 21 métriques du modèle couvrent le système, la température, l'alimentation,
+la ventilation, le modèle, le numéro de série, DSM, le CPU, la RAM, quatre
+informations par disque et quatre par entrée RAID. Les informations de modèle,
+numéro de série et version DSM sont lues quotidiennement. Les états sont des
+codes constructeur et les capacités restent des compteurs 64 bits. Le stockage
+RAID ne représente pas nécessairement les volumes du système de fichiers.
+Le CPU global est calculé par 100 − ssCpuIdle et la charge des processeurs par hrProcessorLoad. La RAM utilisée est estimée par (total − libre − tampons − cache) / total, en pourcentage, via [UCD-SNMP-MIB](https://www.net-snmp.org/docs/mibs/ucdavis.html). Les dépendances de used_percent sont dans l’ordre total, puis valeurs à déduire en plus de la valeur source. Une donnée absente ou incohérente invalide le calcul. DSM utilise raidStatus par entrée, raidSummary étant réservé à DSM Enterprise.
+La disponibilité dépend du NAS et de DSM. Voir le [guide MIB Synology](https://global.download.synology.com/download/Document/Software/DeveloperGuide/Firmware/DSM/All/enu/Synology_DiskStation_MIB_Guide.pdf).
+
+Cette procédure est destinée à la recette autorisée ultérieure. Aucun
+équipement du parc n'a été sollicité pour le développement.
+
+Les profils de collecte sont administres en dehors des modules, dans
+**Synchronisation > SNMP > Profils de collecte**. Un profil peut servir
+plusieurs modules. Un module peut utiliser plusieurs profils. Les modules
+systeme et personnalises passent par le meme contrat de collecte et la meme
+interface de configuration des affectations.
+
+| Composant | Responsabilites |
+| --- | --- |
+| Collecteur partage | Communiquer avec les equipements, planifier et mutualiser les lectures compatibles, publier les resultats et les erreurs. |
+| Profil central | Definir le protocole et les metriques avec leur identifiant stable, OID, methode de lecture, type, conversion, unite et frequence par defaut. |
+| Affectation dans le module | Choisir le profil, les conditions d'application, le champ adresse IP, la reference aux identifiants, les correspondances de champs et les politiques de mise a jour. |
+
+SNMP fonctionne sans configuration Active Directory. Son activation, ses
+profils, ses accès, ses droits et sa planification sont indépendants de ceux
+de l'annuaire. Suspendre une synchronisation laisse l'autre fonctionner.
+
+Le profil reste independant des champs et des fiches des modules. Les
+identifiants sont gérés séparément dans **Comptes techniques**.
+Les secrets, la validation des profils, la journalisation et les droits
+reutilisent les mecanismes existants.
+
+## Affectation et reutilisation
+
+Dans le module personnalise Copieurs, le champ Constructeur peut determiner
+le profil applicable. Canon, Ricoh et Sharp ont chacun leur profil. Le profil
+Copieur generique s'applique si aucune regle constructeur ne correspond.
+Les profils peuvent lire des OID differents pour fournir une meme metrique,
+par exemple le niveau de toner noir en pourcentage. Le module conserve un
+champ unique pour cette mesure.
+
+Un meme profil Copieur Canon peut alimenter plusieurs usages.
+
+| Module consommateur | Informations selectionnees |
+| --- | --- |
+| Copieurs | Consommables, etat et compteurs |
+| Equipements reseau | Nom, modele et firmware |
+| Contrats de maintenance | Numero de serie et compteurs |
+
+Ces exemples restent a verifier sur les modeles du parc. Pour une meme cible,
+le collecteur regroupe les lectures compatibles en tenant compte des
+identifiants et de la fraicheur demandee. Chaque module conserve ses droits
+et sa propre politique d'utilisation des resultats.
+
+## Cycle de vie des profils
+
+- Une correction du profil central s'applique a toutes ses affectations.
+  Avant enregistrement, verifier la compatibilite des metriques modifiees
+  avec les champs qui les utilisent et signaler les affectations a corriger.
+- La suppression d'un module retire ses affectations et conserve les profils.
+- Bloquer la suppression d'un profil utilise et indiquer les affectations a
+  retirer ou a reconfigurer.
+- Permettre l'import et l'export des profils sans secrets ni dependance
+  aux fiches des modules.
+
+## Perimetre technique envisage
+
+Le premier jalon envisage un orchestrateur extensible, un sous-moteur SNMPv3
+et les profils `generic_snmp` et `synology_dsm`. Les contrats anticipent SSH,
+WinRM et REST sans les implementer.
 
 La roadmap et les instructions de jalon precedentes sont archivees afin de conserver les choix de perimetre sans guider automatiquement une intervention courante.

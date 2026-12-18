@@ -1,13 +1,13 @@
 aioping==0.4.0
+pysnmp==7.1.37
 fastapi>=0.128.0,<0.129.0
 httpx>=0.28.0,<0.29.0
 keyring==25.7.0
-cryptography>=44.0.0,<45.0.0
+cryptography>=50.0.1,<51
 pillow>=11.3.0
 certifi>=2024.0.0
 uvicorn>=0.39.0,<0.40.0
 websockets>=15.0.1,<16.0.0
-windnd==1.0.7; sys_platform == "win32"
 PyMySQL>=1.1.1,<2.0.0
 ldap3>=2.9.1,<3.0.0
 dnspython>=2.7.0,<3.0.0

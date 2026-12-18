@@ -4,7 +4,7 @@ Objectif :
 
 - conserver un backend local configurable sur `127.0.0.1:<port>`
 - exposer une URL stable `https://monitoring.mvl`
-- rester portable entre Windows et Linux
+- servir le portail web hébergé sous Linux
 
 ## Architecture cible
 
@@ -13,29 +13,9 @@ Objectif :
 - Caddy : ecoute sur `443`
 - Caddy reverse proxy vers `127.0.0.1:<port>`
 
-## Windows
+## Option de déploiement sous Linux
 
-Le setup Windows embarque `Caddy`, cree le service `NetworkMonitoringCaddy`
-et initialise un proxy HTTPS local vers `127.0.0.1:8000`.
-
-Ensuite, quand le port backend change dans l'application desktop :
-
-- les parametres sont sauvegardes
-- le `Caddyfile` est reecrit dans `%PROGRAMDATA%\\NetworkMonitoringProject\\caddy`
-- le service Caddy est recharge automatiquement
-- l'URL publique reste `https://monitoring.mvl`
-
-Pour les postes clients autorises :
-
-- exporter le certificat racine HTTPS depuis `Supervision > Serveur web > Exporter le certificat HTTPS...`
-- importer ce fichier `.crt` dans le magasin `Trusted Root`
-
-Pour un HTTPS reconnu sans alerte navigateur sur les autres postes, il faut :
-
-- soit deployer la CA interne Caddy sur tous les postes clients
-- soit remplacer la directive `tls internal` par un certificat issu de votre PKI interne
-
-## Linux
+Le script de première installation `scripts/linux/bootstrap_debian.sh` désactive les services Caddy et nginx. Cet exemple concerne uniquement les installations où un reverse proxy Caddy est ensuite configuré. Adapter le nom DNS et le port au serveur.
 
 Exemple de `Caddyfile` :
 
@@ -54,9 +34,13 @@ monitoring.mvl {
 }
 ```
 
+## Export du certificat racine
+
+Avec l’autorité interne de Caddy, l’export web utilise le certificat racine public du serveur. Sous Linux, une copie de secours est actualisée dans `/var/lib/itops/caddy/certs/root.crt` si le compte du service peut y écrire. Cette copie permet de poursuivre les exports si le fichier source devient inaccessible. Un dossier de secours en lecture seule n’empêche pas l’export du certificat courant.
+
 ## Bonnes pratiques
 
 - laisser l'application ecouter uniquement sur `127.0.0.1`
 - ne pas exposer directement le port backend aux clients
 - publier uniquement `443` via le proxy
-- afficher l'URL publique `https://monitoring.mvl` dans l'application desktop
+- vérifier l’URL publique dans le navigateur et la confiance du certificat sur les postes clients

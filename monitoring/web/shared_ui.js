@@ -2610,7 +2610,13 @@
         });
         document.body.appendChild(root);
         lifecycle = manageDialog({ root, panel, onDismiss: close });
-        return Object.freeze({ root, panel, body, close, focusFirst });
+        const setExpanded = expanded => {
+            if (root.dataset.presentation !== "sheet") return;
+            if (expanded || options.sheetWidth) panel.style.setProperty("--sheet-width", expanded ? "100vw" : options.sheetWidth);
+            else panel.style.removeProperty("--sheet-width");
+            body.scrollTop = 0;
+        };
+        return Object.freeze({ root, panel, body, close, focusFirst, setExpanded });
     }
 
     function createTopMenuController(options = {}) {
@@ -3817,7 +3823,8 @@
             create ? createActionButtonMarkup({...create, preset:"add", type:"button", className:"toolbar-btn primary-btn"}) : "",
             transfers ? createActionButtonMarkup({...transfers, type:"button", className:"toolbar-btn", label:"Importer / Exporter",
                 attrs:{...transfers.attrs, "aria-haspopup":"menu", "aria-expanded":"false"}}) : "",
-            ...actions.filter(Boolean).map(action => createActionButtonMarkup({...action, type:"button",
+            ...actions.filter(Boolean).map(action => action.iconOnly && action.icon === "settings"
+                ? createSettingsActionButtonMarkup(action) : createActionButtonMarkup({...action, type:"button",
                 className:action.primary ? "toolbar-btn primary-btn" : "toolbar-btn"})),
         ].join("");
     }
