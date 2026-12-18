@@ -37,6 +37,7 @@ class Metric(Contract):
     kind: Literal["scalar", "table"] = "scalar"
     type: Literal["text", "integer", "counter64", "boolean"] = "text"
     enabled: bool = True
+    policy: Literal["inherit","inventory","monitoring","performance"] = "inherit"
     interval_s: int | None = Field(default=None, ge=30, le=86400)
     unit: str = Field(default="", max_length=32)
     conversion: Conversion = Field(default_factory=Conversion)

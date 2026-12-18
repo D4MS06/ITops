@@ -559,3 +559,108 @@ def test_lifecycle(isolated_db, tmp_path, monkeypatch):
         reason="test",
     )
     assert client.get(local_url).status_code == 200
+
+
+def test_central_assignments(isolated_db, tmp_path):
+    driver = AsyncMock(return_value=[dict(metric="uptime", quality="ok", value=10)])
+    engine = Collector(isolated_db, ApplicationSecretsVault(tmp_path / "vault"), driver)
+    isolated_db.save_device_type(code="lab", label="Lab")
+
+    def add(key, ip):
+        isolated_db.upsert_device(dtype="lab", item=dict(id=key, name=key, ip=ip))
+
+    add("x", "192.0.2.1")
+    assert engine.assignment_catalog("sa")["devices"][0]["id"] == "x"
+    with pytest.raises(PermissionError):
+        engine.assignment_catalog("nobody")
+    engine.change(
+        "profiles",
+        dict(
+            code="p", label="P", metrics=[dict(key="name", label="Name", oid="1.3.6.1")]
+        ),
+        0,
+    )
+    engine.change(
+        "credentials",
+        dict(code="c", version="v2c", community="fixture", networks=["192.0.2.0/24"]),
+        1,
+    )
+    rule = dict(
+        scope="type",
+        module="lab",
+        credential_id="c",
+        profile_id="p",
+        include_future=True,
+    )
+    test = dict(rule, record_id="x", ip="192.0.2.1")
+    assert asyncio.run(engine.probe_assignment(test, "sa")) == {"quality": "ok"}
+    with pytest.raises(Conflict):
+        asyncio.run(engine.probe_assignment(dict(test, ip="192.0.2.2"), "sa"))
+    engine.change("assignments", rule, 2, actor="sa")
+    add("y", "192.0.2.2")
+    cfg, _ = engine.runtime_snapshot(refresh=True)
+    assert len(cfg.bindings) == 2
+    b = cfg.bindings[0]
+    assert b.origin == "type"
+    assert engine.store.latest_runs([b.code]) == {}
+    engine.resolve(b.code, preview=True)
+    specific = dict(rule, scope="device", record_id="x", enabled=False)
+    engine.change("assignments", specific, 3, actor="sa")
+    cfg, _ = engine.runtime_snapshot(refresh=True)
+    assert [b.origin for b in cfg.bindings] == ["device", "type"]
+    with pytest.raises(Conflict):
+        engine.resolve(cfg.bindings[0].code, preview=True)
+    engine.change("assignments", specific, 4, True, actor="sa")
+    engine.change("assignments", dict(rule, include_future=False), 5, actor="sa")
+    add("z", "192.0.2.3")
+    assert len(engine.runtime_snapshot(refresh=True)[0].bindings) == 2
+    toggle = dict(scope="type", module="lab", record_id="", os_name="", enabled=False)
+    engine.change("assignments", toggle, 6, actor="sa")
+    engine.change("assignments", dict(toggle, enabled=True), 7, actor="sa")
+    assert len(engine.runtime_snapshot(refresh=True)[0].bindings) == 2
+    driver.side_effect = TimeoutError
+    assert asyncio.run(engine.probe_assignment(test, "sa")) == {"quality": "timeout"}
+
+    with engine.store.transaction() as cur:
+        cur.execute(
+            "DELETE FROM device_type_fields WHERE type_code='lab' AND field_key='type'"
+        )
+        cur.execute(
+            "INSERT INTO device_type_fields(type_code,field_key,label,field_kind,required,options,default_value,show_in_table,sort_order) VALUES ('lab','type','OS','select',0,'Linux,Synology DSM','',1,1)"
+        )
+    isolated_db.upsert_device(
+        dtype="lab", item=dict(id="x", name="NAS", ip="192.0.2.1", type="Synology DSM")
+    )
+    app = FastAPI()
+    app.state.services = SimpleNamespace(logs=isolated_db)
+    _register_admin_routes(
+        app, lambda: app.state.services, lambda: SimpleNamespace(subject="sa")
+    )
+    app.state.collector = engine
+    client = TestClient(app)
+    os_rule = dict(rule, scope="os", os_name="Synology DSM", profile_id="synology_dsm")
+    result = client.post(
+        "/collectors/assignments", json=dict(revision=8, value=os_rule)
+    )
+    assert result.status_code == 200, result.text
+    status = client.get("/collectors/status").json()
+    assert all("members" not in r for r in status["os_rules"])
+    bindings = status["bindings"]
+    assert {b["record_id"]: b["origin"] for b in bindings} == {"x": "os", "y": "type"}
+    code = next(b["code"] for b in bindings if b["record_id"] == "x")
+    assert engine.resolve(code, preview=True)[1].code == "synology_dsm"
+    engine.store.log(code, time.time(), "success", "sa")
+    rows = client.get("/collectors/supervision").json()["items"]
+    assert next(row for row in rows if row["name"] == "NAS")["outcome"] == "success"
+    engine.change("assignments", specific, 9, actor="sa")
+    assert engine.runtime_snapshot(refresh=True)[0].bindings[0].origin == "device"
+
+    key = ("history_test", "x", "a" * 64)
+    rows = [
+        dict(metric="cpu", value=10, attempt=100, archive=True),
+        dict(metric="model", value="NAS", attempt=100, archive=False),
+    ]
+    assert engine.store.publish(key, 10, 100, rows, True)
+    assert engine.store.publish(key, 10, 200, rows, True)
+    current, archived = engine.store.samples(key, 2)
+    assert current["values"] == rows and archived["values"] == rows[:1]

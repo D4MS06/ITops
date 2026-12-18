@@ -2590,13 +2590,23 @@
         panel.append(head, body);
         root.append(backdrop, panel);
 
-        let lifecycle;
+        let lifecycle, workspace, previousScroll;
+        const leaveWorkspace = () => {
+            if (!workspace) return;
+            workspace.closest(".shared-page-shell")?.removeEventListener("click", navigate, true);
+            workspace = null;
+            window.scrollTo({top:previousScroll,behavior:"instant"});
+        };
+        const navigate = event => {
+            if (event.target.closest(".shared-page-sidebar a, .shared-page-navigation [data-navigation-id], .shared-page-breadcrumbs a, .shared-page-quick-entries [data-navigation-id], .shared-page-sidebar .context-menu [data-action]")) close("navigation");
+        };
         const close = (reason = "manual") => {
             if (closed) return false;
             if (!["saved", "parent-closed"].includes(reason) && dialogHasBusyForms(panel)) return false;
             closed = true;
             disposeTreeViews(body);
             root.remove();
+            leaveWorkspace();
             lifecycle?.destroy();
             if (typeof options.onClose === "function") options.onClose(reason);
             return true;
@@ -2609,10 +2619,27 @@
             if (target && target !== closeButton) close("action");
         });
         document.body.appendChild(root);
-        lifecycle = manageDialog({ root, panel, onDismiss: close });
+        lifecycle = manageDialog({ root, panel, onDismiss: close, isModal:()=>!workspace });
         const setExpanded = expanded => {
-            if (root.dataset.presentation !== "sheet") return;
-            if (expanded || options.sheetWidth) panel.style.setProperty("--sheet-width", expanded ? "100vw" : options.sheetWidth);
+            if (options.presentation === "dialog") return;
+            const content = expanded && options.expandInContent && document.querySelector(".shared-page-shell:not([hidden]) > .shared-page-content");
+            if (content && !workspace) {
+                previousScroll = window.scrollY;
+                workspace = content;
+                root.dataset.presentation = "workspace";
+                root.classList.add("app-modal-inline","workspace");
+                content.append(root);
+                content.closest(".shared-page-shell").addEventListener("click", navigate, true);
+                window.scrollTo({top:0,behavior:"instant"});
+            } else if (!expanded && workspace) {
+                document.body.append(root);
+                root.classList.remove("app-modal-inline","workspace");
+                root.dataset.presentation = "sheet";
+                leaveWorkspace();
+            }
+            panel.setAttribute("aria-modal",String(!workspace));
+            lifecycle.sync();
+            if (expanded || options.sheetWidth) panel.style.setProperty("--sheet-width", expanded ? "100%" : options.sheetWidth);
             else panel.style.removeProperty("--sheet-width");
             body.scrollTop = 0;
         };

@@ -1080,6 +1080,7 @@ select {
 .shared-page-profile .profile-menu-button { display: block; width: 100%; color: #fff; background: #ffffff10; border-color: #ffffff30; border-radius: 10px; padding: 12px; text-align: left; white-space: normal; }
 .shared-page-sidebar .context-menu { max-width: calc(100vw - 16px); max-height: calc(100dvh - 16px); overflow: auto; }
 .shared-page-content { min-width: 0; }
+.shared-page-content:has(> [data-presentation="workspace"].app-modal-child) > .workspace:not(.app-modal-child) { display: none; }
 .shared-page-header { display: flex; align-items: center; flex-wrap: wrap; gap: 12px 20px; padding: 24px 28px 12px; }
 .shared-page-heading { flex: 1 1 200px; min-width: 0; }
 .shared-page-breadcrumbs { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; font-size: 13px; color: var(--muted); margin-bottom: 6px; }

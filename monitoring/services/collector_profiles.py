@@ -60,7 +60,8 @@ def synology():
 
     disk = "1.3.6.1.4.1.6574.2.1.1."
     raid = "1.3.6.1.4.1.6574.3.1.1."
-    return Profile(
+    profile = Profile(
+        history=True,
         code="synology_dsm",
         label="Synology DSM",
         manufacturer="Synology",
@@ -133,3 +134,16 @@ def synology():
             table("raid_total", "Capacité totale", raid + "5", "counter64"),
         ],
     )
+
+    for m in profile.metrics:
+        if m.key in {"model","serial","dsm","disk","disk_model","raid","ram_total"}:
+            m.policy="inventory"
+        elif m.key in {"temperature","cpu","memory","cores","disk_temp","raid_free","raid_total"}:
+            m.policy="performance"
+        else:
+            m.policy="monitoring"
+        if m.key=="state":
+            m.interval_s=900
+        if m.key in {"raid_free","raid_total"}:
+            m.interval_s=3600
+    return profile

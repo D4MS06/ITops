@@ -149,6 +149,37 @@ def test_binding_and_concurrency():
     results = asyncio.run(run())
     assert engine.driver.await_count == 1
     assert all(r[0]["value"] == "Test" for r in results)
+    # A scheduled read and multiple visits share fresh data without publishing a preview.
+    import time
+
+    fresh = dict(metric="a", quality="ok", attempt=time.time(), value="recent")
+    engine.store.samples = lambda key: [dict(sequence=1, values=[fresh])]
+    assert not engine.record("device", "t", "id", "sa")["device"]["refresh_due"]
+    assert (
+        asyncio.run(engine.refresh("device", preview=True, scheduled=True, actor="sa"))
+        == []
+    )
+    assert engine.driver.await_count == 1
+    fresh["attempt"] -= 301
+    assert engine.record("device", "t", "id", "sa")["device"]["refresh_due"]
+    engine.store.publish = lambda *args: pytest.fail("Preview must not publish")
+
+    async def visit():
+        return await engine.refresh("device", preview=True, scheduled=True, actor="sa")
+
+    assert asyncio.run(visit())[0]["value"] == "Test"
+    assert asyncio.run(visit())[0]["value"] == "Test"
+    assert engine.driver.await_count == 2
+    asyncio.run(engine.refresh("device", preview=True, actor="sa"))
+    assert engine.driver.await_count == 3
+    fresh["quality"] = "auth_error"
+    assert not engine.record("device", "t", "id", "sa")["device"]["refresh_due"]
+    assert asyncio.run(visit()) == []
+    assert engine.driver.await_count == 3
+    fresh["quality"] = "ok"
+    cfg.defaults.smart_refresh = False
+    assert not engine.record("device", "t", "id", "sa")["device"]["refresh_due"]
+    assert asyncio.run(visit()) == []
     cfg.bindings[0].approved_ip = "192.0.2.2"
     with pytest.raises(Conflict):
         engine.resolve("device")
@@ -249,6 +280,8 @@ def test_synology_defaults_and_overrides():
     )
     profile = cfg.profiles[0]
     assert profile.code == "synology_dsm" and len(profile.metrics) == 21
+    import time
+
     from monitoring.services.collector_service import Binding
 
     b = Binding(
@@ -261,6 +294,13 @@ def test_synology_defaults_and_overrides():
     )
     cfg.bindings.append(b)
     bound, resolved = cfg.effective(b)
+    readings = [
+        dict(metric=m.key, quality="ok", attempt=time.time() - 301)
+        for m in resolved.metrics
+    ]
+    due = Collector.consultation_due(resolved, readings, cfg.defaults)
+    assert {"cpu", "temperature", "power", "memory"} <= due
+    assert due.isdisjoint({"model", "serial", "raid_free", "state"})
     assert bound.credential_id == "vault" and bound.port == 161 and bound.history
     assert (
         resolved.metrics[0].interval_s == 300

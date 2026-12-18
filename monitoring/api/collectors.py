@@ -17,9 +17,15 @@ def unique_fields(pairs):
 def register_collectors(app, admin, configure=None, authenticated=None):
     @app.get("/collectors/record")
     def record(
-        request: Request, source: str, module: str, record_id: str, session=Depends(authenticated or admin)
+        request: Request,
+        source: str,
+        module: str,
+        record_id: str,
+        session=Depends(authenticated or admin),
     ):
-        return request.app.state.collector.record(source, module, record_id, session.subject)
+        return request.app.state.collector.record(
+            source, module, record_id, session.subject
+        )
 
     @app.websocket("/collectors/ws")
     async def updates(socket: WebSocket):
@@ -41,7 +47,9 @@ def register_collectors(app, admin, configure=None, authenticated=None):
                 if session is None:
                     await socket.close(code=1008)
                     return
-                seq = await asyncio.to_thread(engine.record, *subscription, session.subject, sequences=True)
+                seq = await asyncio.to_thread(
+                    engine.record, *subscription, session.subject, sequences=True
+                )
                 await socket.send_json(seq)
                 if not seq:
                     await socket.close()
@@ -59,44 +67,95 @@ def register_collectors(app, admin, configure=None, authenticated=None):
 
     @app.get("/collectors/runs")
     def runs(request: Request, engine=Depends(service)):
-        cfg, _ = engine.snapshot()
+        cfg, _ = engine.runtime_snapshot(refresh=True)
         return engine.store.reports(
-            [b.code for b in cfg.bindings if engine.can_read(request.state.collector_actor, b)]
+            [
+                b.code
+                for b in readable_bindings(engine, cfg, request.state.collector_actor)
+            ]
         )
 
     @app.get("/collectors/targets")
     def targets(request: Request, engine=Depends(service)):
-        cfg, _ = engine.snapshot()
-        return [] if cfg.paused else visible_targets(engine, cfg, request.state.collector_actor)
+        cfg, _ = engine.runtime_snapshot(refresh=True)
+        return (
+            []
+            if cfg.paused
+            else visible_targets(engine, cfg, request.state.collector_actor)
+        )
 
     @app.get("/collectors/visible-targets")
     def visible(request: Request, session=Depends(authenticated or admin)):
         engine = request.app.state.collector
-        cfg, _ = engine.snapshot()
-        result = dict(paused=cfg.paused, targets=visible_targets(engine, cfg, session.subject))
-        if cfg.os_rules and engine.permits_source(session.subject, "device", "", "read"):
+        cfg, _ = engine.runtime_snapshot(refresh=True)
+        result = dict(
+            paused=cfg.paused, targets=visible_targets(engine, cfg, session.subject)
+        )
+        if cfg.os_rules and engine.permits_source(
+            session.subject, "device", "", "read"
+        ):
             result["os_rules"] = [
-                dict(module=r.module, os_name=r.os_name) for r in cfg.os_rules if r.enabled
+                dict(module=r.module, os_name=r.os_name)
+                for r in cfg.os_rules
+                if r.enabled and r.scope == "os" and not r.owner
             ]
             result["disabled_devices"] = cfg.disabled_devices
         return result
 
-    def visible_targets(engine, cfg, actor):
+    def readable_bindings(engine, cfg, actor):
+        # Permissions and custom module activation are scoped to a source/module.
+        # Keep the decision only for the lifetime of this request.
         allowed = {}
-        result = []
         for binding in cfg.bindings:
-            if not binding.enabled or cfg.excluded(binding):
-                continue
             key = binding.source, binding.module
             if key not in allowed:
                 allowed[key] = engine.can_read(actor, binding)
             if allowed[key]:
-                result.append((*key, binding.record_id))
-        return result
+                yield binding
+
+    def visible_targets(engine, cfg, actor):
+        return [
+            (b.source, b.module, b.record_id)
+            for b in readable_bindings(engine, cfg, actor)
+            if b.enabled and not cfg.excluded(b)
+        ]
+
+    @app.get("/collectors/catalog")
+    def catalog(request: Request, engine=Depends(service)):
+        try:
+            return engine.assignment_catalog(request.state.collector_actor)
+        except PermissionError:
+            raise HTTPException(403, "Accès refusé.") from None
+
+    @app.get("/collectors/supervision")
+    def supervision(request: Request, engine=Depends(service)):
+        actor = request.state.collector_actor
+        cfg, revision = engine.runtime_snapshot(refresh=True)
+        allowed = list(readable_bindings(engine, cfg, actor))
+        names = (
+            {(r["module"], r["id"]): r["name"] for r in engine.store.device_inventory()}
+            if any(b.source == "device" for b in allowed)
+            else {}
+        )
+        runs = engine.store.latest_runs([b.code for b in allowed])
+        return dict(
+            revision=revision,
+            items=[
+                dict(
+                    code=b.code,
+                    name=names.get((b.module, b.record_id), "")
+                    if b.source == "device"
+                    else "",
+                    disabled=not b.enabled or cfg.excluded(b),
+                    **runs.get(b.code, {}),
+                )
+                for b in allowed
+            ],
+        )
 
     @app.get("/collectors/status")
     def status(request: Request, engine=Depends(service)):
-        cfg, revision = engine.snapshot()
+        cfg, revision = engine.runtime_snapshot(refresh=True)
         actor = request.state.collector_actor
         privileged = engine.is_admin(actor)
         return dict(
@@ -105,13 +164,15 @@ def register_collectors(app, admin, configure=None, authenticated=None):
             profiles=cfg.profiles,
             templates=templates(),
             disabled_devices=cfg.disabled_devices if privileged else {},
-            os_rules=cfg.os_rules if privileged else [],
+            os_rules=[r.model_dump(exclude={"members"}) for r in cfg.os_rules]
+            if privileged
+            else [],
             defaults=cfg.defaults if privileged else None,
             privileged=privileged,
             credential_labels=cfg.credential_labels if privileged else {},
             account_codes=list(cfg.technical_accounts) if privileged else [],
             credentials=list(cfg.credentials) if privileged else [],
-            bindings=[b for b in cfg.bindings if engine.can_read(actor, b)],
+            bindings=list(readable_bindings(engine, cfg, actor)),
         )
 
     @app.post("/collectors/{operation}")
@@ -126,10 +187,16 @@ def register_collectors(app, admin, configure=None, authenticated=None):
             actor = request.state.collector_actor
             if not isinstance(data, dict):
                 raise ValueError
+            if operation == "probe":
+                return await engine.probe_assignment(data, actor)
             if operation == "device_mode":
                 return {
                     "revision": await asyncio.to_thread(
-                        engine.change, operation, data["value"], data["revision"], actor=actor
+                        engine.change,
+                        operation,
+                        data["value"],
+                        data["revision"],
+                        actor=actor,
                     )
                 }
             if operation == "batch":
@@ -139,8 +206,18 @@ def register_collectors(app, admin, configure=None, authenticated=None):
             if operation == "import":
                 if not await asyncio.to_thread(engine.is_admin, actor):
                     raise PermissionError
-                return Profile.model_validate(json.loads(data["content"], object_pairs_hook=unique_fields))
-            if operation in ("profiles", "credentials", "bindings", "paused", "settings", "os_rules"):
+                return Profile.model_validate(
+                    json.loads(data["content"], object_pairs_hook=unique_fields)
+                )
+            if operation in (
+                "profiles",
+                "credentials",
+                "bindings",
+                "paused",
+                "settings",
+                "os_rules",
+                "assignments",
+            ):
                 if not await asyncio.to_thread(engine.is_admin, actor):
                     raise PermissionError
                 revision = await asyncio.to_thread(
@@ -153,13 +230,25 @@ def register_collectors(app, admin, configure=None, authenticated=None):
                 )
                 return {"revision": revision}
             if operation in ("preview", "refresh"):
-                return await engine.refresh(data["code"], operation == "preview", actor)
+                return await engine.refresh(
+                    data["code"],
+                    operation == "preview",
+                    actor,
+                    scheduled=operation == "preview" and data.get("smart") is True,
+                )
             if operation == "decision":
                 return await asyncio.to_thread(
-                    engine.decide, data["code"], data["sequence"], data["metric"], data["accept"], actor
+                    engine.decide,
+                    data["code"],
+                    data["sequence"],
+                    data["metric"],
+                    data["accept"],
+                    actor,
                 )
             if operation in ("history", "latest", "events"):
-                *_, key, _ = await asyncio.to_thread(engine.resolve, data["code"], True, actor)
+                *_, key, _ = await asyncio.to_thread(
+                    engine.resolve, data["code"], True, actor
+                )
                 if operation == "events":
                     return await asyncio.to_thread(engine.store.events, key)
                 return await asyncio.to_thread(
@@ -172,10 +261,13 @@ def register_collectors(app, admin, configure=None, authenticated=None):
             raise HTTPException(403, "Accès SNMP refusé.") from None
         except Conflict:
             raise HTTPException(
-                409, "Configuration modifiée, adresse non approuvée ou collecte suspendue."
+                409,
+                "Configuration modifiée, adresse non approuvée ou collecte suspendue.",
             ) from None
         except (ValueError, KeyError, TypeError, RecursionError):
-            raise HTTPException(422, "Configuration, référence ou destination SNMP invalide.") from None
+            raise HTTPException(
+                422, "Configuration, référence ou destination SNMP invalide."
+            ) from None
         except HTTPException:
             raise
         except Exception:

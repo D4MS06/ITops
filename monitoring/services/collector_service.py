@@ -18,6 +18,7 @@ from monitoring.config.secrets_vault import default_secrets_directory
 from monitoring.services.module_views import tile_config
 from monitoring.services.snmp_collector import (
     Contract,
+    Metric,
     Overrides,
     Profile,
     destination,
@@ -85,10 +86,42 @@ class Condition(Contract):
 
 
 class OsRule(Overrides):
+    # Existing OS associations have no owner. They retain their approved targets
+    # until an administrator explicitly confirms the central assignment.
     module: Code
-    os_name: str = Field(min_length=1, max_length=128)
+    scope: Literal["type", "os", "device"] = "os"
+    os_name: str = Field(default="", max_length=128)
+    record_id: str = Field(default="", max_length=128)
     profile_id: Code
     enabled: bool = True
+    owner: str = ""
+    include_future: bool = False
+    members: dict[str, str] = Field(default_factory=dict)
+
+    @model_validator(mode="after")
+    def valid_target(self):
+        if (self.scope == "os") != bool(self.os_name.strip()) or (
+            self.scope == "device"
+        ) != bool(self.record_id):
+            raise ValueError("Cible SNMP invalide")
+        return self
+
+    @property
+    def target(self):
+        return (
+            self.module,
+            self.scope,
+            os_key(self.os_name) if self.scope == "os" else self.record_id,
+        )
+
+    def matches(self, module, row):
+        if self.module != module:
+            return False
+        if self.scope == "device":
+            return str(row["id"]) == self.record_id
+        return self.scope == "type" or os_key(
+            row.get("type") or row.get("device_subtype") or ""
+        ) == os_key(self.os_name)
 
 
 class DeviceMode(Contract):
@@ -124,12 +157,19 @@ class Binding(Overrides):
         return self.owner
 
 
+class AppliedBinding(Binding):
+    # Computed for the current inventory, never stored as an individual override.
+    origin: Literal["os", "type", "device"]
+
+
 class Defaults(Overrides):
     interval_s: int = Field(default=900, ge=30, le=86400)
     port: int = Field(default=161, ge=1, le=65535)
     timeout_s: int = Field(default=3, ge=1, le=10)
     retries: int = Field(default=1, ge=0, le=3)
     history: bool = False
+    smart_refresh: bool = True
+    freshness_s: int = Field(default=300, ge=30, le=86400)
     retention_days: int = Field(default=30, ge=1, le=365)
 
 
@@ -177,7 +217,9 @@ class Configuration(Contract):
             (
                 r
                 for r in self.os_rules
-                if r.module == module and os_key(r.os_name) == os_key(label)
+                if r.scope == "os"
+                and r.module == module
+                and os_key(r.os_name) == os_key(label)
             ),
             None,
         )
@@ -209,8 +251,23 @@ class Configuration(Contract):
         }
         if not values["credential_id"]:
             raise ValueError("Identifiants manquants")
+
+        def interval(m):
+            if m.interval_s:
+                return m.interval_s
+            if m.policy == "inventory":
+                return 86400
+            if m.policy == "inherit":
+                return values["interval_s"]
+            return (
+                b.interval_s
+                or getattr(rule, "interval_s", None)
+                or profile.interval_s
+                or 300
+            )
+
         metrics = [
-            m.model_copy(update={"interval_s": m.interval_s or values["interval_s"]})
+            m.model_copy(update={"interval_s": interval(m)})
             for m in profile.metrics
             if m.enabled
         ]
@@ -241,8 +298,8 @@ class Configuration(Contract):
             raise ValueError
         seen = set()
         for rule in self.os_rules:
-            key = rule.module, os_key(rule.os_name)
-            if not key[1] or key in seen or rule.profile_id not in profiles:
+            key = rule.target
+            if key in seen or rule.profile_id not in profiles:
                 raise ValueError("Règle OS invalide")
             seen.add(key)
         for level in [self.defaults, *self.profiles, *self.os_rules]:
@@ -346,10 +403,12 @@ class Collector:
         self.write = write
         self.device_reader = device_reader
         self.inflight = {}
+        self.preview_cache = {}
         self.jobs = {}
         self.slots = asyncio.Semaphore(8)
         self.manual_requests = {}
         self._cached_snapshot = None
+        self._projection = None
 
     def is_admin(self, subject):
         return subject.lower() == "sa" or self.logs.subject_has_auth_role(
@@ -443,6 +502,251 @@ class Collector:
         result = Configuration.load(data), rev
         self._cached_snapshot = result
         return result
+
+    @staticmethod
+    def winning_rule(cfg, module, row):
+        candidates = [
+            r
+            for r in cfg.os_rules
+            if r.matches(module, row)
+            and (not r.owner or r.include_future or str(row["id"]) in r.members)
+        ]
+        return min(
+            candidates,
+            key=lambda r: ("device", "os", "type").index(r.scope),
+            default=None,
+        )
+
+    def runtime_snapshot(self, *, refresh=False):
+        cfg, revision = self.snapshot()
+        if not any(r.owner for r in cfg.os_rules):
+            return cfg, revision
+        cached = self._projection
+        if not refresh and cached and cached[0] is cfg:
+            return cached[1], revision
+        devices = self.store.device_inventory()
+        projected = self.project(cfg, devices)
+        self._projection = (cfg, projected)
+        return projected, revision
+
+    def project(self, cfg, devices):
+        bindings = []
+        manual = set()
+        inherited = {}
+        for b in cfg.bindings:
+            key = b.module, b.record_id
+            if (
+                b.source == "device"
+                and b.os_name
+                and not (b.group or b.condition or b.mappings or b.credential_id)
+            ):
+                inherited[key] = b
+            else:
+                bindings.append(b)
+                if b.source == "device":
+                    manual.add(key)
+        for row in devices:
+            module, rid = row["module"], str(row["id"])
+            key = module, rid
+            if key in manual:
+                continue
+            rule = self.winning_rule(cfg, module, row)
+            prior = inherited.get(key)
+            if not rule or not rule.owner:
+                if prior and rule and os_key(prior.os_name) == os_key(rule.os_name):
+                    bindings.append(prior)
+                continue
+            try:
+                ip = destination(row["ip"], [row["ip"]])
+            except (TypeError, ValueError):
+                continue
+            if not rule.include_future and rule.members.get(rid) != ip:
+                continue
+            keep = (
+                prior
+                and rule.scope == "os"
+                and os_key(prior.os_name) == os_key(rule.os_name)
+                and prior.approved_ip == ip
+            )
+            digest = hashlib.sha256(
+                json.dumps([rule.target, rid, ip]).encode()
+            ).hexdigest()[:40]
+            overrides = (
+                ({k: getattr(prior, k) for k in Overrides.model_fields} if keep else {})
+                if rule.scope == "os"
+                else {k: getattr(rule, k) for k in Overrides.model_fields}
+            )
+            bindings.append(
+                AppliedBinding(
+                    source="device",
+                    module=module,
+                    record_id=rid,
+                    owner=rule.owner,
+                    code=prior.code if keep else "auto_" + digest,
+                    generation=prior.generation if keep else digest,
+                    approved_ip=ip,
+                    os_name=rule.os_name or None,
+                    profile_id=rule.profile_id,
+                    enabled=rule.enabled and (not keep or prior.enabled),
+                    origin=rule.scope,
+                    **overrides,
+                )
+            )
+        return cfg.model_copy(update={"bindings": bindings})
+
+    def assignment_catalog(self, actor):
+        if not self.is_admin(actor) or not self.permits_source(
+            actor, "device", "", "read"
+        ):
+            raise PermissionError
+        return dict(
+            types=self.store.device_types(), devices=self.store.device_inventory()
+        )
+
+    def _assignment(self, cfg, data, actor, remove):
+        if (
+            not remove
+            and isinstance(data, dict)
+            and set(data) == {"module", "scope", "os_name", "record_id", "enabled"}
+        ):
+            if type(data["enabled"]) is not bool:
+                raise ValueError
+            target = OsRule.model_validate(dict(data, profile_id="toggle")).target
+            saved = next((x for x in cfg.os_rules if x.target == target), None)
+            if not saved:
+                raise KeyError
+            saved.enabled = data["enabled"]
+            return
+        if not isinstance(data, dict) or set(data) - {
+            "module",
+            "scope",
+            "os_name",
+            "record_id",
+            "profile_id",
+            "credential_id",
+            "include_future",
+            "enabled",
+        }:
+            raise ValueError
+        rule = OsRule.model_validate(data)
+        old = next((x for x in cfg.os_rules if x.target == rule.target), None)
+        if remove and not old:
+            raise KeyError
+        if old:
+            cfg.os_rules.remove(old)
+        if remove:
+            if old.scope == "os":
+                affected = [
+                    b
+                    for b in cfg.bindings
+                    if b.module == old.module
+                    and b.os_name
+                    and os_key(b.os_name) == os_key(old.os_name)
+                ]
+                if any(
+                    b.mappings or b.group or b.condition or b.credential_id
+                    for b in affected
+                ):
+                    raise Conflict
+                cfg.bindings = [b for b in cfg.bindings if b not in affected]
+            return
+        if not rule.credential_id:
+            raise ValueError
+        access = self._stored_access(cfg, rule.credential_id)
+        catalog = self.assignment_catalog(actor)
+        dtype = next(
+            (item for item in catalog["types"] if item["code"] == rule.module), None
+        )
+        if not dtype or (
+            rule.scope == "os"
+            and os_key(rule.os_name) not in map(os_key, dtype["systems"])
+        ):
+            raise ValueError
+        if old:
+            for field in ("port", "history", "timeout_s", "retries", "interval_s"):
+                setattr(rule, field, getattr(old, field))
+        rule.owner = actor
+        if rule.scope == "device":
+            rule.include_future = False
+        if not rule.include_future:
+            for row in catalog["devices"]:
+                if rule.matches(row["module"], row):
+                    try:
+                        rule.members[row["id"]] = destination(row["ip"], [row["ip"]])
+                    except (TypeError, ValueError):
+                        continue
+            if rule.scope == "device":
+                if not rule.members:
+                    raise ValueError
+                access.approved_destination(rule.members[rule.record_id])
+        for b in cfg.bindings:
+            if b.source != "device" or b.module != rule.module:
+                continue
+            if (
+                rule.scope == "device"
+                and b.record_id == rule.record_id
+                and not b.os_name
+            ):
+                raise Conflict
+            if (
+                rule.scope == "os"
+                and b.os_name
+                and os_key(b.os_name) == os_key(rule.os_name)
+            ):
+                b.profile_id = rule.profile_id
+        cfg.os_rules.append(rule)
+
+    async def _read_metrics(self, ip, settings, metrics):
+        try:
+            return await self.driver(ip, settings, metrics)
+        except Exception as exc:
+            quality = "timeout" if isinstance(exc, TimeoutError) else "unavailable"
+            return [dict(metric=m.key, quality=quality) for m in metrics]
+
+    async def probe_assignment(self, data, actor):
+        self.rate_limit(actor)
+
+        def prepare():
+            catalog = self.assignment_catalog(actor)
+            row = next(
+                (
+                    r
+                    for r in catalog["devices"]
+                    if r["module"] == data["module"] and r["id"] == data["record_id"]
+                ),
+                None,
+            )
+            cfg, _ = self.snapshot()
+            if (
+                not row
+                or row["ip"] != data["ip"]
+                or row["id"] in cfg.disabled_devices.get(row["module"], [])
+            ):
+                raise Conflict
+            if data["credential_id"] in cfg.technical_accounts:
+                self.technical_record(cfg.technical_accounts[data["credential_id"]])
+            access = self._stored_access(cfg, data["credential_id"])
+            ip = access.approved_destination(row["ip"])
+            profile = next(
+                (p for p in cfg.profiles if p.code == data["profile_id"]), None
+            )
+            if not profile:
+                raise ValueError
+            return ip, dict(
+                access.model_dump(),
+                port=profile.port or cfg.defaults.port,
+                timeout_s=profile.timeout_s or cfg.defaults.timeout_s,
+                retries=0,
+            )
+
+        async with self.slots:
+            ip, settings = await asyncio.to_thread(prepare)
+            rows = await self._read_metrics(
+                ip,
+                settings,
+                [Metric(key="uptime", label="Uptime", oid="1.3.6.1.2.1.1.3.0")],
+            )
+        return {"quality": rows[0]["quality"] if rows else "unavailable"}
 
     def _stored_access(self, cfg, code):
         try:
@@ -591,7 +895,8 @@ class Collector:
                 {
                     rule.os_name
                     for rule in cfg.os_rules
-                    if rule.enabled
+                    if rule.scope == "os"
+                    and rule.enabled
                     and (rule.credential_id or cfg.defaults.credential_id) == code
                 }
             )
@@ -628,8 +933,36 @@ class Collector:
         )
         return secrets[field]
 
+    @staticmethod
+    def consultation_due(profile, values, defaults, *, temporary=False):
+        if not defaults.smart_refresh:
+            return set()
+        attempts = {}
+        for row in values:
+            if row["quality"] == "auth_error" and (
+                not temporary
+                or time.time() - (row.get("attempt") or 0) < defaults.freshness_s
+            ):
+                return set()
+            attempts[row["metric"]] = max(
+                row.get("attempt") or 0, attempts.get(row["metric"], 0)
+            )
+        now = time.time()
+        return {
+            m.key
+            for m in profile.metrics
+            if now - attempts.get(m.key, 0)
+            >= (
+                m.interval_s
+                if m.policy == "inventory"
+                or m.interval_s > defaults.interval_s
+                or (m.policy != "inherit" and m.interval_s > 300)
+                else min(m.interval_s, defaults.freshness_s)
+            )
+        }
+
     def record(self, source, module, record_id, actor, sequences=False):
-        cfg, _ = self.snapshot()
+        cfg, _ = self.runtime_snapshot()
         result = {}
         for b in cfg.bindings:
             if (source, module, record_id) != (
@@ -669,6 +1002,7 @@ class Collector:
                     for m in profile.metrics
                 },
                 paused=cfg.paused,
+                refresh_due=bool(self.consultation_due(profile, values, cfg.defaults)),
                 values=values,
                 sequence=rows[0]["sequence"] if rows else 0,
             )
@@ -757,7 +1091,7 @@ class Collector:
         ):
             raise Conflict
         rule = cfg.os_rule(mode.module, label)
-        if not rule or not rule.enabled:
+        if not rule or rule.owner or not rule.enabled:
             raise Conflict
         current = [
             b
@@ -806,10 +1140,17 @@ class Collector:
     def change(self, section, data, revision, remove=False, actor="", *, account=None):
         if type(revision) is not int or type(remove) is not bool:
             raise ValueError
+        if section == "assignments" and (
+            not self.is_admin(actor)
+            or not self.permits_source(actor, "device", "", "read")
+        ):
+            raise PermissionError
         if section == "os_rules":
             if not self.is_admin(actor):
                 raise PermissionError
             rule = OsRule.model_validate(data)
+            if rule.scope != "os" or rule.owner or rule.members or rule.include_future:
+                raise ValueError
             if not remove:
                 fields = self.logs.list_type_fields(rule.module)
                 options = next(
@@ -819,6 +1160,8 @@ class Collector:
                     raise ValueError("OS absent du type")
         if section == "bindings" and not remove:
             data = dict(data, owner=actor)
+            if str(data.get("code", "")).startswith("auto_"):
+                raise ValueError
             data["generation"] = uuid.uuid4().hex
             binding = Binding.model_validate(data)
             self.authorize(actor, binding)
@@ -831,8 +1174,12 @@ class Collector:
             cfg = Configuration.load(raw)
             if section == "device_mode":
                 self._device_mode(cfg, DeviceMode.model_validate(data), actor)
+            elif section == "assignments":
+                self._assignment(cfg, data, actor, remove)
             elif section == "os_rules":
                 old = cfg.os_rule(rule.module, rule.os_name)
+                if old and old.owner:
+                    raise Conflict
                 if old:
                     cfg.os_rules.remove(old)
                 if not remove:
@@ -932,7 +1279,7 @@ class Collector:
         return current + 1
 
     def resolve(self, code, preview=False, actor=None, capture=None):
-        cfg, rev = self.snapshot()
+        cfg, rev = self.runtime_snapshot()
         b = next((x for x in cfg.bindings if x.code == code), None)
         if not b:
             raise KeyError
@@ -970,6 +1317,15 @@ class Collector:
                 row = next((r for r in records if r["id"] == b.record_id), {})
             if capture is not None:
                 capture.update(row)
+            if isinstance(b, AppliedBinding):
+                winning = self.winning_rule(cfg, b.module, {**row, "id": b.record_id})
+                if (
+                    not b.enabled
+                    or not winning
+                    or winning.scope != b.origin
+                    or not winning.enabled
+                ):
+                    raise Conflict
             if b.os_name:
                 if os_key(
                     str(row.get("type") or row.get("device_subtype") or "")
@@ -1038,7 +1394,13 @@ class Collector:
                         True,
                     ),
                     "metrics": {
-                        "__all__": {"enabled", "category", "display_order", "highlight"}
+                        "__all__": {
+                            "enabled",
+                            "category",
+                            "display_order",
+                            "highlight",
+                            "policy",
+                        }
                     },
                 }
             )
@@ -1052,7 +1414,7 @@ class Collector:
     def batch_plan(self, targets, actor):
         if not isinstance(targets, list) or not 1 <= len(targets) <= 100:
             raise ValueError
-        cfg, _ = self.snapshot()
+        cfg, _ = self.runtime_snapshot()
         if cfg.paused:
             raise Conflict
         plan = {}
@@ -1157,8 +1519,17 @@ class Collector:
         b, profile, access, ip, key, rev = await asyncio.to_thread(
             self.resolve, code, preview, actor, original
         )
-        previous = [] if preview else await asyncio.to_thread(self.store.samples, key)
-        if previous and any("write_pending" in row for row in previous[0]["values"]):
+        smart = preview and scheduled
+        previous = (
+            []
+            if preview and not smart
+            else await asyncio.to_thread(self.store.samples, key)
+        )
+        if (
+            not preview
+            and previous
+            and any("write_pending" in row for row in previous[0]["values"])
+        ):
             await self._resume_write(code, key, rev, actor, previous[0]["sequence"])
             original = {}
             b, profile, access, ip, key, rev = await asyncio.to_thread(
@@ -1172,10 +1543,11 @@ class Collector:
         )
         if scheduled and any(v["quality"] == "auth_error" for v in last.values()):
             return []
-        attempts = {v["metric"]: v.get("attempt", 0) for v in last.values()}
+        attempts = {}
         failures = {}
         for value in last.values():
             name = value["metric"]
+            attempts[name] = max(attempts.get(name, 0), value.get("attempt") or 0)
             failures[name] = max(failures.get(name, 0), value.get("failures", 0))
         metrics = [
             m
@@ -1185,13 +1557,27 @@ class Collector:
             >= attempts.get(m.key, 0)
             + m.interval_s * 2 ** min(4, failures.get(m.key, 0))
         ]
+        cached = []
+        if smart:
+            defaults = (await asyncio.to_thread(self.snapshot))[0].defaults
+            wanted = self.consultation_due(profile, last.values(), defaults)
+            cached = [
+                v
+                for v in self.preview_cache.get((key, rev), [])
+                if v["metric"] in wanted and v["attempt"] > attempts.get(v["metric"], 0)
+            ]
+            missing = (
+                self.consultation_due(profile, cached, defaults, temporary=True)
+                & wanted
+            )
+            metrics = [m for m in profile.metrics if m.key in missing]
         due = {m.key for m in metrics}
         for m in profile.metrics:
             if m.key in due:
                 due.update(m.conversion.dependencies())
         metrics = [m for m in profile.metrics if m.key in due]
         if not metrics:
-            return []
+            return cached
         identity = (
             ip,
             b.credential_id,
@@ -1200,7 +1586,6 @@ class Collector:
             b.timeout_s,
             b.retries,
             rev,
-            preview,
             tuple(m.key for m in metrics),
         )
 
@@ -1218,26 +1603,16 @@ class Collector:
                     ] != (key, rev):
                         raise Conflict
                     started = time.time()
-                    try:
-                        return started, await self.driver(
-                            ip,
-                            dict(
-                                access.model_dump(),
-                                port=b.port,
-                                timeout_s=b.timeout_s,
-                                retries=b.retries,
-                            ),
-                            metrics,
-                        )
-                    except Exception as exc:
-                        quality = (
-                            "timeout"
-                            if isinstance(exc, TimeoutError)
-                            else "unavailable"
-                        )
-                        return started, [
-                            dict(metric=m.key, quality=quality) for m in metrics
-                        ]
+                    return started, await self._read_metrics(
+                        ip,
+                        dict(
+                            access.model_dump(),
+                            port=b.port,
+                            timeout_s=b.timeout_s,
+                            retries=b.retries,
+                        ),
+                        metrics,
+                    )
                 finally:
                     await asyncio.to_thread(self.store.release, scope, token)
 
@@ -1252,8 +1627,18 @@ class Collector:
         ):
             raise Conflict
         if preview:
+            if scheduled or actor:
+                fresh = [dict(r, attempt=now) for r in results]
+                # Only preview rows, no credentials or write decisions. Never persist these readings.
+                if len(self.preview_cache) >= 128:
+                    self.preview_cache.pop(next(iter(self.preview_cache)))
+                merged = [v for v in cached if v["metric"] not in due] + fresh
+                self.preview_cache[key, rev] = merged
+                if smart:
+                    return merged
             return results
         rows = [v for v in last.values() if v["metric"] not in identity[-1]]
+        policies = {m.key: m.policy for m in metrics}
         thresholds = {m.key: m.threshold for m in metrics}
         for result in results:
             item = dict(
@@ -1261,6 +1646,7 @@ class Collector:
                 attempt=now,
                 field=b.mappings.get(result["metric"], result["metric"]),
             )
+            item["archive"] = policies[item["metric"]] in ("inherit", "performance")
             item["mode"] = b.modes.get(result["metric"], "dynamic")
             if item["mode"] == "review":
                 item["fingerprint"] = record_fingerprint(b, original)
@@ -1395,6 +1781,8 @@ class Collector:
                 cfg, _ = await asyncio.to_thread(self.snapshot)
                 if cfg.paused:
                     continue
+
+                cfg, _ = await asyncio.to_thread(self.runtime_snapshot, refresh=True)
 
                 async def process(binding):
                     if not binding.enabled or cfg.excluded(binding):

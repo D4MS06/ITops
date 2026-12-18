@@ -142,6 +142,15 @@ class CollectorStore:
                     del disabled[key]
                 else:
                     ids.remove(record_id)
+        if source == "device" and record_id is not None:
+            for rule in kept[:]:
+                if module is not None and rule["module"] != module:
+                    continue
+                if rule.get("record_id") == record_id:
+                    kept.remove(rule)
+                elif record_id in rule.get("members", {}):
+                    del rule["members"][record_id]
+                    changed = True
         if changed or len(remaining) != len(bindings) or len(kept) != len(rules):
             cls.save(cur, dict(cfg, bindings=remaining, os_rules=kept))
 
@@ -154,7 +163,9 @@ class CollectorStore:
             options = available.get("type", {}).get("options") or ""
             labels = {os_key(x) for x in options.split(",")}
             if any(
-                rule["module"] == module and os_key(rule["os_name"]) not in labels
+                rule["module"] == module
+                and rule.get("scope", "os") == "os"
+                and os_key(rule["os_name"]) not in labels
                 for rule in cfg.get("os_rules", [])
             ):
                 raise ValueError(
@@ -233,6 +244,46 @@ class CollectorStore:
             "UPDATE collector_state SET payload=%s, revision=revision+1 WHERE scope='config'",
             (json.dumps(config),),
         )
+
+    def device_inventory(self):
+        with self.transaction() as cur:
+            cur.execute(
+                "SELECT dtype,id,name,ip,subtype FROM devices ORDER BY dtype,name,id"
+            )
+            return [
+                dict(module=t, id=str(i), name=n or "", ip=ip or "", type=subtype or "")
+                for t, i, n, ip, subtype in cur.fetchall()
+            ]
+
+    def device_types(self):
+        with self.transaction() as cur:
+            cur.execute(
+                "SELECT t.code,t.label,f.options FROM device_types t LEFT JOIN device_type_fields f "
+                "ON f.type_code=t.code AND f.field_key='type' ORDER BY t.sort_order,t.label"
+            )
+            return [
+                dict(
+                    code=code,
+                    label=label,
+                    systems=[s.strip() for s in (opts or "").split(",") if s.strip()],
+                )
+                for code, label, opts in cur.fetchall()
+            ]
+
+    def latest_runs(self, codes):
+        if not codes:
+            return {}
+        with self.transaction() as cur:
+            cur.execute(
+                "SELECT binding_id,started,outcome FROM (SELECT binding_id,started,outcome,"
+                "ROW_NUMBER() OVER (PARTITION BY binding_id ORDER BY started DESC) AS position_in_runs "
+                "FROM collector_runs WHERE binding_id IN %s) AS ranked WHERE position_in_runs=1",
+                (tuple(codes),),
+            )
+            return {
+                code: dict(started=started, outcome=outcome)
+                for code, started, outcome in cur.fetchall()
+            }
 
     def samples(self, key, limit=1):
         with self.transaction() as cur:
@@ -373,13 +424,32 @@ class CollectorStore:
             if self.config(cur, True)[1] != revision:
                 return False
             cur.execute(
-                "SELECT observed FROM collector_samples WHERE binding_id=%s AND record_id=%s "
+                "SELECT observed,sequence,payload FROM collector_samples WHERE binding_id=%s AND record_id=%s "
                 "AND generation=%s ORDER BY sequence DESC LIMIT 1",
                 key,
             )
             latest = cur.fetchone()
             if latest and latest[0] >= now:
                 return False
+            if history and latest:
+                # The newest sample is always complete. Keep only the points measured
+                # in this cycle when it becomes a historical sample.
+                previous = json.loads(latest[2])
+                archive = [
+                    v
+                    for v in previous
+                    if v.get("archive", True)
+                    and v.get("attempt", latest[0]) == latest[0]
+                ]
+                if not archive:
+                    cur.execute(
+                        "DELETE FROM collector_samples WHERE sequence=%s", (latest[1],)
+                    )
+                elif len(archive) != len(previous):
+                    cur.execute(
+                        "UPDATE collector_samples SET payload=%s WHERE sequence=%s",
+                        (json.dumps(archive), latest[1]),
+                    )
             if not history:
                 cur.execute(
                     "DELETE FROM collector_samples WHERE binding_id=%s AND record_id=%s",

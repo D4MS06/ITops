@@ -93,8 +93,8 @@ def test_shared_forms(browser_loop):
             Object.defineProperty(crypto,"randomUUID",{value:undefined});
             window.state = {sessionSubject:"sa"};
             window.writes=[];
-            window.requestJson = async (path,options) => ["/collectors/profiles","/collectors/settings","/collectors/os_rules","/collectors/credentials","/collectors/device_mode"].includes(path) ?
-                (writes.push(JSON.parse(options.body)),{revision:2}) : path.includes("runs") ?
+            window.requestJson = async (path,options) => ["/collectors/profiles","/collectors/settings","/collectors/assignments","/collectors/credentials","/collectors/device_mode"].includes(path) ?
+                (writes.push(JSON.parse(options.body)),{revision:2}) : path.endsWith("/catalog") ? {types:[{code:"switch",label:"Switch",systems:["Synology DSM","Linux"]}], devices:[{module:"switch",type:"Synology DSM",id:"x",ip:"192.0.2.1",name:"Syno-Info"}]} : path.endsWith("/supervision")?{items:[{code:"fixture",name:"Syno-Info",outcome:"success",started:42}]}: path.endsWith("/probe")?{quality:"ok"}: path.includes("runs") ?
                 {summary:{success:{count:1,average_ms:10}},runs:[{code:"fixture",started:1,duration_ms:10,outcome:"success"}]} :
                 path.includes("history") ? [3,2,1].map(n=>({observed_at:n,values:[
                     {attempt:n,value:n,field:"Ink",quality:n===2?"timeout":"ok"}]})) :
@@ -103,7 +103,7 @@ def test_shared_forms(browser_loop):
                 values:window.failed?[{quality:"auth_error"},{quality:"auth_error"}]:[
                     {field:"Ink",quality:"ok",value:"<img src=x>"},{metric:"disk",instance:"1",quality:"ok",value:"SSD"}]}} :
                 {revision:1,privileged:!window.readOnly,profiles:Array.from({length:7},(_,i)=>({code:i?"other"+i:"saved",label:i?"other"+i:"saved",metrics:i===1?[{kind:"table"}]:[]})),
-                os_rules:[{module:"switch",os_name:"Synology DSM",profile_id:"saved",credential_id:"vault",enabled:true}],bindings:[{code:"fixture",profile_id:"saved",mappings:{},modes:{}}],credentials:["vault"],templates:[{code:"p",label:"P",metrics:[]}]};
+                os_rules:[{module:"switch",os_name:"Synology DSM",profile_id:"saved",credential_id:"vault",enabled:true}],bindings:[{code:"fixture",module:"switch",record_id:"x",source:"device",os_name:"Synology DSM",enabled:true,approved_ip:"192.0.2.1",profile_id:"saved",mappings:{},modes:{}}],account_codes:["vault"],credentials:["vault","legacy"],templates:[{code:"p",label:"P",metrics:[]},{code:"synology_dsm",label:"Synology DSM",history:false,metrics:[{key:"cpu",oid:"1.3.6.1",label:"CPU",policy:"performance"}]}]};
             await NMPCollectors.mount({root,requestJson});
         }""")
         page.set_default_timeout(4000)
@@ -157,6 +157,12 @@ def test_shared_forms(browser_loop):
         page.fill("#snmp-search", "saved")
         page.click("[name=add]")
         assert not page.locator("[name=code]").count()
+        page.select_option("[name=item]", "template:synology_dsm")
+        page.click("[name=applyTiming]")
+        page.click("[data-itops-confirm-ok]")
+        assert page.input_value("[name=history]") == "true"
+        assert "5 min" in page.locator("[data-metrics]").inner_text()
+        page.select_option("[name=item]", index=0)
         page.fill("[name=label]", "Saved")
         assert not page.locator("[name=credential_id]").count()
         page.click("#add-metric")
@@ -192,6 +198,8 @@ def test_shared_forms(browser_loop):
         page.click("#collector-editor button[type=submit]")
         page.wait_for_function("writes.length===3")
         assert page.evaluate("writes[2].value.defaults.port") == 1161
+        assert page.evaluate("writes[2].value.defaults.smart_refresh") is True
+        assert page.evaluate("writes[2].value.defaults.freshness_s") == 300
         page.get_by_role("button", name="Fermer la notification").click()
         page.click("[name=navigate][value=credentials]")
         assert not page.locator("[name=add]").count()
@@ -234,26 +242,30 @@ def test_shared_forms(browser_loop):
         page.click("[data-itops-confirm-ok]")
         page.wait_for_function("writes.length===4")
         access = page.evaluate("writes.pop().value")
-        assert access["auth_protocol"] == "sha1" and access["code"] == "vault"
+        assert access["auth_protocol"] == "sha1" and access["code"] == "legacy"
         assert "networks" not in access and "networkMode" not in access
         assert "community" not in access and "replaceAccess" not in access
         page.get_by_role("button", name="Fermer la notification").click()
         page.click("[name=navigate][value=profiles]")
         assert page.input_value("#snmp-search") == "saved"
-        page.click("[name=monitor]")
+        page.click("[name=navigate][value=supervision]")
+        page.click("[name=navigate][value=runs]")
         page.click("[name=navigate][value=preview]")
         page.click("[name=test]")
         assert page.locator("[data-shared-child-modal] [name=item]").count() == 1
         page.get_by_text("Fermer", exact=True).first.click()
         page.click("[name=navigate][value=profiles]")
         page.click("[name=settings]")
-        page.click("[name=navigate][value=bindings]")
+        page.click("[name=navigate][value=assignments]")
         page.click("[name=add]")
-        assert page.locator("[name=approved_ip]").count() == 1
+        page.select_option("[name=scope]", "device")
+        assert page.locator("[name=record_id]").count() == 1
+        page.click("[name=cancel]")
         page.click("[name=navigate][value=profiles]")
-        page.click("[name=monitor]")
+        page.click("[name=navigate][value=supervision]")
+        page.click("[name=navigate][value=runs]")
         page.click("#collector-editor button[type=submit]")
-        assert "fixture" in page.locator("#snmp-body").inner_text(timeout=3000)
+        assert "192.0.2.1" in page.locator("#snmp-body").inner_text(timeout=3000)
         page.click("[name=navigate][value=history]")
         page.click("#collector-editor button[type=submit]")
         path = page.locator(".shared-measure-series path").get_attribute(
@@ -261,13 +273,13 @@ def test_shared_forms(browser_loop):
         )
         assert path.count("M") == 2 and "L" not in path
         page.get_by_role("button", name="Fermer la notification").click()
-        page.evaluate(
-            "NMPCollectors.configureOs({requestJson,module:'switch',label:'Synology DSM'})"
-        )
+        page.click("[name=navigate][value=assignments]")
+        page.get_by_role("button", name="Modifier", exact=True).first.click()
         assert page.input_value("[name=profile_id]") == "saved"
-        assert not page.locator("[name=newAccess],[name=interval_s]").count()
-        page.select_option("[name=credential_id]", "vault")
-        page.get_by_text("Enregistrer le réglage SNMP").click()
+        page.click("[name=probe]")
+        page.get_by_text("Connexion réussie", exact=False).wait_for()
+        page.get_by_text("Enregistrer l’affectation", exact=True).click()
+        page.get_by_role("button", name="Confirmer", exact=True).click()
         page.wait_for_function("writes.length===4")
         assert page.evaluate(
             "writes.at(-1).revision===1 && writes.at(-1).value.credential_id==='vault'"
@@ -333,8 +345,9 @@ def test_shared_forms(browser_loop):
         )
         assert not page.locator("[name=settings],[name=add]").count()
         assert not page.get_by_role("button", name="Modifier", exact=True).count()
-        page.click("[name=monitor]")
-        assert "fixture" in page.locator("#snmp-body").inner_text()
+        page.click("[name=navigate][value=supervision]")
+        page.click("[name=navigate][value=runs]")
+        assert "192.0.2.1" in page.locator("#snmp-body").inner_text()
         page.click("[name=navigate][value=preview]")
         page.click("[name=test]")
         page.evaluate("NMPSharedUi.shell.replaceContent(root,'Autre rubrique')")
@@ -457,6 +470,14 @@ def test_shared_forms(browser_loop):
         pending.click(timeout=3000)
         assert page.evaluate("window.configureId") == "y"
         assert not page.locator(".snmp-details").count()
+        page.evaluate("""()=>{
+            const frame=document.createElement("div");
+            frame.className="shared-page-shell";
+            frame.innerHTML='<aside class="shared-page-sidebar"><a href="#other">Navigation</a></aside><div class="shared-page-content"></div>';
+            root.before(frame);
+            root.classList.add("workspace");
+            frame.lastElementChild.append(root);
+        }""")
         page.locator('[data-tree-action="snmp:details"] svg').click(timeout=3000)
         panel = page.locator(".snmp-details")
         panel.get_by_text("Normal", exact=True).wait_for(timeout=3000)
@@ -469,10 +490,14 @@ def test_shared_forms(browser_loop):
             "d"
         )
         assert page.evaluate("window.previewCount") == 1
-        assert (
-            page.locator(".app-modal-panel:has(.snmp-details)").bounding_box()["width"]
-            >= page.viewport_size["width"] - 1
-        )
+        content = page.locator(".shared-page-content")
+        detail = content.locator(".app-modal-panel:has(.snmp-details)")
+        assert detail.bounding_box()["x"] >= content.bounding_box()["x"] > 0
+        assert detail.bounding_box()["width"] <= content.bounding_box()["width"]
+        page.locator(".shared-page-sidebar a").click(trial=True)
+        page.set_viewport_size({"width": 800, "height": 720})
+        assert detail.bounding_box()["width"] <= 800
+        page.set_viewport_size({"width": 1280, "height": 720})
         panel.locator("[name=reload]").click(timeout=3000)
         assert "Normal" in panel.inner_text()
         panel.get_by_text("Disques", exact=True).click(timeout=3000)
@@ -501,7 +526,22 @@ def test_shared_forms(browser_loop):
         page.evaluate('NMPCollectors.details({device_type:"switch",id:"x"})')
         panel.locator("[name=expand]").click(timeout=3000)
         panel.get_by_text("deux relevés").wait_for(timeout=3000)
-        panel.locator("[name=dismiss]").click(timeout=3000)
+        page.locator(".shared-page-sidebar a").click()
+        assert not panel.count()
+        assert page.locator('[data-tree-action="snmp:details"]').first.is_visible()
+        page.evaluate("""async()=> {
+            window.requestJson=async(path)=> {
+                if(!path.includes("/record?")) throw Error("Unexpected request");
+                return {b:{refresh_due:false,label:"Récent",metrics:{},values:[]}};
+            };
+            await NMPCollectors.details({device_type:"switch",id:"x"});
+        }""")
+        assert "Lecture impossible" not in panel.inner_text()
+        assert "Unexpected request" not in panel.inner_text()
+        assert panel.locator("[name=reload]").is_visible()
+        for button in page.get_by_role("button", name="Fermer la notification").all():
+            button.click()
+        panel.locator("[name=dismiss]").click()
         page.evaluate("""async()=> {
             state.sessionSubject="reader";
             window.requestJson=async(path)=> {

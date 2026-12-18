@@ -9402,7 +9402,7 @@ window.addEventListener("message", (event) => {
         return;
     }
     const messageType = String(event.data.type || "");
-    const match = /^([a-z0-9-]+):(content-height|loading|error)$/.exec(messageType);
+    const match = /^([a-z0-9-]+):(content-height|loading|error|snmp-assignments)$/.exec(messageType);
     const code = match?.[1] || (messageType === "network-equipment:return-to-monitoring" ? "network-equipment" : "");
     const frame = getEmbeddedPortalModuleFrame(code);
     if (!frame || event.source !== frame.contentWindow) {
@@ -9416,6 +9416,10 @@ window.addEventListener("message", (event) => {
         return;
     }
     const action = match[2];
+    if (action === "snmp-assignments") {
+        openConfigurationWorkspace("Synchronisation · SNMP",window.NMPCollectors.mount,{initial:"assignments"}).catch(window.NMPSharedUi.dialogs.reportActionError);
+        return;
+    }
     if (action === "error") {
         embeddedPortalFrameLoaders.get(code)?.setContentLoading(false);
         openModal("Module indisponible", `<p class="error-text">${escapeHtml(normalizeErrorMessage(event.data.message || "Initialisation du module impossible."))}</p>`);

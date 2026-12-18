@@ -76,7 +76,7 @@
             const key=String(value||"").trim().toLowerCase().replace(/\s+/g," ");
             return key==="dsm"?"synology dsm":key;
         };
-        return config.os_rules?.find(r=>r.module===module && normalize(r.os_name)===normalize(label));
+        return config.os_rules?.find(r=>(r.scope||"os")==="os" && r.module===module && normalize(r.os_name)===normalize(label));
     }
 
     async function deviceMode(form,module,id,current,previous) {
@@ -102,19 +102,13 @@
         let mode=previous || (off?"off":"auto");
         const os=()=>form.elements.device_subtype?.value||current.device_subtype||current.type||"";
         function selection(){
-            const rule=osRule(cfg,module,os());
             const b=assigned[0];
-            const manual=assigned.length>1 || (b && (!b.os_name || b.condition || b.group || Object.keys(b.mappings||{}).length));
-            const profile=cfg.profiles.find(p=>p.code===(manual?b.profile_id:rule?.profile_id));
-            const ready=!manual && rule?.enabled && profile && (b?.credential_id||rule.credential_id||cfg.defaults?.credential_id);
-            const seconds=b?.interval_s||rule?.interval_s||profile?.interval_s||cfg.defaults?.interval_s||900;
-            const info=manual?"Configuration individuelle dans le moteur SNMP":
-                !profile?"Aucun profil SNMP configuré pour cet OS":
-                !rule.enabled?"Collecte suspendue pour cet OS":!ready?"Aucun accès SNMP associé":
-                !b?.enabled || b.os_name!==rule.os_name || b.approved_ip!==form.elements.ip?.value.trim()
-                    ?"Enregistrez la fiche pour approuver l’adresse IP."
-                    :"Fréquence par défaut : "+(seconds%60===0?seconds/60+" min":seconds+" s");
-            return {rule,ready,help:[profile?.label,info,cfg.paused?"Moteur suspendu":""].filter(Boolean).join(" · ")};
+            const rule=cfg.os_rules?.find(r=>r.module===module && r.scope==="device" && r.record_id===id)
+                ||osRule(cfg,module,os())||cfg.os_rules?.find(r=>r.module===module && r.scope==="type");
+            const info=b ? [profileName(cfg,b.profile_id),scopeNames[originOf(b)],b.enabled?"":"Collecte désactivée"] :
+                rule?[profileName(cfg,rule.profile_id),rule.enabled?"Vérifier dans Synchronisation → SNMP → Affectations":"Collecte désactivée"]:
+                ["Aucune affectation · Synchronisation → SNMP"];
+            return {help:[...info,cfg.paused?"Planification suspendue":""].filter(Boolean).join(" · ")};
         }
         function render(){
             const select=showField({value:mode,options:[
@@ -131,17 +125,8 @@
         render();
         return {render,get value(){return mode;},async save(recordId){
             const disabled=mode==="off";
-            const {rule,ready}=selection();
-            const ip=form.elements.ip?.value.trim()||current.ip;
-            const b=assigned[0];
+            if(disabled===off)return;
             const value={module,record_id:String(recordId),disabled};
-            if(!disabled && ready && ip && (!b?.enabled || b.approved_ip!==ip || b.os_name!==rule.os_name)){
-                if(!await window.NMPSharedUi.dialogs.showConfirm({title:"Autoriser la collecte SNMP",
-                    message:"Autoriser la lecture de "+ip+" avec le profil "+profileName(cfg,rule.profile_id)+" ?",
-                    confirmLabel:"Autoriser",cancelLabel:"Plus tard"})) return;
-                value.approved_ip=ip;
-                value.os_name=rule.os_name;
-            } else if(disabled===off) return;
             try{
                 await requestJson("/collectors/device_mode",{method:"POST",body:JSON.stringify({revision:cfg.revision,value}),errorPresentation:"inline"});
                 await loadTargets();
@@ -151,46 +136,6 @@
         }};
     }
 
-    async function configureOs({requestJson,module,label,rename}) {
-        const cfg=await requestJson("/collectors/status");
-        if (!cfg.privileged) return rename();
-        const rule=osRule(cfg,module,label);
-        const {shell,formControls:ui,notifications,createModalActionsMarkup}=window.NMPSharedUi;
-        const field=ui.createFieldMarkup;
-        const modal=shell.createChildModal({title:"Paramètres de l’OS · "+label,bodyMarkup:
-            '<form class="modal-form">'+ui.createFormSectionMarkup({title:"Synchronisation SNMP",
-            description:"Le profil est proposé aux fiches de cet OS. Chaque adresse doit être approuvée sur sa fiche.",
-            fields:[
-                field({key:"profile_id",label:"Profil de collecte",value:rule?.profile_id||"",options:[
-                    {value:"",label:"Non configuré"},...cfg.profiles.map(p=>({value:p.code,label:p.label}))]}),
-                field({key:"enabled",label:"Autoriser la collecte",inputType:"checkbox",checked:rule?.enabled??true,uncheckedValue:null}),
-                field({key:"credential_id",label:"Compte technique",value:rule?.credential_id||"",options:[
-                    {value:"",label:cfg.defaults?.credential_id?"Accès général · "+accessName(cfg,cfg.defaults.credential_id):"Aucun compte sélectionné"},
-                    ...cfg.credentials.map(value=>({value,label:accessName(cfg,value)}))],
-                    help:"Sélectionnez un compte enregistré dans Comptes techniques."})
-            ]})+'<div role="alert"></div>'+createModalActionsMarkup({buttons:[
-                {type:"button",name:"renameOs",label:"Renommer l’OS",disabled:!!rule,title:rule?"Détacher le profil avant de renommer":""},
-                {type:"submit",className:"primary-btn",label:"Enregistrer le réglage SNMP"}
-            ]})+'</form>'});
-        const form=modal.body.querySelector("form");
-        form.onsubmit=event=>{
-            event.preventDefault();
-            return ui.runSubmission(form,async()=>{
-                const v=Object.fromEntries(new FormData(form));
-                if (!v.profile_id && !rule) return modal.close("cancel");
-                try{
-                    const value=v.profile_id?{...rule,module,os_name:label,profile_id:v.profile_id,
-                        enabled:form.elements.enabled.checked,credential_id:v.credential_id||null}:rule;
-                    await requestJson("/collectors/os_rules",{method:"POST",body:JSON.stringify({
-                        revision:cfg.revision,value,remove:!v.profile_id})});
-                    modal.close("saved");
-                    notifications.show({key:"collector",kind:"success",message:"Configuration SNMP de l’OS enregistrée."});
-                }catch(e){form.querySelector("[role=alert]").textContent=e.message;}
-            });
-        };
-    }
-
-    const protocols=[{value:"sha256",label:"SHA-256 (recommandé)"},{value:"sha1",label:"SHA (SHA-1, compatibilité)"}];
     function snmpFields(version,field,secret,stored={}) {
         if(version==="v2c") return [secret("community","Communauté SNMP","SNMPv2c transmet la communauté sans chiffrement.")];
         return [
@@ -300,7 +245,175 @@
         }));
     }
 
-    async function mount({root, requestJson}) {
+    const protocols=[{value:"sha256",label:"SHA-256 (recommandé)"},{value:"sha1",label:"SHA (SHA-1, compatibilité)"}];
+    const scopeNames={device:"Équipement",os:"OS",type:"Type"};
+    const scopeOf=rule=>rule.scope||"os";
+    const originOf=b=>b.origin|| (b.os_name?"os":"device");
+    const assignmentValue=r=>({module:r.module,scope:scopeOf(r),os_name:r.os_name||"",record_id:r.record_id||"",
+        profile_id:r.profile_id,credential_id:r.credential_id,enabled:r.enabled,include_future:!!r.include_future});
+
+    function assignmentPanel({state,catalog,host,requestJson,valid,reload,openLegacy}){
+        const {shell,formControls:ui,notifications,dialogs}=window.NMPSharedUi;
+        const {types,devices}=catalog;
+        const deviceName=d=>[d.name,d.ip].filter(Boolean).join(" · ");
+        const typeName=m=>types.find(t=>t.code===m)?.label||m;
+        const matches=(r,d)=>r.module===d.module && (scopeOf(r)==="type" ||
+            (scopeOf(r)==="device"?d.id===r.record_id:!!osRule({os_rules:[r]},d.module,d.type)));
+        const describe=r=>[typeName(r.module),r.os_name|| (r.record_id?
+            deviceName(devices.find(d=>matches(r,d))||{name:r.record_id}):"")].filter(Boolean).join(" · ");
+        const rows=state.os_rules.map((r,i)=>{
+            const applied=state.bindings.filter(b=>b.source==="device" && b.module===r.module &&
+                originOf(b)===scopeOf(r) && (scopeOf(r)==="os"?!!osRule({os_rules:[r]},r.module,b.os_name):
+                    scopeOf(r)==="type" || (b.origin && b.record_id===r.record_id)));
+            return {id:"rule"+i,rule:r,scope:scopeNames[scopeOf(r)],target:describe(r),
+                profile:profileName(state,r.profile_id),account:accessName(state,r.credential_id||state.defaults?.credential_id)||"À renseigner",
+                count:applied.length,status:!r.enabled?"Désactivée":!r.owner?"À confirmer":r.include_future?"Actuelle et future":"Cibles enregistrées"};
+        });
+        for(const b of state.bindings.filter(b=>!b.origin && (!b.os_name||b.mappings && Object.keys(b.mappings).length||b.group||b.condition||b.credential_id))){
+            rows.push({id:"binding"+b.code,binding:b,scope:b.source==="custom"?"Module":"Équipement",
+                target:bindingName(state,b),profile:profileName(state,b.profile_id),
+                account:accessName(state,b.credential_id||state.defaults?.credential_id)||"Hérité",count:1,status:b.enabled?"Individuelle":"Désactivée"});
+        }
+        const post=(op,body)=>requestJson("/collectors/"+op,{method:"POST",body:JSON.stringify(body),errorPresentation:"inline"});
+        async function save(value,remove=false,toggle=false){
+            const affected=devices.filter(d=>matches(value,d) && !state.disabled_devices?.[d.module]?.includes(d.id));
+            const message=toggle?(value.enabled?"Activer":"Désactiver")+" la règle "+describe(value)+" sans modifier son périmètre ?":describe(value)+" · "+affected.length+" équipement(s) correspondant à la cible, hors exceptions désactivées. "+
+                (remove?"La règle moins spécifique éventuelle reprendra effet.":(value.enabled?"Les règles plus spécifiques restent prioritaires.":"Cette règle bloque la collecte sur ses cibles.")+
+                (value.include_future?" Les futurs équipements et changements d’adresse seront inclus.":" Les adresses actuelles sont retenues."));
+            if(!await dialogs.showConfirm({title:remove?"Supprimer l’affectation":"Confirmer l’affectation",message,
+                confirmLabel:remove?"Supprimer":"Confirmer",danger:remove})||!valid()) return false;
+            const {module,scope,os_name,record_id,enabled}=value;
+            await post("assignments",{revision:state.revision,value:toggle?{module,scope,os_name,record_id,enabled}:value,remove});
+            await loadTargets();
+            if(valid()) await reload();
+            notifications.show({key:"collector",kind:"success",message:remove?"Affectation supprimée.":"Affectation enregistrée."});
+            return true;
+        }
+        function edit(rule,testing=false){
+            const field=ui.createFieldMarkup;
+            const options=(items,label)=>[{value:"",label},...items];
+            const select=(key,label,value,items,disabled=false)=>field({key,label,value,options:items,disabled,required:true});
+            const check=(key,label,checked)=>field({key,label,checked,inputType:"checkbox",uncheckedValue:null});
+            const locked=!!rule;
+            const value=rule?assignmentValue(rule):{scope:"os",module:types[0]?.code||"",enabled:true,include_future:true};
+            if(rule && !rule.owner && !testing)value.include_future=true;
+            const accounts=state.credentials.filter(k=>state.account_codes?.includes(k)||k===rule?.credential_id);
+            let unregister;
+            const modal=shell.createChildModal({onClose:()=>unregister?.(),title:testing?"Tester la connexion SNMP":rule?"Modifier l’affectation":"Nouvelle affectation",
+                bodyMarkup:'<form class="modal-form"><div data-target></div>'+
+                ui.createFormSectionMarkup({title:"Collecte",columns:2,fields:[
+                    select("profile_id","Profil de collecte",value.profile_id||"",options(state.profiles.map(p=>({value:p.code,label:p.label})),"Choisir un profil"),testing),
+                    select("credential_id","Compte technique",value.credential_id||state.defaults?.credential_id||"",
+                        options(accounts.map(k=>({value:k,label:accessName(state,k)})),accounts.length?"Choisir un compte":"Créer un compte SNMP dans Comptes techniques"),testing),
+                    ...(testing?[]:[check("enabled","Activer la collecte",value.enabled)])]})+
+                '<div data-probe></div><p role="status"></p>'+
+                ui.createModalActionsMarkup({buttons:[{name:"cancel",type:"button",label:"Fermer"},
+                    {name:"probe",type:"button",label:"Tester la connexion"},
+                    ...(testing?[]:[{type:"submit",className:"primary-btn",label:"Enregistrer l’affectation"}])]})+'</form>'});
+            const form=modal.body.querySelector("form"),feedback=form.querySelector("[role=status]");
+            unregister=shell.registerViewDisposer(host,()=>modal.close("navigation"));
+            const close=()=>{unregister?.();modal.close("saved");};
+            const get=k=>form.elements.namedItem(k);
+            const read=()=>({...value,profile_id:get("profile_id").value,credential_id:get("credential_id").value,
+                enabled:get("enabled")?.checked??value.enabled,include_future:get("include_future")?.checked??false});
+            function probeChoices(){
+                const targets=devices.filter(d=>matches(value,d) && d.ip && !state.disabled_devices?.[d.module]?.includes(d.id));
+                shell.replaceContent(form.querySelector("[data-probe]"),field({key:"probe_id",label:"Cible du test ponctuel",
+                    options:targets.length?targets.map(d=>({value:d.id,label:deviceName(d)})):[{value:"",label:"Aucune adresse disponible"}]}));
+                get("probe").disabled=!targets.length;
+                feedback.textContent="";
+            }
+            function draw(){
+                const type=types.find(t=>t.code===value.module);
+                const choices=[select("scope","Affecter à",value.scope,Object.entries(scopeNames).map(([v,label])=>({value:v,label})),locked),
+                    select("module","Type d’équipement",value.module,types.map(t=>({value:t.code,label:t.label})),locked)];
+                if(value.scope==="os") choices.push(select("os_name","OS",value.os_name||"",
+                    options((type?.systems||[]).map(label=>({value:label,label})),"Choisir un OS"),locked));
+                if(value.scope==="device") choices.push(select("record_id","Équipement",value.record_id||"",
+                    options(devices.filter(d=>d.module===value.module).map(d=>({value:d.id,label:deviceName(d)})),"Choisir un équipement"),locked));
+                else if(!testing) choices.push(check("include_future","Inclure les futurs équipements",value.include_future));
+                shell.replaceContent(form.querySelector("[data-target]"),ui.createFormSectionMarkup({title:"Cible",columns:2,fields:choices}));
+                for(const key of ["module","scope","os_name","record_id","include_future"]){
+                    const input=get(key);
+                    if(input) input.onchange=()=>{
+                        value[key]=input.type==="checkbox"?input.checked:input.value;
+                        if(["module","scope"].includes(key)){value.os_name="";value.record_id="";draw();}
+                        else probeChoices();
+                    };
+                }
+                probeChoices();
+            }
+            draw();
+            get("cancel").onclick=close;
+            get("probe").onclick=async()=>{
+                const d=devices.find(d=>d.module===value.module && d.id===get("probe_id").value);
+                const v=read();
+                if(!d||!v.credential_id||!v.profile_id){feedback.textContent="Sélectionnez un profil, un compte et une cible.";return;}
+                get("probe").disabled=true;
+                feedback.textContent="Test de "+d.ip+" en cours…";
+                try{
+                    const result=await post("probe",{module:d.module,record_id:d.id,ip:d.ip,credential_id:v.credential_id,profile_id:v.profile_id});
+                    feedback.textContent=d.ip+" · "+(result.quality==="ok"?"Connexion réussie":qualityName(result.quality));
+                }catch(e){feedback.textContent=e.message;}
+                finally{get("probe").disabled=false;}
+            };
+            form.onsubmit=event=>{
+                event.preventDefault();
+                if(testing)return;
+                const v=read();
+                if(!rule && state.os_rules.some(r=>scopeOf(r)===v.scope && r.module===v.module &&
+                    (v.scope==="os"?osRule({os_rules:[r]},v.module,v.os_name):v.scope==="type"||r.record_id===v.record_id))){
+                    feedback.textContent="Cette cible possède déjà une affectation. Modifiez la ligne existante.";return;
+                }
+                return ui.runSubmission(form,async()=>{
+                    try{if(await save(v))close();}
+                    catch(e){feedback.textContent=e.message;}
+                });
+            };
+        }
+        renderResults(host,"Affectations",{scope:"Priorité",target:"Cible",profile:"Profil",account:"Compte technique",count:"Équipements",status:"État"} ,rows,"",{
+            rowActions:([row])=>row.binding?[{id:"legacy",label:"Modifier",icon:"edit"}]:[
+                {id:"probe",label:"Tester la connexion",icon:"bolt"},{id:"edit",label:"Modifier",icon:"edit"},
+                {id:"toggle",label:row.rule.enabled?"Désactiver":"Activer",icon:row.rule.enabled?"ban":"play"},
+                {id:"delete",label:"Supprimer",icon:"trash",danger:true}],
+            onTreeAction:async({actionId,rows:[row]})=>{
+                if(!valid())return;
+                if(row.binding)return openLegacy(row.binding.code);
+                if(["edit","probe"].includes(actionId))return edit(row.rule,actionId==="probe");
+                const v=assignmentValue(row.rule);
+                if(actionId==="toggle")v.enabled=!v.enabled;
+                await save(v,actionId==="delete",actionId==="toggle");
+            }
+        },{description:"Priorité : équipement spécifique, puis OS, puis type. La désactivation sur la fiche reste prioritaire.",
+            inventoryActions:{create:{name:"add",label:"Ajouter une affectation"}}});
+        host.querySelector("[name=add]").onclick=()=>edit();
+    }
+
+    function supervisionPanel(host,state,items,refreshList){
+        const rows=items.flatMap(item=>{
+            const b=state.bindings.find(b=>b.code===item.code);
+            if(!b)return [];
+            return [{id:b.code,b,name:item.name||b.record_id,ip:b.approved_ip,profile:profileName(state,b.profile_id),
+                origin:b.source==="custom"?"Module":scopeNames[originOf(b)],
+                last:item.started?new Date(item.started*1000).toLocaleString("fr-FR"):"—",
+                status:item.disabled?"Désactivée":({success:"OK",partial:"Partiel",error:"Erreur"}[item.outcome]||"En attente"),
+                disabled:item.disabled}];
+        });
+        renderResults(host,"Supervision",{name:"Équipement",ip:"Adresse IP",profile:"Profil",origin:"Origine",last:"Dernier relevé",status:"État"},rows,"",{
+            rowActions:([r])=>r.disabled?[]:[{id:"details",icon:"telemetry",label:"Détails"},{id:"diagnostic",icon:"alert",label:"Diagnostic"},
+                ...(!state.paused?[{id:"refresh",icon:"restore",label:"Actualiser"}]:[])],
+            onTreeAction:async({actionId,rows:[r]})=>{
+                const row={device_type:r.b.module,id:r.b.record_id,name:r.name,ip:r.ip};
+                const module=r.b.source==="custom"?r.b.module:undefined;
+                if(actionId==="refresh"){await refresh([row],module);await refreshList();return;}
+                return details(row,module,{code:r.id,diagnostic:actionId==="diagnostic"});
+            }
+        },{description:state.paused?"Planification suspendue · Les tests ponctuels restent disponibles.":"Dernière collecte enregistrée par équipement.",
+            inventoryActions:{actions:[{name:"refreshList",label:"Actualiser la liste"}]}});
+        host.querySelector("[name=refreshList]").onclick=refreshList;
+    }
+
+    async function mount({root, requestJson,initial="profiles"}) {
         const {shell,formControls:ui} = window.NMPSharedUi;
         shell.replaceContent(root,'<section data-shared-surface="workspace" data-snmp-workspace>Chargement…</section>');
         const host = root.querySelector("[data-snmp-workspace]");
@@ -325,23 +438,28 @@
             credentials:{label:"Nom de l’accès",count:"Affectations"},
             bindings:{module:"Module",approved_ip:"Adresse IP",profile_id:"Profil",status:"État"}
         };
-        const settings = ["paused","credentials","bindings"];
+        const settings = ["paused","credentials"];
         const monitoring = ["runs","latest","history","events","refresh","preview"];
         const filters = {usage:"",type:"",query:""};
         let version = 0;
-        function show(op = "profiles") {
+        function show(op = "profiles",legacyCode="") {
             if (settings.includes(op) && !state.privileged) return;
             const profiles = op === "profiles";
-            const pages = settings.includes(op) ? settings : monitoring;
-            const navigation = profiles ? "" : shared.inventory.createActionsMarkup({
-                actions:["profiles",...pages.filter(key=>key!==op)].map(key=>({
-                    name:"navigate",value:key,label:key==="profiles"?"Retour aux profils":titles[key]
-                }))
-            });
-            shell.replaceContent(host,(profiles ? "" : `<div class="shared-inventory-actions">${navigation}</div>`)+
-                '<div data-snmp-content></div>');
+            const pages = settings.includes(op) ? settings : monitoring.includes(op)||op==="supervision" ? monitoring : [];
+            const tabs=[["profiles","Profils"],...(state.privileged?[["assignments","Affectations"]]:[]),["supervision","Supervision"]];
+            const navigation=shared.inventory.createActionsMarkup({actions:tabs.map(([value,label])=>({
+                name:"navigate",value,label,primary:value===op
+            }))});
+            const tools=pages.length?shared.inventory.createActionsMarkup({actions:pages.filter(key=>key!==op).map(key=>({
+                name:"navigate",value:key,label:titles[key]
+            }))}):"";
+            shell.replaceContent(host,'<div class="snmp-switcher">'+navigation+'</div><div data-snmp-content></div>'+
+                (tools?'<div class="shared-inventory-actions">'+tools+'</div>':""));
             const content = host.querySelector("[data-snmp-content]");
             host.querySelectorAll("[name=navigate]").forEach(button=>button.onclick=()=>show(button.value));
+            host.querySelectorAll(".snmp-switcher [name=navigate]").forEach(button=>{
+                button.setAttribute("aria-pressed",String(button.value===(pages===monitoring?"supervision":op==="bindings"?"assignments":settings.includes(op)?"profiles":op)));
+            });
             const current = ++version;
             const valid = () => host.isConnected && current === version;
             const title = titles[op];
@@ -350,7 +468,7 @@
                 const next = await requestJson("/collectors/status");
                 if (!host.isConnected || next.revision < state.revision) return;
                 state = next;
-                if (valid()) show(op);
+                if (valid()) show(op==="bindings"?"assignments":op);
             };
             const edit = (code="") => {
                 const child = ["credentials","preview"].includes(op);
@@ -387,8 +505,19 @@
                     return content;
                 }});
             };
+            if(op==="assignments" || op==="supervision"){
+                const assignments=op==="assignments";
+                const path=assignments?"/collectors/catalog":"/collectors/supervision";
+                content.textContent="Chargement…";
+                requestJson(path,{errorPresentation:"inline"}).then(data=>{
+                    if(!valid())return;
+                    if(assignments)assignmentPanel({state,catalog:data,host:content,requestJson,valid,reload,openLegacy:code=>show("bindings",code)});
+                    else supervisionPanel(content,state,data.items,reload);
+                }).catch(error=>{if(valid())content.textContent=error.message;});
+                return;
+            }
             if (inventories[op]) {
-                const rows = state[op].map(item => {
+                const rows = state[op].filter(item=>op!=="bindings"||item.code===legacyCode).map(item => {
                     if (op === "credentials") return {id:item,code:item,label:accessName(state,item),count:state.bindings.filter(b=>(b.credential_id||(b.os_name && osRule(state,b.module,b.os_name)?.credential_id)||state.defaults?.credential_id)===item).length};
                     if (profiles) {
                         const links = state.bindings.filter(b=>b.profile_id===item.code);
@@ -422,8 +551,8 @@
                 },{
                     description:op==="credentials"?"Créez ou modifiez les identifiants dans la fiche du compte technique. Les anciens accès non rattachés restent modifiables ici.":profiles ? "Planification SNMP "+(state.paused?"suspendue":"active") : "",
                     inventoryActions:{
-                        create:state.privileged && op!=="credentials" ? {name:"add",label:profiles?"Créer un profil":"Ajouter"} : null,
-                        actions:profiles ? [{name:"monitor",label:"Suivi des collectes"},
+                        create:state.privileged && profiles ? {name:"add",label:profiles?"Créer un profil":"Ajouter"} : null,
+                        actions:profiles ? [
                             {name:"resetFilters",label:"Réinitialiser les filtres"},
                             state.privileged && {name:"settings",title:titles.paused,iconOnly:true,icon:"settings"}] : []
                     },
@@ -434,10 +563,11 @@
                         filter("type","Lecture","Avec table","Sans table")
                     ]}) : ""
                 });
-                if (state.privileged && op!=="credentials") list.querySelector("[name=add]").onclick = ()=>edit();
+                if (state.privileged && profiles) list.querySelector("[name=add]").onclick = ()=>edit();
+                if(op==="bindings" && legacyCode) edit(legacyCode);
                 if (profiles) {
                     if (state.privileged) list.querySelector("[name=settings]").onclick = ()=>show("paused");
-                    list.querySelector("[name=monitor]").onclick = ()=>show("runs");
+
                     const controls = list.querySelectorAll("[data-tree-quick-filter]");
                     controls.forEach(control=>control.onchange=()=>{
                         filters[control.dataset.treeQuickFilter]=control.value;
@@ -455,7 +585,7 @@
                 content.querySelector("[name=test]").onclick = ()=>edit();
             } else edit();
         }
-        show();
+        show(initial==="assignments" && state.privileged?"assignments":"profiles");
     }
 
     async function removeItem({op,code,state,requestJson,done,valid}) {
@@ -536,7 +666,7 @@
                 const container = fields.querySelector("[data-metrics]");
                 function draw(){
                     const rows=metrics.map((m,i)=>({id:String(i),label:m.label,unit:m.unit,
-                        enabled:m.enabled===false?"Non":"Oui",frequency:m.interval_s?m.interval_s+" s":"Héritée"}));
+                        enabled:m.enabled===false?"Non":"Oui",frequency:m.interval_s?m.interval_s+" s":m.policy==="inventory"?"24 h":!data.interval_s && ["monitoring","performance"].includes(m.policy)?"5 min":"Héritée"}));
                     renderResults(container,"Informations à collecter",{enabled:"Collecter",label:"Information",unit:"Unité",frequency:"Fréquence"},rows,"",{
                         rowActions:([row])=>[
                             {id:"toggle",label:row.enabled==="Oui"?"Désactiver":"Activer",icon:row.enabled==="Oui"?"ban":"play"},
@@ -550,7 +680,22 @@
                                 title:"Retirer la métrique",message:"Retirer "+row.label+" du profil ?",confirmLabel:"Retirer"})) metrics.splice(i,1);
                             if(container.isConnected) draw();
                         }
-                    },{inventoryActions:{create:{id:"add-metric",label:"Ajouter une métrique"}}});
+                    },{inventoryActions:{create:{id:"add-metric",label:"Ajouter une métrique"},
+                        actions:data.code==="synology_dsm" && state.templates.some(t=>t.code===data.code)?
+                            [{name:"applyTiming",label:"Appliquer les fréquences Synology"}]:[]}});
+                    const apply=container.querySelector("[name=applyTiming]");
+                    if(apply)apply.onclick=async()=>{
+                        const template=state.templates.find(t=>t.code===data.code);
+                        if(!await window.NMPSharedUi.dialogs.showConfirm({title:"Fréquences Synology",
+                            message:"Appliquer les usages et les intervalles recommandés aux OID reconnus et activer les courbes du profil ? Vérifiez le brouillon avant d’enregistrer.",
+                            confirmLabel:"Appliquer"}))return;
+                        for(const m of metrics){
+                            const source=template.metrics.find(t=>t.key===m.key && t.oid===m.oid);
+                            if(source) Object.assign(m,{policy:source.policy,interval_s:source.interval_s});
+                        }
+                        form.elements.history.value="true";
+                        draw();
+                    };
                     container.querySelector("#add-metric").onclick=()=>metricEditor(metrics.length);
                 }
                 function metricEditor(index){
@@ -564,6 +709,9 @@
                         input(n+"unit","Unité",m.unit),
                         ]);
                     const advanced = group("Conversion et seuils",[
+                        input(n+"policy","Usage de la mesure",m.policy||"inherit",[
+                            {value:"inherit",label:"Hériter du profil"},{value:"inventory",label:"Inventaire · quotidien"},
+                            {value:"monitoring",label:"Supervision · état actuel"},{value:"performance",label:"Performance · courbes si activées"}]),
                         input(n+"category","Rubrique",m.category||"",null,{maxlength:48,placeholder:"Automatique"}),
                         input(n+"display_order","Ordre d’affichage",m.display_order||0,null,{inputType:"number",min:0,max:999}),
                         input(n+"highlight","Afficher dans le résumé",String(highlighted(m)),[{value:"false",label:"Non"},{value:"true",label:"Oui"}]),
@@ -598,7 +746,7 @@
                             recovery:Number(values[n+"recovery"]),consecutive:Number(values[n+"consecutive"])} : null;
                         if (threshold && !values[n+"recovery"]) throw Error("Rétablissement requis.");
                         const updated = {enabled:m.enabled!==false,key:values[n+"key"],label:values[n+"label"],oid:values[n+"oid"],threshold,
-                            category:values[n+"category"].trim(),display_order:Number(values[n+"display_order"]),highlight:values[n+"highlight"]==="true",
+                            policy:values[n+"policy"],category:values[n+"category"].trim(),display_order:Number(values[n+"display_order"]),highlight:values[n+"highlight"]==="true",
                             kind:values[n+"kind"],type:values[n+"type"],unit:values[n+"unit"],
                             interval_s:Number(values[n+"interval_s"])||null,conversion};
                         if(metrics.some((item,i)=>index!==i && item.key===updated.key)) throw Error("Clé déjà utilisée.");
@@ -708,6 +856,9 @@
                         options:[{value:"true",label:"Suspendue"},{value:"false",label:"Active"}]}),access(defaults,true)
                 ]})+fold("Planification et historique",timing(defaults,true).join("")+
                     numeric(defaults,"retention_days","Conservation (jours)",1,365,true))+
+                    fold("Actualisation à la consultation",field({key:"smart_refresh",label:"Actualisation intelligente",
+                        value:String(defaults.smart_refresh??true),options:[{value:"true",label:"Activée"},{value:"false",label:"Désactivée"}]})+
+                        numeric({freshness_s:defaults.freshness_s??300},"freshness_s","Seuil de fraîcheur (secondes)",30,86400,true))+
                     fold("Paramètres avancés",transport(defaults,true).join(""));
                 return;
             }
@@ -841,7 +992,7 @@
                             throw Error("Ce code existe déjà. Sélectionnez-le pour le modifier.");
                     }
                     else if (op === "paused") {
-                        body.value={paused:data.paused==="true",defaults:{...readSettings(data),retention_days:Number(data.retention_days)}};
+                        body.value={paused:data.paused==="true",defaults:{...readSettings(data),smart_refresh:data.smart_refresh==="true",freshness_s:Number(data.freshness_s),retention_days:Number(data.retention_days)}};
                         if(body.value.defaults.retention_days<defaults.retention_days && !await window.NMPSharedUi.dialogs.showConfirm({
                             title:"Réduire la conservation",message:"Les anciennes mesures et alertes seront supprimées à la prochaine purge."})) return false;
                     }
@@ -926,13 +1077,13 @@
         }
         return {summary,tabs,issues};
     }
-    async function details(row,module) {
+    async function details(row,module,options={}) {
         const {shell,formControls:ui,notifications}=window.NMPSharedUi;
         const escape=window.NMPSharedApi.escapeHtml;
         const params={source:module?"custom":"device",module:module||row.device_type,record_id:String(row.id)};
         const subject=state.sessionSubject;
         let groups,index=0,selected="Général",tree,expanded=false;
-        const modal=shell.createChildModal({onClose:()=>tree?.destroy?.(),title:"Détails SNMP · "+(row.name||row.label||row.ip||row.id),
+        const modal=shell.createChildModal({expandInContent:true,onClose:()=>tree?.destroy?.(),title:"Détails SNMP · "+(row.name||row.label||row.ip||row.id),
             bodyMarkup:'<div class="snmp-details" aria-live="polite">Chargement des mesures…</div>'});
         const host=modal.body.querySelector(".snmp-details");
         const current=()=>host.isConnected && subject===state.sessionSubject;
@@ -943,22 +1094,31 @@
             (expanded && row.unit==="%" && Number.isFinite(Number(row.value)) && row.value>=0 && row.value<=100?
                 '<progress data-usage aria-label="'+escape(label)+'" max="100" value="'+Number(row.value)+'"></progress>':"")+
             (warning?'<small>'+escape(warning)+'</small>':"")+'</div>').join("")+'</div>':"";
-        const read=(op,code)=>requestJson("/collectors/"+op,{
-            method:"POST",body:JSON.stringify({code}),errorPresentation:"inline"
+        const read=(op,code,smart=false)=>requestJson("/collectors/"+op,{
+            method:"POST",body:JSON.stringify(smart?{code,smart}:{code}),showGlobalLoading:false,errorPresentation:"inline"
         });
-        async function reload(code,group){
+        async function reload(code,group,smart=false){
             if(group.loading || !current() || !permitted()) return;
             group.loading=true;
             group.error="";
             draw();
-            notifications.show({key,kind:"loading",message:"Lecture SNMP en cours…"});
+            if(!smart) notifications.show({key,kind:"loading",message:"Lecture SNMP en cours…"});
             try{
-                const values=await read("preview",code);
+                const values=await read("preview",code,smart);
+                if(smart && !values.length)return;
                 const received=values.some(r=>r.quality==="ok");
                 if(received || !group.values.length){
                     const rowKey=item=>JSON.stringify([item.metric,item.instance ?? ""]);
                     const previous=new Map(group.values.map(item=>[rowKey(item),item]));
-                    group.values=values.map(item=>{
+                    const updated=new Set(values.map(item=>item.metric));
+                    const unchanged=smart?group.values.filter(item=>!updated.has(item.metric)):[];
+                    const failed=new Set(values.filter(v=>v.quality!=="ok").map(v=>v.metric));
+                    const receivedKeys=new Set(values.map(rowKey));
+                    for(const last of group.values){
+                        if(failed.has(last.metric) && !receivedKeys.has(rowKey(last)))
+                            unchanged.push({...last,quality:"unavailable",stale:true});
+                    }
+                    group.values=unchanged.concat(values.map(item=>{
                         const last=previous.get(rowKey(item));
                         if(!last) return item;
                         const result={...item,alert:last.alert};
@@ -966,8 +1126,8 @@
                             Object.assign(result,{value:last.value,unit:last.unit,last_success:last.last_success,stale:true});
                         }
                         return result;
-                    });
-                    group.previewAt=Date.now()/1000;
+                    }));
+                    group.previewAt=values.reduce((stamp,v)=>Math.max(stamp,v.attempt||0),0)||Date.now()/1000;
                 }
                 if(!received){
                     group.error="Aucune valeur reçue. "+(values.length?qualityName(values[0].quality):"");
@@ -975,7 +1135,7 @@
             }catch(e){group.error=e.message||"Lecture impossible.";}
             finally{
                 group.loading=false;
-                notifications.show({key,kind:group.error?"error":"success",message:group.error||"Lecture SNMP terminée."});
+                if(!smart) notifications.show({key,kind:group.error?"error":"success",message:group.error||"Lecture SNMP terminée."});
                 if(current() && groups[index][1]===group) draw();
             }
         }
@@ -993,9 +1153,9 @@
         }
         function openProfile(){
             const [code,group]=groups[index];
-            if(permitted() && !group.attempted){
+            if(permitted() && group.refresh_due!==false && !group.attempted){
                 group.attempted=true;
-                return reload(code,group);
+                return reload(code,group,true);
             }
             draw();
         }
@@ -1089,9 +1249,11 @@
         try{
             groups=Object.entries(await requestJson("/collectors/record?"+new URLSearchParams(params),{errorPresentation:"inline"}));
             if(!current()) return;
+            index=Math.max(0,groups.findIndex(([key])=>key===options.code));
+            if(options.diagnostic){expanded=true;selected=null;modal.setExpanded(true);}
             if(groups.length) await openProfile();
             else host.textContent=!module && osRule(inheritance,row.device_type,row.device_subtype||row.type)
-                ?"Profil hérité de l’OS. Aucune collecte disponible. Vérifiez l’accès associé à l’OS, puis enregistrez la fiche en mode Automatique et approuvez son adresse IP."
+                ?"Vérifiez la cible, le profil et le compte dans Synchronisation → SNMP → Affectations."
                 :"Aucune affectation SNMP accessible pour cette fiche.";
         }catch(e){if(current()) host.textContent=e.message;}
     }
@@ -1212,7 +1374,7 @@
                 if (connect && permitted() && !this.checkedFreshness) {
                     this.checkedFreshness = true;
                     const stale = Object.entries(result).filter(([,group]) =>
-                        !group.paused && (!group.values.length || group.values.some(v=>v.stale)));
+                        !group.paused && group.refresh_due!==false && (!group.values.length || group.values.some(v=>v.stale)));
                     for (const [code] of stale) {
                         requestJson("/collectors/due",{method:"POST",body:JSON.stringify({code}),
                             showGlobalLoading:false,errorPresentation:"inline"}).then(() => {
@@ -1288,7 +1450,7 @@
             if (module || inheritance.disabled_devices?.[row.device_type]?.includes(String(row.id)) ||
                 !osRule(inheritance,row.device_type,row.device_subtype||row.type)) return [];
             return [{id:"snmp:configure",label:"Configurer la collecte SNMP",icon:"telemetry",
-                title:"SNMP non autorisé · Ouvrir la fiche pour approuver l’adresse IP",
+                title:"Ouvrir Synchronisation → SNMP → Affectations",
                 className:"inventory-action-btn is-muted"}];
         }
         return [{id:"snmp:details",label:"Détails SNMP",title:"Détails SNMP",icon:"telemetry"}];
@@ -1312,5 +1474,5 @@
             report(ok+" collecte(s) réussie(s) sur "+result.length,ok === result.length ? "success" : "error");
         } catch(e) { report(e.message,"error"); }
     }
-    window.NMPCollectors = {deviceMode,configureOs,mount,enrichAccounts,secretActions,markup,attach,actions,detailActions,details,refresh,loadTargets};
+    window.NMPCollectors = {deviceMode,mount,enrichAccounts,secretActions,markup,attach,actions,detailActions,details,refresh,loadTargets};
 })();

@@ -8879,8 +8879,12 @@ contextMenu.addEventListener("click", async (event) => {
 async function runDeviceContextAction(action, device, typeCode = "") {
     if (action === "snmp:details") return window.NMPCollectors.details(device);
     if (action === "snmp:configure") {
-        if (!networkEquipmentModuleContext) return openDeviceInNetworkEquipmentModule(device, true);
-        return openDeviceModal(device, { mode: "edit", focusSnmp: true });
+        if (window.parent !== window && embeddedPortalModuleCode) {
+            window.parent.postMessage({type:embeddedPortalModuleCode+":snmp-assignments"},window.location.origin);
+            return;
+        }
+        return window.NMPSharedUi.notifications.show({key:"snmp-configure",kind:"info",
+            message:"Ouvrez Synchronisation → SNMP → Affectations dans le portail."});
     }
     if (action === "type:view" && typeCode) {
         await viewDeviceTypeInventory(typeCode);
@@ -9678,9 +9682,7 @@ async function handleApplicationModalClick(event) {
             }
             renderDeviceTypeSchemaEditor();
         };
-        if (editor.createMode || state.sessionRoleCode !== "admin") return rename();
-        await window.NMPCollectors.configureOs({requestJson,module:editor.typeCode,label:oldLabel,rename});
-        return;
+        return rename();
     }
     if (action === "types:os:delete") {
         const editor = state.typeSchemaEditor;
