@@ -7,6 +7,10 @@ de reprise unique du chantier.
 
 ITops est un portail web hébergé sous Linux. Suivre le [README](../../../README.md) pour l’installation Debian et les mises à jour. Vérifier les dépendances Python de `requirements.txt`, le service systemd, l’accès depuis le navigateur et la collecte sur une cible de test autorisée. Les essais locaux historiques ne valident pas la production Linux.
 
+## Compatibilité Debian 12
+
+Avec Python 3.11.2 de Debian 12, les deux manifestes sélectionnent PySNMP 7.1.32. À partir de Python 3.11.5, ils conservent la version 7.1.37. La sélection est automatique dans le venv du service. Une interruption à l’étape 3 de la mise à jour peut laisser Git sur la nouvelle branche avant le redémarrage du service. Après publication du correctif, relancer le script de mise à jour en indiquant explicitement la branche voulue.
+
 ## Audit du 18 décembre 2026
 
 Branche locale `feature/collecteur-snmp`. Comptes techniques AD réservés au type Standard, identifiants SNMP locaux mutualisables. Le transfert effectué avant cet audit sur Syno-Info a conservé la référence du coffre et produit 30 valeurs valides. Aucun autre équipement réel testé. L’historisation du NAS est désactivée.

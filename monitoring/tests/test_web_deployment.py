@@ -10,8 +10,22 @@ from urllib.error import URLError
 from urllib.request import urlopen
 
 import pytest
+from packaging.requirements import Requirement
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
+
+
+@pytest.mark.parametrize("version", ["3.11.2", "3.11.4", "3.11.5", "3.12.0"])
+def test_snmp_dependency_selection(version):
+    env = {"python_full_version": version, "python_version": version.rsplit(".", 1)[0]}
+    selected = []
+    for filename in ("requirements.txt", "requirements-projet.txt"):
+        lines = (PROJECT_ROOT / filename).read_text(encoding="utf-8").splitlines()
+        requirements = [Requirement(line) for line in lines if line.lower().startswith("pysnmp")]
+        (active,) = [req for req in requirements if req.marker is None or req.marker.evaluate(env)]
+        selected.append(str(active.specifier))
+    expected = "==7.1.32" if version in ("3.11.2", "3.11.4") else "==7.1.37"
+    assert selected == [expected, expected]
 
 
 def test_web_runtime_files():

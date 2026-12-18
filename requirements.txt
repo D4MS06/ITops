@@ -1,5 +1,7 @@
 aioping==0.4.0
-pysnmp==7.1.37
+# Debian 12 ships Python 3.11.2. PySNMP 7.1.33+ requires at least 3.11.5.
+pysnmp==7.1.32; python_full_version < "3.11.5"
+pysnmp==7.1.37; python_full_version >= "3.11.5"
 fastapi>=0.128.0,<0.129.0
 httpx>=0.28.0,<0.29.0
 keyring==25.7.0
