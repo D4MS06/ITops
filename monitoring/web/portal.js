@@ -656,6 +656,7 @@ function persistToken(token) {
 }
 
 function clearSessionState() {
+    window.NMPSharedTerminal?.clear();
     portalModuleLoadVersion++;portalModuleLoad=null;portalMonitoringSummaryVersion++;
     portalOverviewEntityCode='';
     portalOverviewSummaryVersion++;
@@ -865,6 +866,7 @@ async function restoreSession() {
             verifySession: () => requestJson("/auth/me", { cache: "no-store", showGlobalLoading: false }),
             onIdle: () => logout(),
         });
+        if (window.parent === window) window.NMPSharedTerminal?.restore(getMonitoringDeviceRepository);
         renderSessionProfile();
         return true;
     } catch (error) {
@@ -2106,6 +2108,7 @@ function nativeMonitoringDeviceActions(device, {schema,configBackupsEnabled=fals
         {id:"config-import",label:"Importer un fichier",group:'Configuration',visible:configEnabled},
         {id:"config-manage",label:"Gérer les fichiers",group:'Configuration',visible:configEnabled,disabled:!hasConfig},
         {id:"copy-name",label:"Le nom",group:'Copier'},{id:"copy-ip",label:"L’adresse IP",group:'Copier'},
+        ...(window.NMPSharedTerminal?.actions(remoteActions, state.portalModules) || []),
         ...remoteActions.map(action=>({id:'remote:'+action.action_key,icon:'screen',rowAction:action.action_key===defaultRemote?.action_key,label:action.label||remote.actionLabel(action.action_key),title:`Prise en main avec ${action.label||remote.actionLabel(action.action_key)}`,group:'Prise en main',disabled:!remote.canRunActionForDevice(current,action)})),
         ...Object.entries(MONITORING_NETWORK_TOOLS).map(([key,tool])=>({id:'tool:'+key,label:tool.label,group:'Outils réseau'})),
     ];
@@ -2237,6 +2240,7 @@ async function openNativeMonitoringDeviceEditor(device) {
 }
 
 async function handleNativeMonitoringDeviceContextAction(action, device) {
+    if (action === "ssh-terminal") return window.NMPSharedTerminal.openDevice(device, getMonitoringDeviceRepository());
     const normalized = String(action || "").trim().toLowerCase();
     if (normalized.startsWith("remote:")) {
         await runNativeMonitoringRemoteAction(device, normalized.slice("remote:".length));
@@ -5326,6 +5330,7 @@ function buildSecretsVaultModalMarkup(status) {
         </section>
         ${createModalActionsMarkup({ buttons: [
             ...(!initialized && !external ? [{ label: "Initialiser localement", type: "button", action: "secrets-vault:initialize" }] : []),
+            { label: "Comptes et clés SSH", type: "button", action: "secrets-vault:ssh" },
             { label: "Tester le coffre", type: "button", action: "secrets-vault:test" },
             { preset: "close" },
         ] })}
@@ -28138,6 +28143,11 @@ appModalBody.addEventListener("click", async (event) => {
         return;
     }
     try {
+        if (button.dataset.action === "secrets-vault:ssh") {
+            await openConfigurationWorkspace("Comptes et clés SSH", ({root}) =>
+                window.NMPSharedSSHAccounts.mount(root, window.NMPDeviceRepository.create({requestJson})));
+            return;
+        }
         if (button.dataset.action === "secrets-vault:initialize") {
             await requestJson("/admin/security/vault/initialize", { method: "POST", body: JSON.stringify({}) });
             await openSecretsVaultModal();

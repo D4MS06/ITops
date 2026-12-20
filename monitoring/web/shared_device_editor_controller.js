@@ -28,6 +28,9 @@
                 const byAccess = new Map((credentialState.items || []).map((item) => [item.access, item]));
                 accessRows = [...targets].filter((access) => ["web", "ssh", "remote_desktop", "teamviewer"].includes(access)).map((access) => ({ ...(byAccess.get(access) || { access, login: "", has_password: false }), active: true, isDefault: access === defaultAccess }));
                 for (const item of credentialState.items || []) if (!targets.has(item.access) && (item.login || item.has_password)) accessRows.push({ ...item, active: false });
+                for (const account of credentialState.ssh_accounts || []) {
+                    accessRows.push({...account, access:"ssh", active:targets.has("ssh"), isDefault:false});
+                }
                 accessRows.sort((a, b) => Number(b.access === defaultAccess) - Number(a.access === defaultAccess));
                 if (accessTree) { accessTree.render(); return; }
                 credentialsSection.replaceChildren();
@@ -44,7 +47,7 @@
                 class AccessTreeView extends window.NMPSharedUi.treeView.SharedTreeView {
                     constructor() {
                         super({ headElement: head, bodyElement: body, columnVisibility: false,
-                            getRows: () => accessRows, getRowKey: (row) => row.access,
+                            getRows: () => accessRows, getRowKey: (row) => row.account_id || row.access,
                             getColumns: () => [
                                 { key: "access", label: "Accès", value: (row) => `${window.NMPRemoteActions?.actionLabel(row.access) || row.access}${row.isDefault ? " (par défaut)" : ""}${row.active ? "" : " (indisponible)"}` },
                                 { key: "login", label: "Identifiant", value: (row) => row.access === "teamviewer" ? getCurrent().id_Teamviewer || "—" : row.login || "—" },
@@ -54,7 +57,11 @@
                             rowActions: [
                                 { id: "reveal", icon: "reveal-password", title: "Afficher le mot de passe", columnOnly: true, visible: ([row]) => row.has_password && credentialState.can_reveal !== false },
                                 { id: "edit", icon: "edit", title: "Modifier les identifiants", visible: ([row]) => credentialState.can_manage && row.active && row.access !== "teamviewer" },
-                                { id: "copy", icon: "copy", title: "Reprendre les identifiants existants", visible: ([row]) => credentialState.can_manage && row.active && row.access !== "teamviewer" && !row.login && !row.has_password && credentialState.has_legacy_credentials },
+                                { id: "hostTrust", icon: "ssh-terminal", title: "Vérification des empreintes SSH",
+                                    visible: ([row]) => row.active && row.access === "ssh" && !row.account_id && Boolean(credentialState.can_configure_ssh) },
+                                { id: "terminalConfig", icon: "settings", title: "Configurer le terminal SSH",
+                                    visible: ([row]) => row.active && row.access === "ssh" && !row.account_id && Boolean(credentialState.can_configure_ssh) },
+                                { id: "copy", icon: "copy", title: "Reprendre les identifiants existants", visible: ([row]) => credentialState.can_manage && row.active && row.access !== "teamviewer" && !row.account_id && !row.login && !row.has_password && credentialState.has_legacy_credentials },
                             ],
                             onTreeAction: ({ actionId, rows }) => handleAccessAction(actionId, rows[0]),
                         });
@@ -69,11 +76,62 @@
                 await onCredentialsSaved?.();
             }
 
+            async function openTerminalConfig() {
+                const config = await credentialRepository.terminalConfig(typeCode, id);
+                if (!form.isConnected) return;
+                const ui = window.NMPSharedUi;
+                const field = ui.createFieldMarkup;
+                const roles = config.eligible_roles;
+                const modal = ui.shell.createChildModal({
+                    title: "Configurer le terminal SSH",
+                    width: "min(620px, calc(100vw - 40px))",
+                    bodyMarkup: `<form class="modal-form">
+                        ${field({ key: "address", label: "Adresse enregistrée", value: config.address, readOnly: true })}
+                        ${field({ key: "port", label: "Port SSH", inputType: "number", value: config.port, required: true })}
+                        ${field({ key: "hostKey", label: "Clé publique de l’hôte", value: config.approved_key, multiline: true,
+                            help: "Utilisez la clé OpenSSH vérifiée par un canal indépendant. Ne collez jamais de clé privée." })}
+                        ${field({ key: "policy", label: "Autre technicien connecté", inputType: "select", value: config.policy,
+                            options: [{ value: "confirm", label: "Demander confirmation" }, { value: "deny", label: "Refuser" },
+                                      { value: "allow", label: "Autoriser" }] })}
+                        ${roles.map((role, i) => field({ key: "role_" + i, label: "Autoriser le rôle " + role,
+                            inputType: "checkbox", uncheckedValue: null, checked: config.roles.includes(role) })).join("")}
+                        ${field({ key: "enabled", label: "Activer avec le compte SSH enregistré", inputType: "checkbox", uncheckedValue: null,
+                            checked: config.enabled, help: roles.length ? "Enregistrez le compte avant l’activation."
+                                : "Aucun rôle ne dispose du droit Ouvrir un terminal SSH." })}
+                        ${ui.formControls.createFeedbackMarkup({ data: { feedback: "" } })}
+                        ${ui.formControls.createModalActionsMarkup({ buttons: [{ preset: "cancel" }, { preset: "save" }] })}
+                    </form>`,
+                });
+                const child = modal.body.querySelector("form");
+                ui.formControls.createController({ form: child, normalizeErrorMessage, onSubmit: async () => {
+                    const inputs = child.elements;
+                    const values = {
+                        version_token: config.version_token, port: Number(inputs.port.value),
+                        policy: inputs.policy.value, approved_key: inputs.hostKey.value.trim(),
+                        enabled: inputs.enabled.checked, roles: roles.filter((_, i) => inputs["role_" + i].checked),
+                    };
+                    if (values.enabled && (!values.roles.length || !values.approved_key)) {
+                        throw new Error("Choisissez au moins un rôle et renseignez la clé publique de l’hôte.");
+                    }
+                    const result = await ui.credentialDialogs.requestWithSessionPassword({
+                        prompt: { title: "Confirmer la configuration SSH", submit: "Enregistrer",
+                            help: "Confirmez votre mot de passe de session pour modifier les autorisations SSH." },
+                        request: password => credentialRepository.saveTerminalConfig(typeCode, id, { ...values, session_password: password }),
+                    });
+                    if (!result) return;
+                    modal.close("saved");
+                    ui.notifications.show({ kind: "success", message: "Configuration SSH enregistrée." });
+                } });
+            }
+
             async function handleAccessAction(actionId, item) {
                 if (!item) return;
                 const dialogs = window.NMPSharedUi.credentialDialogs;
                 const feedback = form.querySelector(`#${feedbackId}`);
                 try {
+                    if (actionId === "hostTrust") return await window.NMPSharedTerminal.configureTrust(
+                        credentialRepository, {device_type:typeCode,id,name:getCurrent().name});
+                    if (actionId === "terminalConfig") return await openTerminalConfig();
                     if (actionId === "reveal") {
                         const result = await dialogs.requestWithSessionPassword({
                             request: (password) => credentialRepository.revealAccessCredentials(typeCode, id, item.access, password),
@@ -95,8 +153,8 @@
                         title: `Identifiants ${label}`,
                         width: "min(560px, calc(100vw - 40px))",
                         bodyMarkup: `<form class="modal-form">
-                            ${ui.createFieldMarkup({ key: "login", label: "Identifiant", value: item.login || "" })}
-                            ${ui.createFieldMarkup({ key: "password", label: "Mot de passe", value: "", inputType: "password", help: "Laisser le mot de passe vide pour le conserver." })}
+                            ${ui.createFieldMarkup({ key: "login", label: "Identifiant", value: item.login || "", readOnly: Boolean(item.account_id) })}
+                            ${ui.createFieldMarkup({ key: "password", label: "Mot de passe", value: "", inputType: "password", help: item.account_id ? "Nouveau mot de passe du compte SSH." : "Laisser le mot de passe vide pour le conserver." })}
                             ${ui.formControls.createFeedbackMarkup({ data: { feedback: "" } })}
                             ${ui.formControls.createModalActionsMarkup({ buttons: [{ preset: "cancel" }, { preset: "save" }] })}
                         </form>`,
@@ -107,7 +165,18 @@
                     ui.formControls.createController({ form: childForm, normalizeErrorMessage, onSubmit: async () => {
                         const data = { login: childForm.elements.login.value };
                         if (childForm.elements.password.value) data.password = childForm.elements.password.value;
-                        await credentialRepository.saveAccessCredentials(typeCode, id, item.access, data, { errorPresentation: "inline" });
+                        if (item.account_id) {
+                            if (!data.password) throw new Error("Saisissez le nouveau mot de passe.");
+                            const result = await dialogs.requestWithSessionPassword({
+                                prompt:{title:"Modifier le mot de passe SSH",submit:"Confirmer",help:"Confirmez votre mot de passe de session."},
+                                request:session_password => credentialRepository.changeSshAccount(
+                                    {dtype:typeCode,device_id:id}, {action:"password", session_password,
+                                        account_id:item.account_id,version_token:item.version_token,password:data.password}),
+                            });
+                            if (!result) return;
+                        } else {
+                            await credentialRepository.saveAccessCredentials(typeCode, id, item.access, data, {errorPresentation:"inline"});
+                        }
                         await refreshCredentials();
                         modal.close("saved");
                     }, onError: error => {

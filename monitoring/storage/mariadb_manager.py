@@ -2214,6 +2214,52 @@ class MariaDBFileManager(ProviderRequestMixin):
         )
         return effective_module_permissions(role_permissions, is_owner=is_owner, is_admin=bool(is_admin))
 
+    def terminal_config(self, *, dtype, device_id, update=None, trust_only=False):
+        from monitoring.repositories.mariadb_ssh_repository import read_terminal_config, write_terminal_config, write_host_trust
+
+        self._ensure_database()
+        with self._lock, self._connect() as conn, conn.cursor() as cursor:
+            target = dict(dtype=dtype, device_id=device_id)
+            current = read_terminal_config(cursor, **target, lock=update is not None)
+            if update is not None:
+                try:
+                    values = update(current)
+                    writer = write_host_trust if trust_only else write_terminal_config
+                    writer(cursor, **target, current=current, values=values)
+                    conn.commit()
+                except Exception:
+                    conn.rollback()
+                    raise
+            return current
+
+    def ssh_inventory(self, *, dtype=None, device_id=None, change=None, check=None):
+        from monitoring.repositories.mariadb_ssh_repository import (
+            account_inventory, apply_account_change, read_terminal_config,
+        )
+        self._ensure_database()
+        with self._lock, self._connect() as conn, conn.cursor() as cursor:
+            if change is None:
+                return account_inventory(cursor, dtype, device_id)
+            try:
+                host = read_terminal_config(cursor, dtype=dtype, device_id=device_id, lock=True)
+                rows = account_inventory(cursor, dtype, device_id, lock=True)
+                account = check(rows)
+                if change["action"] != "password":
+                    apply_account_change(cursor, account, change, host["eligible_roles"])
+                if "persist_credentials" in change:
+                    change["persist_credentials"]()
+                conn.commit()
+            except Exception:
+                conn.rollback()
+                raise
+
+    def resolve_ssh_binding(self, *, subject: str, dtype: str, device_id: str):
+        from monitoring.repositories.mariadb_ssh_repository import resolve_binding
+
+        self._ensure_database()
+        with self._lock, self._connect() as conn, conn.cursor() as cursor:
+            return resolve_binding(cursor, subject=subject, dtype=dtype, device_id=device_id)
+
     def subject_module_grants(self, *, subject: str, module_code: str) -> dict[str, list[str]]:
         with MariaDBFileManager._lock:
             self._ensure_database()

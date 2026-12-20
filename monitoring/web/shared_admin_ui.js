@@ -15,6 +15,18 @@
         ["credentials_manage", "Gerer secrets"], ["configure", "Configurer"],
         ["notifications_followup", "Recevoir les notifications de suivi"],
     ]);
+    const INVENTORY_PERMISSION_COLUMNS = Object.freeze([
+        ...ROLE_PERMISSION_COLUMNS,
+        ["ssh_connect", "Ouvrir un terminal SSH"],
+        ["ssh_manage_keys", "Gerer les cles SSH"],
+        ["ssh_deploy_keys", "Deployer les cles SSH"],
+        ["ssh_verify_hosts", "Valider les empreintes SSH"],
+    ]);
+    function permissionColumns(moduleCode) {
+        if (moduleCode === "module_builder") return CUSTOM_MODULE_PERMISSION_COLUMNS;
+        if (moduleCode === "network_equipment") return INVENTORY_PERMISSION_COLUMNS;
+        return ROLE_PERMISSION_COLUMNS;
+    }
     const CUSTOM_MODULE_PERMISSION_COLUMNS = Object.freeze([
         ["create", "Créer des modules personnalisés"],
         ["update", "Modifier ses modules personnalisés"],
@@ -151,7 +163,7 @@
             const currentPermissions = Array.from(modulePermissions);
             const profile = !hasModule ? "none" : (moduleProfiles.find(([, , permissions]) => samePermissions(currentPermissions, permissions))?.[0] || "custom");
             const profileOptions = [...moduleProfiles.map(([value, label]) => ({ value, label })), {value:"custom",label:"Personnalise"}];
-            const columns = module.code === "module_builder" ? CUSTOM_MODULE_PERMISSION_COLUMNS : ROLE_PERMISSION_COLUMNS;
+            const columns = permissionColumns(module.code);
             const permissionChecks = columns.map(([code, label]) => field({
                 key: 'role_permission_'+module.code, label, inputType: "checkbox", checked: modulePermissions.has(code), checkedValue: code, uncheckedValue: null,
             })).join("");
@@ -230,13 +242,13 @@
             const profile = profileByModule[moduleCode];
             const customPermissions = Array.from(form.querySelectorAll(`input[name="role_permission_${CSS.escape(moduleCode)}"]:checked`))
                 .map((node) => String(node.value || ""));
-            const supported = moduleCode === "module_builder" ? CUSTOM_MODULE_PERMISSION_COLUMNS : ROLE_PERMISSION_COLUMNS;
+            const supported = permissionColumns(moduleCode);
             return [moduleCode, (templates[profile] ? [...templates[profile]] : customPermissions).filter(code => supported.some(([key]) => key === code))];
         }));
         const template = normalizeText(formData.get("role_template"));
         if (templates[template]) {
             moduleCodes.forEach((moduleCode) => {
-                const supported = moduleCode === "module_builder" ? CUSTOM_MODULE_PERMISSION_COLUMNS : ROLE_PERMISSION_COLUMNS;
+                const supported = permissionColumns(moduleCode);
                 modulePermissions[moduleCode] = templates[template].filter(code => supported.some(([key]) => key === code));
             });
         }

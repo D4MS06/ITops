@@ -534,6 +534,7 @@ function persistToken(token) {
 }
 
 function clearSessionState() {
+    window.NMPSharedTerminal?.clear();
     window.NMPSharedAuth?.clearSessionExpiryTimer?.(state);
     const sharedClear = window.NMPSharedAuth?.clearSessionContext;
     if (typeof sharedClear === "function") {
@@ -1107,7 +1108,7 @@ class SupervisionDevicesTreeView extends (window.NMPSharedUi?.treeView?.SharedTr
             }),
             rowActions: ([row]) => [
                 ...(hasStoredDevicePassword(row)?[{id:"device:reveal-password",iconHtml:"&#128065;",title:"Afficher le mot de passe stocke"}]:[]),
-                ...networkEquipmentRowActions(row).filter(action=>["device:remote-default","snmp:details","snmp:configure"].includes(action.id)),
+                ...networkEquipmentRowActions(row).filter(action=>["device:remote-default","ssh-terminal","snmp:details","snmp:configure"].includes(action.id)),
                 {id:"device:open-inventory-edit",icon:"edit",title:"Modifier dans Equipements reseau"},
             ],
             contextActions: rows => supervisionTreeContextActions(rows),
@@ -1178,7 +1179,9 @@ function ensureSupervisionTreeView() {
 // Only SupervisionDevicesTreeView carries Monitoring-specific behavior.
 function networkEquipmentRowActions(device) {
     const remote = configuredDefaultRemoteActionForTree(device);
+    const schema = state.deviceSchemas[device.device_type] || {};
     return [
+        ...(window.NMPSharedTerminal?.actions(schemaRemoteActionsForDevice(schema, device), state.moduleAccess) || []),
         ...(globalThis.NMPCollectors?.detailActions([device]) || []),
         ...(hasStoredDevicePassword(device) ? [{ id: "device:reveal-password", iconHtml: "&#128065;", title: "Afficher le mot de passe stocke" }] : []),
         ...(remote ? [{ id: "device:remote-default", icon: "screen", title: `Prise en main avec ${remote.label || remote.action_key}` }] : []),
@@ -8355,6 +8358,7 @@ async function restoreSession() {
             }) || requestJson("/auth/me", { cache: "no-store" }),
             onIdle: () => logoutCurrentSession(),
         });
+        if (window.parent === window) window.NMPSharedTerminal?.restore(getDeviceRepository);
         renderSessionProfile();
         return true;
     } catch (error) {
@@ -8877,6 +8881,11 @@ contextMenu.addEventListener("click", async (event) => {
 });
 
 async function runDeviceContextAction(action, device, typeCode = "") {
+    if (action === "ssh-terminal") {
+        const terminal = embeddedPortalModuleCode && window.parent !== window
+            ? window.parent.NMPSharedTerminal : window.NMPSharedTerminal;
+        return terminal.openDevice(device, getDeviceRepository());
+    }
     if (action === "snmp:details") return window.NMPCollectors.details(device);
     if (action === "snmp:configure") {
         if (window.parent !== window && embeddedPortalModuleCode) {

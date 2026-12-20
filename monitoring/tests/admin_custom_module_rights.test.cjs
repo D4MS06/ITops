@@ -28,3 +28,14 @@ test("le formulaire utilisateur utilise les contrôles partagés et échappe ses
     assert.match(markup, /shared-form-section/);
     assert.match(markup, /shared-feedback/);
 });
+
+test("SSH est explicite et reserve aux droits de l'inventaire", () => {
+    const markup = code => window.NMPSharedAdminUi.buildRoleFormMarkup({
+        modules: [{code, label: code, is_active: true}],
+    });
+    const inventory = markup("network_equipment");
+    for (const right of ["ssh_connect", "ssh_manage_keys", "ssh_deploy_keys", "ssh_verify_hosts"]) {
+        assert.ok(inventory.includes(right));
+        assert.ok(!markup("monitoring").includes(right));
+    }
+});

@@ -3536,7 +3536,7 @@
         });
     }
 
-    function promptCredentialSessionPassword(message = "") {
+    function promptCredentialSessionPassword(message = "", prompt = {}) {
         return new Promise((resolve) => {
             let lifecycle;
             let settled = false;
@@ -3544,13 +3544,13 @@
             overlay.className = "credential-prompt-overlay";
             overlay.innerHTML = `
                 <form class="credential-prompt-dialog" aria-label="Verification du mot de passe de session">
-                    <h3>Afficher le mot de passe</h3>
+                    <h3>${defaultEscape(prompt.title || "Afficher le mot de passe")}</h3>
                     <label class="field"><span>Mot de passe de session ITOPS</span><input name="session_password" type="password" autocomplete="current-password" required></label>
-                    <p class="muted credential-prompt-help">Cette verification est requise avant d'afficher le mot de passe enregistre.</p>
+                    <p class="muted credential-prompt-help">${defaultEscape(prompt.help || "Cette verification est requise avant d'afficher le mot de passe enregistre.")}</p>
                     <p class="inventory-feedback" data-credential-prompt-error></p>
                     <div class="modal-actions">
                         <button type="button" class="toolbar-btn" data-credential-prompt="cancel">Annuler</button>
-                        <button type="submit" class="primary-btn">Afficher</button>
+                        <button type="submit" class="primary-btn">${defaultEscape(prompt.submit || "Afficher")}</button>
                     </div>
                 </form>
             `;
@@ -3583,12 +3583,12 @@
         });
     }
 
-    async function requestWithCredentialSessionPassword({ initialPassword = "", request, onInvalid = () => {}, onSuccess = () => {} }) {
+    async function requestWithCredentialSessionPassword({ initialPassword = "", prompt, request, onInvalid = () => {}, onSuccess = () => {} }) {
         let password = String(initialPassword || "");
         let message = "";
         while (true) {
             if (!password) {
-                password = await promptCredentialSessionPassword(message);
+                password = await promptCredentialSessionPassword(message, prompt);
                 if (password === null) return null;
             }
             try {
@@ -5334,6 +5334,7 @@
             resolveListValueColor,
             SharedTreeView,
             fitColumnWidths: fitTreeColumnWidths,
+            getUserScope: () => treeViewUserScope || "anonymous",
             setUserScope: (subject) => {
                 treeViewUserScope = String(subject || "").trim().toLowerCase();
                 void restoreUserThemePreference();

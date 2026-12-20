@@ -858,6 +858,46 @@ class DeviceCredentialRevealResponse(BaseModel):
     device_password: str = ""
 
 
+class SSHTrustUpdate(DeviceCredentialRevealRequest):
+    model_config = ConfigDict(extra="forbid")
+    mode: Literal["trusted", "manual", "tofu"]
+    observed: str = Field(default="", max_length=64)
+    reference: str = Field(default="", max_length=512)
+    version_token: str = Field(min_length=1, max_length=64)
+
+
+class SSHSetupRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    trust: str = Field(default="", max_length=64)
+    scope: str = Field(default="", max_length=64)
+    role: str = Field(default="", max_length=64)
+    login: str = Field(default="", max_length=191)
+    password: str = Field(default="", max_length=4096, repr=False)
+
+
+class SSHAccountChange(DeviceCredentialRevealRequest):
+    model_config = ConfigDict(extra="forbid")
+    action: Literal["add", "assign", "generate", "activate", "revoke", "deploy", "password", "check_removed"]
+    version_token: str = Field(min_length=1, max_length=64)
+    account_id: str = Field(pattern=r"^[a-f0-9]{32}$")
+    key_id: str = Field(default="", max_length=32)
+    roles: list[str] = Field(default_factory=list, max_length=512)
+    login: str = Field(default="", max_length=191)
+    password: str = Field(default="", max_length=4096, repr=False)
+    algorithm: Literal["ssh-ed25519", "rsa-3072", "rsa-4096"] = "ssh-ed25519"
+    days: int = Field(default=365, ge=1, le=3650)
+
+
+class TerminalConfigUpdate(DeviceCredentialRevealRequest):
+    model_config = ConfigDict(extra="forbid")
+    version_token: str = Field(min_length=1, max_length=64)
+    port: int = Field(strict=True, ge=1, le=65535)
+    approved_key: str = Field(max_length=8192)
+    policy: Literal["allow", "confirm", "deny"]
+    enabled: bool = Field(strict=True)
+    roles: list[str] = Field(max_length=512)
+
+
 class DeviceAccessCredentialUpdate(BaseModel):
     login: str = Field(default="", max_length=191)
     password: Optional[str] = Field(default=None, max_length=4096)

@@ -107,6 +107,8 @@ def test_authenticated_request_refreshes_session_expiration(monkeypatch, tmp_pat
         fromisoformat = staticmethod(datetime.fromisoformat)
 
     monkeypatch.setattr(auth_service_module, "datetime", FrozenDateTime)
+    observed = service.get_session(session.token, refresh=False)
+    assert observed.expires_at == session.expires_at
     refreshed = service.get_session(session.token)
 
     assert refreshed is not None

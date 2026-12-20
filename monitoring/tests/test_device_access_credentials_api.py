@@ -114,3 +114,55 @@ def test_default_credentials_follow_normalized_action_and_platform_defaults():
     assert default_device_access(fields=fields, actions=actions, row={"device_subtype": "Linux", "action_double_click": " WEB "}) == "web"
     assert default_device_access(fields=fields, actions=actions, row={"device_subtype": "Windows"}) == "web"
     assert default_device_access(fields=fields, actions=actions, row={"device_subtype": "Linux", "action_double_click": "absent"}) == "ssh"
+
+def test_terminal_config_requires_explicit_rights_and_current_revision(monkeypatch, tmp_path):
+    import asyncssh
+
+    monkeypatch.setattr(settings, "CONFIG_FILE", tmp_path / "settings.json")
+    grants = {"credentials_manage", "ssh_manage_keys"}
+    current = {"enabled": False, "port": 22, "roles": [], "eligible_roles": ["tech"]}
+    service = SimpleNamespace(get_access_credentials=lambda **kw: {"login": "tech", "password": "device-secret"})
+
+    def config(*, update=None, **kw):
+        if update:
+            current.update(update(current))
+        return current
+
+    api = SimpleNamespace(
+        model=SimpleNamespace(get_device_row=lambda *_: {"device_subtype": "Linux", "device_type": "switch", "id": "1"},
+                              _device_service=service),
+        logs=SimpleNamespace(terminal_config=config, subject_effective_module_permissions=lambda **kw: grants),
+        device_types=SimpleNamespace(load_schema=lambda *_: (
+            [{"field_key": "device_login"}, {"field_key": "device_password"}, {"field_key": "device_subtype"}],
+            [{"action_key": "ssh", "target_kind": "builtin", "target_value": "ssh", "os_scope": "Linux"}])),
+        auth=SimpleNamespace(verify_user_password=lambda subject, password: password == "session"),
+    )
+    app = FastAPI()
+    _register_devices_routes(app, lambda: api, lambda: SimpleNamespace(subject="alice"), lambda *_: None,
+                             lambda **kw: None)
+    url = "/devices/switch/1/terminal-config"
+    assert TestClient(app).get(url).status_code == 403
+    client = TestClient(app, base_url="https://testserver")
+    assert client.get(url).status_code == 403
+    grants.add("ssh_verify_hosts")
+    assert client.get("/devices/switch/2/terminal-config").status_code == 404
+    assert client.post("/devices/switch/1/terminal-setup", json={}).json() == {"step": "ready"}
+    result = client.get(url)
+    assert result.status_code == 200 and "device-secret" not in result.text
+    assert result.headers["cache-control"] == "no-store"
+    with TestClient(app, base_url="http://localhost") as remote:
+        assert remote.get(url).status_code == 403
+    invalid = client.post("/devices/switch/1/terminal-setup", json={"password": "device-secret" * 500})
+    assert invalid.status_code == 422 and "device-secret" not in invalid.text
+    data = dict(enabled=True, port=22, roles=["tech"], policy="confirm", approved_key="invalid",
+                session_password="wrong", version_token=result.json()["version_token"])
+    assert client.put(url, json=data).status_code == 403
+    data["session_password"] = "session"
+    assert client.put(url, json=data).status_code == 422
+    data["approved_key"] = asyncssh.generate_private_key("ssh-ed25519").export_public_key().decode()
+    assert client.put(url, json={**data, "port": 70000}).status_code == 422
+    assert client.put(url, json=data).status_code == 200
+    assert "session_password" not in current and current["enabled"] is True
+    assert client.put(url, json=data).status_code == 409
+    grants.remove("ssh_manage_keys")
+    assert client.put(url, json=data).status_code == 403

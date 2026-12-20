@@ -28,6 +28,17 @@ def allowed_action_keys(*, fields: list[dict], actions: list[dict], device_subty
     return keys
 
 
+def active_builtin_accesses(*, fields: list[dict], actions: list[dict], row: dict) -> set[str]:
+    subtype = str(row.get("device_subtype") or row.get("type") or "")
+    allowed = set(allowed_action_keys(fields=fields, actions=actions, device_subtype=subtype))
+    return {
+        str(action.get("target_value") or action.get("action_key") or "").strip().lower()
+        for action in actions
+        if str(action.get("action_key") or "").strip().lower() in allowed
+        and str(action.get("target_kind") or "").strip().lower() == "builtin"
+    }
+
+
 def validate_action_double_click(*, fields: list[dict], actions: list[dict], device_subtype: str, action_double_click: str) -> None:
     action_key = str(action_double_click or "").strip().lower()
     if not action_key:

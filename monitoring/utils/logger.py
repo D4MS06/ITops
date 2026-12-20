@@ -32,6 +32,8 @@ def _apply_logger_levels(settings: object | None) -> None:
     logging.getLogger("monitoring.services.monitoring_service").setLevel(monitoring_level)
     logging.getLogger("monitoring.services.monitoring_runtime_service").setLevel(monitoring_level)
     logging.getLogger("monitoring.web").setLevel(web_level)
+    # AsyncSSH emits account names and connection details at INFO.
+    logging.getLogger("asyncssh").setLevel(logging.WARNING)
 
 
 def setup_logging(settings: object | None = None) -> None:

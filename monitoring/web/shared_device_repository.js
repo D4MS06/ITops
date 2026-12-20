@@ -141,6 +141,22 @@
         }
 
         return Object.freeze({
+            sshAccounts: () => requestJson("/ssh/accounts", { cache: "no-store" }),
+            changeSshAccount: (row, payload) => requestJson(
+                `/devices/${encodeURIComponent(row.dtype)}/${encodeURIComponent(row.device_id)}/ssh-accounts`,
+                { method: "POST", body: JSON.stringify(payload), errorPresentation: "inline" }),
+            saveHostTrust: (type, id, payload) => requestJson(
+                `/devices/${encodeURIComponent(type)}/${encodeURIComponent(id)}/ssh-host-trust`,
+                {method:"PUT",body:JSON.stringify(payload),errorPresentation:"inline"}),
+            prepareTerminal: (device, payload) => requestJson(
+                `/devices/${encodeURIComponent(device.device_type)}/${encodeURIComponent(device.id)}/terminal-setup`,
+                {method:"POST",body:JSON.stringify(payload),errorPresentation:"inline",showGlobalLoading:false}),
+            terminalTicket: (device, payload) => requestJson(
+                `/devices/${encodeURIComponent(device.device_type)}/${encodeURIComponent(device.id)}/terminal-ticket`,
+                { method: "POST", body: JSON.stringify(payload), errorPresentation: "inline", showGlobalLoading: false }),
+            terminalConfig: (type, id) => requestJson(`/devices/${encodeURIComponent(type)}/${encodeURIComponent(id)}/terminal-config`),
+            saveTerminalConfig: (type, id, values) => requestJson(`/devices/${encodeURIComponent(type)}/${encodeURIComponent(id)}/terminal-config`,
+                { method: "PUT", body: JSON.stringify(values), errorPresentation: "inline" }),
             accessCredentials: (type, id) => requestJson(`/devices/${encodeURIComponent(type)}/${encodeURIComponent(id)}/access-credentials`),
             saveAccessCredentials: (type, id, access, values, options = {}) => requestJson(`/devices/${encodeURIComponent(type)}/${encodeURIComponent(id)}/access-credentials/${encodeURIComponent(access)}`, { method: "PUT", body: JSON.stringify(values), ...options }),
             revealAccessCredentials: (type, id, access, sessionPassword) => requestJson(`/devices/${encodeURIComponent(type)}/${encodeURIComponent(id)}/access-credentials/${encodeURIComponent(access)}/reveal`, { method: "POST", body: JSON.stringify({ session_password: sessionPassword }) }),

@@ -162,6 +162,8 @@ test("la révélation utilise le coffre de l'accès sélectionné", async () => 
         present: () => ({ body: { querySelector: () => form } }),
         onRevealPassword: () => { throw new Error("Ancienne révélation appelée"); },
     });
+    const terminalConfig = tree.rowActions.find(action => action.id === "terminalConfig");
+    assert.equal(terminalConfig.visible([tree.getRows()[0]]), false);
     await tree.onTreeAction({ actionId: "reveal", rows: [tree.getRows()[0]] });
     assert.deepEqual(received, ["server", "1", "ssh", "session"]);
     assert.equal(revealed, "stored-secret");

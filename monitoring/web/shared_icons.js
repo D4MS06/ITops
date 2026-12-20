@@ -315,6 +315,12 @@
         "source": "itops"
     },
     {
+        "code": "ssh-terminal",
+        "label": "Terminal SSH",
+        "svg": "<rect x='2' y='3' width='20' height='18' rx='3'/><path d='m6 8 4 4-4 4m7 0h5'/>",
+        "source": "itops"
+    },
+    {
         "code": "screen",
         "label": "Ecran / prise en main",
         "svg": "<rect x=\"3\" y=\"3\" width=\"18\" height=\"13\" rx=\"2\"/><path d=\"M12 16v5M7 21h10\"/>",

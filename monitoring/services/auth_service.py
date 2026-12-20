@@ -173,7 +173,7 @@ class AuthService:
     def validate_session(self, token: str) -> bool:
         return self.get_session(token) is not None
 
-    def get_session(self, token: str) -> AuthSession | None:
+    def get_session(self, token: str, *, refresh: bool = True) -> AuthSession | None:
         normalized = str(token or "").strip()
         if not normalized:
             return None
@@ -183,6 +183,8 @@ class AuthService:
             if session is None or session.is_expired:
                 self._delete_session_locked(normalized)
                 return None
+            if not refresh:
+                return session
             refreshed = AuthSession(
                 token=session.token,
                 subject=session.subject,

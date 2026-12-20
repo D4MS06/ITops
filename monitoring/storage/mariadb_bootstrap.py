@@ -7,6 +7,7 @@ from typing import List
 
 from monitoring.services.provider_requests import EMAIL_STATUS_OPTIONS, GROUP_TASKS
 from monitoring.services.text_encoding import repair_legacy_utf8_mojibake
+from monitoring.repositories.mariadb_ssh_repository import ensure_ssh_schema
 from monitoring.storage.json_manager import JSONFileManager
 from monitoring.utils.logger import log_with_timestamp
 
@@ -502,6 +503,7 @@ class MariaDBBootstrapper:
                     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
                     """
                 )
+                ensure_ssh_schema(cursor)
                 cursor.execute(
                     """
                     CREATE TABLE IF NOT EXISTS custom_services (

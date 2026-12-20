@@ -8,6 +8,13 @@ import json
 
 FOLLOWUP_NOTIFICATION_PERMISSION = "notifications_followup"
 
+SSH_PERMISSION_LABELS = {
+    "ssh_connect": "Ouvrir un terminal SSH",
+    "ssh_manage_keys": "Gerer les cles SSH",
+    "ssh_deploy_keys": "Deployer les cles SSH",
+    "ssh_verify_hosts": "Valider les empreintes SSH",
+}
+
 MODULE_PERMISSION_CODES = (
     "read",
     "create",
@@ -19,12 +26,17 @@ MODULE_PERMISSION_CODES = (
     "credentials_manage",
     "configure",
     FOLLOWUP_NOTIFICATION_PERMISSION,
+    *SSH_PERMISSION_LABELS,
 )
 
-# Access elevation and legacy full grants must never subscribe an account.
-MODULE_ACCESS_PERMISSION_CODES = tuple(code for code in MODULE_PERMISSION_CODES if code != FOLLOWUP_NOTIFICATION_PERMISSION)
+# Sensitive capabilities must always be explicitly assigned.
+MODULE_ACCESS_PERMISSION_CODES = tuple(
+    code for code in MODULE_PERMISSION_CODES
+    if code != FOLLOWUP_NOTIFICATION_PERMISSION and code not in SSH_PERMISSION_LABELS
+)
 
 MODULE_PERMISSION_LABELS = {
+    **SSH_PERMISSION_LABELS,
     "read": "Lecture",
     "create": "Creer",
     "update": "Modifier",
@@ -38,7 +50,7 @@ MODULE_PERMISSION_LABELS = {
 }
 
 ROLE_TEMPLATE_PERMISSIONS = {
-    "administrator": MODULE_PERMISSION_CODES,
+    "administrator": (*MODULE_ACCESS_PERMISSION_CODES, FOLLOWUP_NOTIFICATION_PERMISSION),
     "business_manager": ("read", "create", "update", "delete", "import", "export"),
     "technician": ("read", "create", "update", "credentials_view", "credentials_manage"),
     "reader": ("read",),

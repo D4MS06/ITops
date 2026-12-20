@@ -367,20 +367,32 @@ class DeviceService:
                 raise DeviceReadingError("Migration des identifiants Web impossible.")
         store.set_or_delete_password(marker, "1")
 
-    def get_access_credentials(self, *, dtype: str, device_id: str, access: str) -> dict[str, str]:
+    @staticmethod
+    def _access_slot(access: str, ssh_account_id: str = "") -> str:
         key = str(access or "").strip().lower()
         if key not in {"web", "ssh", "remote_desktop", "teamviewer"}:
             raise ValueError("Accès distant inconnu.")
+        if ssh_account_id:
+            if key != "ssh" or len(ssh_account_id) != 32 or any(c not in "0123456789abcdef" for c in ssh_account_id):
+                raise ValueError("Compte SSH invalide")
+            return f"access-ssh-{ssh_account_id}"
+        return f"access-{key}"
+
+    def get_access_credentials(self, *, dtype: str, device_id: str, access: str,
+                               ssh_account_id: str = "") -> dict[str, str]:
+        slot = self._access_slot(access, ssh_account_id)
         try:
-            data = read_credential_fields(_secrets_store(), self._device_secret_account(dtype, device_id, f"access-{key}"))
+            data = read_credential_fields(_secrets_store(), self._device_secret_account(dtype, device_id, slot))
             return {"login": str(data.get("login") or ""), "password": str(data.get("password") or "")}
         except (ValueError, TypeError) as exc:
             raise RuntimeError("Identifiants de l'accès illisibles dans le coffre.") from exc
 
-    def set_access_credentials(self, *, dtype: str, device_id: str, access: str, login: str | None, password: str | None = None) -> None:
-        previous = self.get_access_credentials(dtype=dtype, device_id=device_id, access=access)
+    def set_access_credentials(self, *, dtype: str, device_id: str, access: str, login: str | None,
+                               password: str | None = None, ssh_account_id: str = "") -> None:
+        previous = self.get_access_credentials(dtype=dtype, device_id=device_id, access=access,
+                                               ssh_account_id=ssh_account_id)
         values = {"login": previous["login"] if login is None else str(login).strip(), "password": previous["password"] if password is None else str(password)}
-        account = self._device_secret_account(dtype, device_id, f"access-{str(access).strip().lower()}")
+        account = self._device_secret_account(dtype, device_id, self._access_slot(access, ssh_account_id))
         store_credential_fields(_secrets_store(),account,values if any(values.values()) else {})
 
     def write_devices_map(

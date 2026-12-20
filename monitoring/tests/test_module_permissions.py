@@ -1,5 +1,6 @@
 from monitoring.services.module_permissions import (
-    MODULE_PERMISSION_CODES,
+    ROLE_TEMPLATE_PERMISSIONS,
+    SSH_PERMISSION_LABELS,
     MODULE_ACCESS_PERMISSION_CODES,
     FOLLOWUP_NOTIFICATION_PERMISSION,
     can_manage_owned_custom_service,
@@ -46,6 +47,15 @@ def test_effective_permissions_are_role_rights_plus_personal_ownership_or_admin(
     assert effective_module_permissions(["read"]) == ["read"]
     assert effective_module_permissions(["read"], is_owner=True) == list(MODULE_ACCESS_PERMISSION_CODES)
     assert effective_module_permissions([], is_admin=True) == list(MODULE_ACCESS_PERMISSION_CODES)
-    assert effective_module_permissions([FOLLOWUP_NOTIFICATION_PERMISSION], is_admin=True) == list(MODULE_PERMISSION_CODES)
+    assert effective_module_permissions([FOLLOWUP_NOTIFICATION_PERMISSION], is_admin=True) == list(ROLE_TEMPLATE_PERMISSIONS["administrator"])
     assert normalize_module_permissions([FOLLOWUP_NOTIFICATION_PERMISSION]) == ["read", FOLLOWUP_NOTIFICATION_PERMISSION]
     assert normalize_module_permissions(["unknown_permission"]) == []
+
+
+def test_ssh_permissions_require_explicit_grants():
+    for grants in [decode_module_permissions("{}"), effective_module_permissions([], is_admin=True),
+                   effective_module_permissions([], is_owner=True), *ROLE_TEMPLATE_PERMISSIONS.values()]:
+        assert not set(grants).intersection(SSH_PERMISSION_LABELS)
+    for code in SSH_PERMISSION_LABELS:
+        assert effective_module_permissions([code]) == ["read", code]
+        assert code in effective_module_permissions([code], is_admin=True)

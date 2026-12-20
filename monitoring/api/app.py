@@ -151,6 +151,10 @@ from monitoring.api.schemas import (
     DeviceCredentialRevealRequest,
     DeviceCredentialRevealResponse,
     DeviceAccessCredentialUpdate,
+    TerminalConfigUpdate,
+    SSHAccountChange,
+    SSHSetupRequest,
+    SSHTrustUpdate,
     PasswordUpdateRequest,
     DeviceImportApplyResponse,
     DeviceImportPreviewResponse,
@@ -615,6 +619,8 @@ def create_app(
     _register_base_routes(app)
     _register_setup_routes(app, get_services)
     _register_auth_routes(app, get_services, get_bearer_token, require_session)
+    from monitoring.api.ssh_routes import register_ssh_routes
+    register_ssh_routes(app, get_services, require_session)
     _register_devices_routes(app, get_services, require_session, require_websocket_session, require_inventory_permission)
     _register_logs_routes(app, get_services, require_session, require_inventory_permission)
     _register_network_tools_routes(app, get_services, require_session, require_monitoring_module)
@@ -701,6 +707,7 @@ def _build_lifespan(services: ApiServices, stop_runtime_on_shutdown: bool):
         try:
             yield
         finally:
+            await app.state.ssh_broker.shutdown()
             notification_task_runner.cancel()
             collector_runner.cancel()
             with suppress(asyncio.CancelledError):
@@ -1854,12 +1861,13 @@ def _register_auth_routes(app: FastAPI, get_services, get_bearer_token, require_
         return TokenResponse(access_token=session.token, expires_at=session.expires_at.isoformat())
 
     @app.post("/auth/logout", response_model=MessageResponse)
-    def logout(
+    async def logout(
         token: str = Depends(get_bearer_token),
         api: ApiServices = Depends(get_services),
     ) -> MessageResponse:
-        if not api.auth.logout(token):
+        if not await asyncio.to_thread(api.auth.logout, token):
             raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Session invalide ou expiree.")
+        app.state.ssh_broker.logout(token)
         return MessageResponse(message="Deconnexion effectuee.")
 
     @app.get("/auth/me", response_model=SessionInfoResponse)
@@ -5051,11 +5059,138 @@ def _register_devices_routes(app: FastAPI, get_services, require_session, requir
     def _require_device_access_active(access: str, row: dict, fields: list[dict], actions: list[dict]) -> None:
         if access not in {"web", "ssh", "remote_desktop"}:
             raise HTTPException(status_code=422, detail="Cet accès ne nécessite pas d'identifiants dans le coffre.")
-        from monitoring.services.device_action_policy import allowed_action_keys
-        allowed = set(allowed_action_keys(fields=fields, actions=actions, device_subtype=str(row.get("device_subtype") or row.get("type") or "")))
-        active = {str(action.get("target_value") or action.get("action_key") or "").strip().lower() for action in actions if str(action.get("action_key") or "").strip().lower() in allowed and str(action.get("target_kind") or "").strip().lower() == "builtin"}
+        from monitoring.services.device_action_policy import active_builtin_accesses
+        active = active_builtin_accesses(fields=fields, actions=actions, row=row)
         if access not in active:
             raise HTTPException(status_code=422, detail="Accès distant indisponible pour cet équipement.")
+
+    from monitoring.api.ssh_routes import ssh_router
+    terminal_routes = ssh_router()
+
+    def can_configure_terminal(api, session, *, setup=False):
+        manager = getattr(api, "logs", None)
+        subject = getattr(session, "subject", "")
+        if not subject or not hasattr(manager, "subject_effective_module_permissions"):
+            return False
+        grants = manager.subject_effective_module_permissions(subject=subject, module_code="network_equipment")
+        required = {"ssh_manage_keys", "ssh_verify_hosts", "credentials_manage"}
+        if setup:
+            required.update(("ssh_deploy_keys", "ssh_connect"))
+        return required.issubset(grants)
+
+    def terminal_context(api, session, device_type, device_id, *, setup=False):
+        if not can_configure_terminal(api, session, setup=setup):
+            if setup:
+                # A technician may still use the ticket endpoint for an existing account.
+                return None
+            raise HTTPException(status_code=403, detail="Configuration SSH interdite.")
+        row, fields, actions, service = _access_credential_context(api, device_type, device_id)
+        if (row.get("device_type"), row.get("id")) != (device_type, device_id):
+            raise HTTPException(404, "Équipement introuvable.")
+        _require_device_access_active("ssh", row, fields, actions)
+        return service
+
+    @terminal_routes.put("/devices/{device_type}/{device_id}/ssh-host-trust")
+    def update_ssh_host_trust(device_type: str, device_id: str, payload: SSHTrustUpdate,
+                              api: ApiServices = Depends(get_services), session=Depends(require_session)):
+        from monitoring.services.ssh_trust import trust_settings
+
+        terminal_context(api, session, device_type, device_id)
+        verify_credential_session(api, session, payload)
+
+        def update(current):
+            _assert_version_token(expected=_stable_version_token(current), received=payload.version_token,
+                                  resource_label="SSH")
+            return trust_settings(current, payload.mode, payload.reference, observed=payload.observed)
+
+        try:
+            api.logs.terminal_config(dtype=device_type, device_id=device_id, update=update, trust_only=True)
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
+        return {"ok": True}
+
+    @terminal_routes.post("/devices/{device_type}/{device_id}/terminal-setup")
+    def prepare_ssh_terminal(device_type: str, device_id: str, payload: SSHSetupRequest,
+                             api: ApiServices = Depends(get_services), session=Depends(require_session)):
+        import asyncssh
+        from monitoring.services.ssh_setup import prepare
+
+        service = terminal_context(api, session, device_type, device_id, setup=True)
+        if service is None:
+            return {"step": "ready"}
+        try:
+            return prepare(api.logs, service, session.subject, dict(dtype=device_type, device_id=device_id),
+                           payload, _stable_version_token, _assert_version_token)
+        except PermissionError as exc:
+            raise HTTPException(403, "Acces SSH non autorise ou desactive.") from exc
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
+        except asyncssh.HostKeyNotVerifiable as exc:
+            raise HTTPException(409, "Alerte SSH : empreinte non reconnue. Connexion bloquee.") from exc
+        except (asyncssh.Error, OSError) as exc:
+            raise HTTPException(422, "Connexion SSH impossible. Verifiez la cible, son empreinte et le compte.") from exc
+
+    @terminal_routes.get("/ssh/accounts")
+    def ssh_accounts(api: ApiServices = Depends(get_services), session=Depends(require_session)):
+        from monitoring.services.ssh_accounts import describe
+        if not can_configure_terminal(api, session):
+            raise HTTPException(403, "Gestion SSH interdite.")
+        return describe(api.logs.ssh_inventory(), api.model._device_service, _stable_version_token)
+
+    @terminal_routes.post("/devices/{device_type}/{device_id}/ssh-accounts")
+    def change_ssh_account(device_type: str, device_id: str, payload: SSHAccountChange,
+                           api: ApiServices = Depends(get_services), session=Depends(require_session)):
+        from monitoring.services.ssh_accounts import manage_account
+        service = terminal_context(api, session, device_type, device_id)
+        if payload.action in ("activate", "deploy", "check_removed") and not api.logs.subject_has_module_permission(
+            subject=session.subject, module_code="network_equipment", permission="ssh_deploy_keys"
+        ):
+            raise HTTPException(403, "Droit de deploiement SSH requis.")
+        verify_credential_session(api, session, payload)
+        try:
+            manage_account(api.logs, service, dict(dtype=device_type, device_id=device_id),
+                           payload, _stable_version_token, _assert_version_token)
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
+        return {"ok": True}
+
+    @terminal_routes.get("/devices/{device_type}/{device_id}/terminal-config")
+    def read_terminal_config(device_type: str, device_id: str,
+                             api: ApiServices = Depends(get_services), session=Depends(require_session)):
+        terminal_context(api, session, device_type, device_id)
+        try:
+            config = api.logs.terminal_config(dtype=device_type, device_id=device_id)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        import asyncssh
+        pinned = asyncssh.import_public_key(config["approved_key"]).get_fingerprint() if config.get("approved_key") else ""
+        return {**config, "pinned_fingerprint": pinned, "version_token": _stable_version_token(config)}
+
+    @terminal_routes.put("/devices/{device_type}/{device_id}/terminal-config")
+    def update_terminal_config(device_type: str, device_id: str, payload: TerminalConfigUpdate,
+                               api: ApiServices = Depends(get_services), session=Depends(require_session)):
+        from monitoring.services.ssh_terminal import validate_terminal_config
+
+        service = terminal_context(api, session, device_type, device_id)
+        target = dict(dtype=device_type, device_id=device_id)
+        try:
+            verify_credential_session(api, session, payload)
+            values = validate_terminal_config(
+                payload.model_dump(exclude={"session_password", "version_token"}),
+                service.get_access_credentials(**target, access="ssh"),
+            )
+
+            def checked_update(current):
+                _assert_version_token(expected=_stable_version_token(current), received=payload.version_token,
+                                      resource_label="SSH")
+                return values
+
+            api.logs.terminal_config(**target, update=checked_update)
+            return {"ok": True}
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    app.include_router(terminal_routes)
 
     @app.get("/devices/{device_type}/{device_id}/access-credentials")
     def list_device_access_credentials(device_type: str, device_id: str, api: ApiServices = Depends(get_services), session=Depends(require_session)):
@@ -5070,7 +5205,17 @@ def _register_devices_routes(app: FastAPI, get_services, require_session, requir
             can_manage = True
         except HTTPException:
             can_manage = False
-        return {"items": result, "can_manage": can_manage, "has_legacy_credentials": bool(_row.get("device_login") or _row.get("device_password"))}
+        configure = can_manage and can_configure_terminal(api, session)
+        additional = []
+        if configure:
+            from monitoring.services.ssh_accounts import describe
+            accounts = api.logs.ssh_inventory(dtype=device_type, device_id=device_id)
+            for account in describe(accounts, service, _stable_version_token):
+                if account["slot"] != "access-ssh":
+                    additional.append({key: account[key] for key in ("account_id", "login", "version_token", "method")})
+        return {"items": result, "can_manage": can_manage, "can_configure_ssh": configure,
+                "ssh_accounts": additional,
+                "has_legacy_credentials": bool(_row.get("device_login") or _row.get("device_password"))}
 
     @app.put("/devices/{device_type}/{device_id}/access-credentials/{access}")
     def update_device_access_credentials(device_type: str, device_id: str, access: str, payload: DeviceAccessCredentialUpdate, api: ApiServices = Depends(get_services), session=Depends(require_session)):
