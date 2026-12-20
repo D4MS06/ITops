@@ -312,8 +312,7 @@ function ensurePortalPageShell() {
             onBeforeNavigate: async () => {
                 if (window.NMPSharedUi.shell.isBusy(appModalPanel)) return false;
                 closeTopMenu(); closeProfileMenu(); closeCardsContextMenu();
-                if (state.noCodeServiceEditor && !await confirmAbortNoCodeServiceEditor()) return false;
-                return true;
+                return leaveNoCodeServiceEditor();
             },
             onError: (error) => showItopsAlert({ title: "Navigation", message: normalizeErrorMessage(error.message) }),
         },
@@ -621,6 +620,35 @@ async function handleAuthFailure() {
     window.location.replace("/");
 }
 
+const serviceEditorForms = "#modal-service-form, #modal-relation-guide-form";
+
+function resetServiceEditor() {
+    state.noCodeServiceEditor = null;
+    state.noCodeServiceEditorContext = null;
+    state.noCodeRelationGuide = null;
+}
+
+function resetServiceRecordContexts() {
+    state.noCodeServiceRecordContext = null;
+    state.noCodeRecordEditor = null;
+    state.noCodeSharedListEditor = null;
+    state.noCodeSharedListItemsContext = null;
+    state.noCodeSharedListItemEditor = null;
+    state.noCodeRecordViewer = null;
+}
+
+async function leaveNoCodeServiceEditor() {
+    const editor = state.noCodeServiceEditor;
+    if (!editor) return true;
+    // A child sheet can suspend the editor without removing it from the modal.
+    if (!appModal.hidden && appModal.querySelector(serviceEditorForms)
+        && !await confirmAbortNoCodeServiceEditor()) return false;
+    if (state.noCodeServiceEditor !== editor) return false;
+    resetServiceEditor();
+    setPortalServiceEditorFocusMode(false);
+    return true;
+}
+
 async function confirmAbortNoCodeServiceEditor() {
     const editor = state.noCodeServiceEditor;
     if (!editor) {
@@ -657,6 +685,7 @@ function persistToken(token) {
 
 function clearSessionState() {
     window.NMPSharedTerminal?.clear();
+    resetServiceEditor();
     portalModuleLoadVersion++;portalModuleLoad=null;portalMonitoringSummaryVersion++;
     portalOverviewEntityCode='';
     portalOverviewSummaryVersion++;
@@ -10673,11 +10702,18 @@ async function loadPortalOverviewSummary() {
     }catch{if(subject===state.sessionSubject && token===state.token && version===portalOverviewSummaryVersion){portalOverviewSummaryStatus='unavailable';}}
 }
 
-async function openConfigurationWorkspace(title, mount, options) {
-    if (state.noCodeServiceEditor && !await confirmAbortNoCodeServiceEditor()) return;
-    state.noCodeServiceEditor = null;
+async function prepareConfigurationWorkspace() {
+    if (!await leaveNoCodeServiceEditor()) return false;
+    clearModalBackStack();
     state.activeNavigationView = null;
     setActiveModuleMenuContext(null);
+    resetServiceRecordContexts();
+    state.directoryRecordEditor = null;
+    return true;
+}
+
+async function openConfigurationWorkspace(title, mount, options) {
+    if (!await prepareConfigurationWorkspace()) return;
     openModal(title,'<section data-shared-surface="workspace"><p role="status">Chargement…</p></section>',{inlineHost:"portal"});
     await mount({root:appModalBody,requestJson,...options});
 }
@@ -11089,13 +11125,8 @@ async function openSharedListsModal(options = {}) {
         includeServices: false,
         includeSharedLists: true,
     });
-    state.noCodeServiceEditor = null;
-    state.noCodeServiceEditorContext = null;
-    state.noCodeServiceRecordContext = null;
-    state.noCodeRecordEditor = null;
-    state.noCodeSharedListEditor = null;
-    state.noCodeSharedListItemsContext = null;
-    state.noCodeSharedListItemEditor = null;
+    resetServiceEditor();
+    resetServiceRecordContexts();
     openModal("Services - Listes partagees", buildSharedListsModalMarkup(), noCodeInlineOptions("min(1080px, calc(100vw - 40px))", options));
     renderSharedListsTreeView();
 }
@@ -23348,13 +23379,8 @@ async function openNoCodeServicesModal(options = {}) {
         includeServices: true,
         includeSharedLists: true,
     });
-    state.noCodeServiceEditor = null;
-    state.noCodeServiceEditorContext = null;
-    state.noCodeServiceRecordContext = null;
-    state.noCodeRecordEditor = null;
-    state.noCodeSharedListEditor = null;
-    state.noCodeSharedListItemsContext = null;
-    state.noCodeSharedListItemEditor = null;
+    resetServiceEditor();
+    resetServiceRecordContexts();
     openModal("Administration - Ajout de service", buildNoCodeServicesModalMarkup(), noCodeInlineOptions("min(1120px, calc(100vw - 40px))", options));
     renderNoCodeServicesTreeView();
 }
@@ -23405,8 +23431,7 @@ async function returnToNoCodeServiceEditorCaller(message = "") {
     const serviceCode = String(context.serviceCode || "").trim().toLowerCase();
     const inline = context.inline !== undefined ? Boolean(context.inline) : true;
 
-    state.noCodeServiceEditor = null;
-    state.noCodeServiceEditorContext = null;
+    resetServiceEditor();
 
     if (source === "records" && serviceCode) {
         try {
@@ -24917,7 +24942,7 @@ async function closeModalWithContextBack() {
         state.noCodeRecordViewer = null;
         return closeModal();
     }
-    if (state.noCodeServiceEditor) {
+    if (state.noCodeServiceEditor && modalBodyContains(serviceEditorForms)) {
         const confirmed = await confirmAbortNoCodeServiceEditor();
         if (!confirmed) {
             return;
@@ -27664,12 +27689,14 @@ async function openRolesModal(options = {}) {
     try {state.adminData.roleNavigationEntities = (await requestJson('/admin/navigation/entities')).entities;}
     catch { /* Saving other role settings must preserve existing navigation on a catalogue failure. */ }
     await Promise.all([loadNavigationEntities(),loadPortalOverviewSummary()]);renderModuleCards(state.moduleAccess);
+    if (!await prepareConfigurationWorkspace()) return;
     openModal("Administration - Roles", buildRolesModalMarkup(), adminInlineOptions("min(1120px, calc(100vw - 40px))", options));
     renderRolesTreeView();
 }
 
 async function openUsersModal(options = {}) {
     await loadAdministrationData({ includeModules: false, includeRoles: true, includeUsers: true });
+    if (!await prepareConfigurationWorkspace()) return;
     openModal("Administration - Comptes applicatifs", buildUsersModalMarkup(), adminInlineOptions("min(1120px, calc(100vw - 40px))", options));
     renderUsersTreeView();
 }

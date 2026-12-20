@@ -95,6 +95,10 @@ L’icône dédiée du catalogue shared_icons.js apparaît dans la colonne Actio
 
 Le bootstrap MariaDB reprend la collation de auth_roles.code pour la clé étrangère. Les jointures de l’inventaire vérifient les identifiants, types et adresses à l’identique même quand la base restaurée et les nouvelles tables ont des collations différentes. Recette sur base jetable à collations mixtes, redémarrage local et contrôle des routes réussis. 51 tests Python et 197 tests Node réussis.
 
+### Profil Complet dans la gestion des rôles
+
+Dans **Administration → Rôles**, choisir explicitement **Complet** pour **Équipements réseau** coche aussi les quatre droits SSH. Le modèle global s’applique uniquement aux modules déjà accessibles. Un ancien profil qui réunissait tous les droits de l’inventaire sauf les droits SSH apparaît comme personnalisé et conserve ses droits à l’ouverture. Enregistrer un autre changement ne lui ajoute aucun droit SSH. L’accès à un équipement nécessite toujours une association entre le rôle et un compte SSH autorisé.
+
 ### Vérification de l’identité SSH par équipement
 
 Depuis l’inventaire, cliquer sur **Terminal SSH**. Au premier accès sans référence ni mode déjà configuré, les utilisateurs autorisés à configurer et déployer les clés peuvent choisir le mode directement. Le bouton **Continuer** sans référence en mode automatique ouvre la confirmation manuelle. Avec **Faire confiance à la première connexion**, ITops enregistre l’empreinte affichée après confirmation. Toute référence saisie différente de l’empreinte présentée est refusée avant enregistrement.

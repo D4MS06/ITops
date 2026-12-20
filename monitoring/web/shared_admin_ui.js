@@ -4,7 +4,7 @@
     }
 
     const ROLE_PERMISSION_TEMPLATES = Object.freeze({
-        administrator: Object.freeze(["read", "create", "update", "delete", "import", "export", "credentials_view", "credentials_manage", "configure", "notifications_followup"]),
+        none: Object.freeze([]),
         business_manager: Object.freeze(["read", "create", "update", "delete", "import", "export"]),
         technician: Object.freeze(["read", "create", "update", "credentials_view", "credentials_manage"]),
         reader: Object.freeze(["read"]),
@@ -32,6 +32,13 @@
         ["update", "Modifier ses modules personnalisés"],
         ["delete", "Supprimer ses modules personnalisés"],
     ]);
+
+    function permissionsForProfile(moduleCode, profile) {
+        const supported = permissionColumns(moduleCode).map(([code]) => code);
+        if (profile === "administrator") return supported;
+        if (!Object.hasOwn(ROLE_PERMISSION_TEMPLATES, profile)) return null;
+        return ROLE_PERMISSION_TEMPLATES[profile].filter(code => supported.includes(code));
+    }
 
     function asArray(value) {
         return Array.isArray(value) ? value : [];
@@ -146,13 +153,12 @@
         const modules = asArray(options.modules).filter((module) => normalizeText(module?.code).toLowerCase() !== "admin");
         const selected = new Set(Array.isArray(role?.module_codes) ? role.module_codes : []);
         const permissionsByModule = role?.module_permissions && typeof role.module_permissions === "object" ? role.module_permissions : {};
-        const templates = ROLE_PERMISSION_TEMPLATES;
         const moduleProfiles = [
-            ["none", "Aucun acces", []],
-            ["reader", "Lecture", templates.reader],
-            ["business_manager", "Gestion", templates.business_manager],
-            ["technician", "Technique", templates.technician],
-            ["administrator", "Complet", templates.administrator],
+            ["none", "Aucun acces"],
+            ["reader", "Lecture"],
+            ["business_manager", "Gestion"],
+            ["technician", "Technique"],
+            ["administrator", "Complet"],
         ];
         const samePermissions = (left, right) => left.length === right.length && left.every((value) => right.includes(value));
         const moduleCards = modules.map((module) => {
@@ -160,8 +166,12 @@
             const suffix = active ? "" : " (desactive)";
             const modulePermissions = new Set(Array.isArray(permissionsByModule[module.code]) ? permissionsByModule[module.code] : []);
             const hasModule = selected.has(module.code);
-            const currentPermissions = Array.from(modulePermissions);
-            const profile = !hasModule ? "none" : (moduleProfiles.find(([, , permissions]) => samePermissions(currentPermissions, permissions))?.[0] || "custom");
+            const full = permissionsForProfile(module.code, "administrator");
+            const currentPermissions = full.filter(code => modulePermissions.has(code));
+            // The server adds implicit read access, including for the module builder.
+            const profile = !hasModule ? "none" : currentPermissions.length === full.length ? "administrator"
+                : moduleProfiles.find(([key]) => key !== "none" &&
+                    samePermissions(currentPermissions, permissionsForProfile(module.code, key)))?.[0] || "custom";
             const profileOptions = [...moduleProfiles.map(([value, label]) => ({ value, label })), {value:"custom",label:"Personnalise"}];
             const columns = permissionColumns(module.code);
             const permissionChecks = columns.map(([code, label]) => field({
@@ -176,7 +186,7 @@
                     ${createFieldMarkup("role_label", "Libelle role", role?.label || "")}
                     ${field({key:"role_template",label:"Modele global",inputType:"select",options:[{value:"",label:"Conserver les niveaux choisis"},...moduleProfiles.filter(([value])=>value!=="none").map(([value,label])=>({value,label}))]})}
                 </div>
-                <section class="role-access-intro"><strong>Acces aux modules</strong><p class="muted">Choisis un niveau par module. Une lecture ajoute automatiquement la lecture des modules relies, afin de consulter une fiche complete sans ouvrir de droits de modification. Le suivi reste propre au module : il exige la lecture et n'ajoute aucun droit de modification. Les administrateurs et proprietaires ne sont abonnes que par une case de suivi explicitement activee dans un role.</p></section>
+                <section class="role-access-intro"><strong>Acces aux modules</strong><p class="muted">Choisis un niveau par module. Complet inclut tous les droits affichés, y compris les droits SSH pour les équipements réseau. Le modèle global s’applique aux modules déjà accessibles. Une lecture ajoute automatiquement la lecture des modules relies, afin de consulter une fiche complete sans ouvrir de droits de modification. Le suivi reste propre au module : il exige la lecture et n'ajoute aucun droit de modification. Les administrateurs et proprietaires ne sont abonnes que par une case de suivi explicitement activee dans un role.</p></section>
                 ${buildRoleNavigationSection(options,role,modules)}
                 <div class="role-module-list">${moduleCards}</div>
                 ${createModalActions({
@@ -229,7 +239,6 @@
 
     function parseRoleForm(form) {
         const formData = new window.FormData(form);
-        const templates = ROLE_PERMISSION_TEMPLATES;
         const profileInputs = Array.from(form.querySelectorAll('select[name^="role_module_profile_"]'));
         const profileByModule = Object.fromEntries(profileInputs.map((node) => [
             String(node.name || "").replace("role_module_profile_", ""),
@@ -238,20 +247,15 @@
         const moduleCodes = Object.entries(profileByModule)
             .filter(([, profile]) => profile !== "none")
             .map(([moduleCode]) => moduleCode);
+        const template = normalizeText(formData.get("role_template"));
         const modulePermissions = Object.fromEntries(moduleCodes.map((moduleCode) => {
-            const profile = profileByModule[moduleCode];
+            const permissions = permissionsForProfile(moduleCode, template || profileByModule[moduleCode]);
+            if (permissions) return [moduleCode, permissions];
             const customPermissions = Array.from(form.querySelectorAll(`input[name="role_permission_${CSS.escape(moduleCode)}"]:checked`))
                 .map((node) => String(node.value || ""));
             const supported = permissionColumns(moduleCode);
-            return [moduleCode, (templates[profile] ? [...templates[profile]] : customPermissions).filter(code => supported.some(([key]) => key === code))];
+            return [moduleCode, customPermissions.filter(code => supported.some(([key]) => key === code))];
         }));
-        const template = normalizeText(formData.get("role_template"));
-        if (templates[template]) {
-            moduleCodes.forEach((moduleCode) => {
-                const supported = permissionColumns(moduleCode);
-                modulePermissions[moduleCode] = templates[template].filter(code => supported.some(([key]) => key === code));
-            });
-        }
         const editCode = normalizeText(form?.dataset?.editCode).toLowerCase();
         return {
             editCode,
@@ -276,20 +280,13 @@
         if (!moduleCode) {
             return;
         }
-        const templates = {
-            none: [],
-            ...ROLE_PERMISSION_TEMPLATES,
-        };
-        const permissions = templates[String(profileInput.value || "")];
+        const permissions = permissionsForProfile(moduleCode, profileInput.value);
         if (!permissions) {
             return;
         }
         form.querySelectorAll(`input[name="role_permission_${CSS.escape(moduleCode)}"]`).forEach((node) => {
             node.checked = permissions.includes(String(node.value || ""));
         });
-        if (profileInput.value === "custom") {
-            return;
-        }
         const details = profileInput.closest(".role-module-card")?.querySelector("details");
         if (details instanceof HTMLDetailsElement) {
             details.open = false;
@@ -317,7 +314,7 @@
     }
 
     function syncRoleTemplate(form, input) {
-        if (!ROLE_PERMISSION_TEMPLATES[input.value]) return;
+        if (input.value !== "administrator" && !ROLE_PERMISSION_TEMPLATES[input.value]) return;
         form.querySelectorAll('select[name^="role_module_profile_"]').forEach(profile => {
             if (profile.value === "none") return;
             profile.value = input.value;

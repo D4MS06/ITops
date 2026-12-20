@@ -109,3 +109,24 @@ test("les actions partagées distinguent les tâches bloquées et celles à trai
     await options.onTreeAction({ actionId: "cancel", rows });
     assert.deepEqual(updates.splice(0), [["p", "cancelled"], ["b", "cancelled"]]);
 });
+
+test("un ancien rôle complet sans droits SSH reste personnalisé jusqu’au choix explicite", () => {
+    const form = new Form();
+    form.profile.name = "role_module_profile_network_equipment";
+    const original = ["read","create","update","delete","import","export","credentials_view",
+        "credentials_manage","configure","notifications_followup"];
+    const ssh = ["ssh_connect","ssh_manage_keys","ssh_deploy_keys","ssh_verify_hosts"];
+    form.checks = [...original,...ssh].map(value => ({value,checked:original.includes(value),closest:()=>form.card}));
+    const role = ui.parseRoleForm(form).payload;
+    assert.deepEqual(Array.from(role.module_permissions.network_equipment),original);
+    const markup = ui.buildRoleFormMarkup({role,modules:[{code:"network_equipment",is_active:true}]});
+    assert.doesNotMatch(markup,/value="administrator" selected/);
+    form.profile.value = "administrator";
+    ui.syncRolePermissionProfile(form,form.profile);
+    assert.ok(form.checks.every(node=>node.checked));
+    const exception = form.checks.at(-1);
+    exception.checked = false;
+    ui.syncRolePermissionCheckbox(form,exception);
+    const saved = ui.parseRoleForm(form).payload.module_permissions.network_equipment;
+    assert.ok(!saved.includes(exception.value) && saved.includes("ssh_connect"));
+});
