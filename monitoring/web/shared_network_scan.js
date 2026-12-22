@@ -61,7 +61,7 @@
         return [
           ...(!row.exists && typeof options.onAdd === "function" ? [{id:"add",icon:"plus",label:"Ajouter l’équipement"}] : []),
           ...(typeof options.onWeb === "function" && window.NMPRemoteActions?.canRunBuiltinAction(row.existingDevice || row,"web")
-            ? [{id:"web",icon:"screen",label:"Ouvrir l’interface web"}] : []),
+            ? [{id:"web",icon:"web",label:"Ouvrir l’interface web"}] : []),
           ...(row.exists && typeof options.onEdit === "function" ? [{id:"edit",icon:"edit",label:"Modifier l’équipement"}] : []),
         ];
       },

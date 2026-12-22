@@ -115,7 +115,7 @@ test("un ancien rôle complet sans droits SSH reste personnalisé jusqu’au cho
     form.profile.name = "role_module_profile_network_equipment";
     const original = ["read","create","update","delete","import","export","credentials_view",
         "credentials_manage","configure","notifications_followup"];
-    const ssh = ["ssh_connect","ssh_manage_keys","ssh_deploy_keys","ssh_verify_hosts"];
+    const ssh = ["ssh_connect","ssh_manage_keys","ssh_deploy_keys","ssh_verify_hosts","ssh_elevate","ssh_manage_privileges"];
     form.checks = [...original,...ssh].map(value => ({value,checked:original.includes(value),closest:()=>form.card}));
     const role = ui.parseRoleForm(form).payload;
     assert.deepEqual(Array.from(role.module_permissions.network_equipment),original);

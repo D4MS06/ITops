@@ -38,6 +38,15 @@
         return scope.includes(platform) || (!DEFAULT_PLATFORM_KEYS.has(platform) && scope.includes("autre"));
     }
 
+    function usesTerminal(action) {
+        return Boolean(window.NMPSharedTerminal) && action?.target_kind === "builtin" && (action.target_value || action.action_key) === "ssh";
+    }
+
+    function actionIcon(action) {
+        const key = action?.target_value || action?.action_key;
+        return key === "remote_desktop" || !Object.hasOwn(ACTION_LABELS,key) ? "screen" : key;
+    }
+
     function actionLabel(actionKey) {
         const key = String(actionKey || "").trim().toLowerCase();
         return ACTION_LABELS[key] || key.replaceAll("_", " ").replace(/\b\w/g, (character) => character.toUpperCase());
@@ -57,6 +66,11 @@
             .filter((row) => Boolean(row.action_key))
             .sort((left, right) => Number(left.sort_order || 0) - Number(right.sort_order || 0)
                 || String(left.label || left.action_key).localeCompare(String(right.label || right.action_key), undefined, { sensitivity: "base" }));
+    }
+
+    async function sshTargets(repo, devices) {
+        await Promise.all([...new Set(devices.map(d=>d.device_type))].map(type=>repo.loadSchema(type)));
+        return devices.filter(d=>builtinTargets(actionsForDevice(repo.getSchema(d.device_type), d)).has("ssh"));
     }
 
     function builtinTargets(actions) {
@@ -191,5 +205,5 @@
         return `/devices/${encodeURIComponent(typeCode)}/${encodeURIComponent(locator)}/web-ui?token=${encodeURIComponent(sessionToken)}`;
     }
 
-    window.NMPRemoteActions = Object.freeze({ pluginDefinitions: PLUGIN_DEFINITIONS, platformLabel, normalizePlatform, allowsOs, actionLabel, actionsForDevice, builtinTargets, pluginActionsForDevice, resolveForDevice, defaultActionForDevice, configuredDefaultActionForDevice, runnableDefaultActionForDevice, canRunActionForDevice, canRunBuiltinAction, webStatus, resolveWebUrl, builtinActionUrl, usesDirectSwitchWebAccess, shouldUseSwitchWebProxy, switchWebProxyUrl });
+    window.NMPRemoteActions = Object.freeze({ pluginDefinitions: PLUGIN_DEFINITIONS, sshTargets, usesTerminal, actionIcon, platformLabel, normalizePlatform, allowsOs, actionLabel, actionsForDevice, builtinTargets, pluginActionsForDevice, resolveForDevice, defaultActionForDevice, configuredDefaultActionForDevice, runnableDefaultActionForDevice, canRunActionForDevice, canRunBuiltinAction, webStatus, resolveWebUrl, builtinActionUrl, usesDirectSwitchWebAccess, shouldUseSwitchWebProxy, switchWebProxyUrl });
 }());

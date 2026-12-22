@@ -18,10 +18,24 @@
     const INVENTORY_PERMISSION_COLUMNS = Object.freeze([
         ...ROLE_PERMISSION_COLUMNS,
         ["ssh_connect", "Ouvrir un terminal SSH"],
+        ["ssh_elevate", "Passer administrateur dans le terminal SSH"],
+        ["ssh_role_admin", "Élévation sur tout le périmètre du rôle"],
+        ["ssh_manage_privileges", "Configurer les accès nominatifs et sudo"],
         ["ssh_manage_keys", "Gerer les cles SSH"],
         ["ssh_deploy_keys", "Deployer les cles SSH"],
         ["ssh_verify_hosts", "Valider les empreintes SSH"],
     ]);
+    const SSH_LEVELS = [
+        {value:"none", label:"Aucun accès SSH", rights:[]},
+        {value:"ssh_connect", label:"Standard · sans élévation", rights:["ssh_connect"]},
+        {value:"ssh_role_admin", label:"Avec privilèges sur les serveurs autorisés", rights:["ssh_connect","ssh_elevate","ssh_role_admin"]},
+        {value:"ssh_elevate", label:"Élévation selon les politiques des équipements", rights:["ssh_connect","ssh_elevate"]},
+    ];
+    const sshLevelRights = new Set(SSH_LEVELS.flatMap(level=>level.rights));
+    function sshLevelFor(permissions) {
+        const rights = new Set(permissions);
+        return SSH_LEVELS.find(level=>Array.from(sshLevelRights).every(code=>rights.has(code)===level.rights.includes(code)))?.value || "legacy";
+    }
     function permissionColumns(moduleCode) {
         if (moduleCode === "module_builder") return CUSTOM_MODULE_PERMISSION_COLUMNS;
         if (moduleCode === "network_equipment") return INVENTORY_PERMISSION_COLUMNS;
@@ -174,10 +188,15 @@
                     samePermissions(currentPermissions, permissionsForProfile(module.code, key)))?.[0] || "custom";
             const profileOptions = [...moduleProfiles.map(([value, label]) => ({ value, label })), {value:"custom",label:"Personnalise"}];
             const columns = permissionColumns(module.code);
-            const permissionChecks = columns.map(([code, label]) => field({
+            const sshLevel = sshLevelFor(hasModule ? modulePermissions : []);
+            const sshControl = module.code !== "network_equipment" ? "" : field({
+                key:"role_ssh_level", label:"Niveau SSH du rôle", inputType:"select", value:sshLevel,
+                options:sshLevel==="legacy" ? [...SSH_LEVELS, {value:"legacy",label:"Conserver les droits existants"}] : SSH_LEVELS,
+            }) + '<p class="muted">Avec privilèges autorise le passage administrateur même sur les accès nominatifs standard. Les interdictions restent prioritaires. Le serveur doit permettre l’élévation. Les comptes partagés conservent leurs droits Linux.</p>';
+            const permissionChecks = columns.filter(([code])=>sshLevel==="legacy" || !sshLevelRights.has(code)).map(([code, label]) => field({
                 key: 'role_permission_'+module.code, label, inputType: "checkbox", checked: modulePermissions.has(code), checkedValue: code, uncheckedValue: null,
             })).join("");
-            return `<section class="role-module-card"><div class="role-module-summary"><div><strong>${escapeHtml(`${module.label || ""}${suffix}`)}</strong><code>${escapeHtml(module.code)}</code></div>${field({key:'role_module_profile_'+module.code,label:"Niveau d'acces",inputType:"select",value:profile,options:profileOptions})}</div><details class="role-module-details"><summary>Droits detailles</summary><div class="role-permission-grid">${permissionChecks}</div></details></section>`;
+            return `<section class="role-module-card"><div class="role-module-summary"><div><strong>${escapeHtml(`${module.label || ""}${suffix}`)}</strong><code>${escapeHtml(module.code)}</code></div>${field({key:'role_module_profile_'+module.code,label:"Niveau d'acces",inputType:"select",value:profile,options:profileOptions})}</div>${sshControl}<details class="role-module-details"><summary>Droits detailles</summary><div class="role-permission-grid">${permissionChecks}</div></details></section>`;
         }).join("");
         return `
             <form id="modal-role-form" class="modal-form" data-edit-code="${escapeHtml(role?.code || "")}" data-version-token="${escapeHtml(role?.version_token || "")}">
@@ -254,7 +273,9 @@
             const customPermissions = Array.from(form.querySelectorAll(`input[name="role_permission_${CSS.escape(moduleCode)}"]:checked`))
                 .map((node) => String(node.value || ""));
             const supported = permissionColumns(moduleCode);
-            return [moduleCode, customPermissions.filter(code => supported.some(([key]) => key === code))];
+            const level = moduleCode === "network_equipment" && SSH_LEVELS.find(item=>item.value===formData.get("role_ssh_level"));
+            const selected = level ? [...customPermissions.filter(code=>!sshLevelRights.has(code)), ...level.rights] : customPermissions;
+            return [moduleCode, selected.filter(code => supported.some(([key]) => key === code))];
         }));
         const editCode = normalizeText(form?.dataset?.editCode).toLowerCase();
         return {
@@ -287,6 +308,8 @@
         form.querySelectorAll(`input[name="role_permission_${CSS.escape(moduleCode)}"]`).forEach((node) => {
             node.checked = permissions.includes(String(node.value || ""));
         });
+        const ssh = form.elements?.role_ssh_level;
+        if (moduleCode === "network_equipment" && ssh) ssh.value = sshLevelFor(permissions);
         const details = profileInput.closest(".role-module-card")?.querySelector("details");
         if (details instanceof HTMLDetailsElement) {
             details.open = false;
@@ -296,6 +319,11 @@
         const card = input.closest(".role-module-card");
         const checks = Array.from(card?.querySelectorAll('input[name^="role_permission_"]') || []);
         const read = checks.find(node => node.value === "read");
+        const ssh = form.elements?.role_ssh_level;
+        if (ssh && ssh.closest(".role-module-card") === card) {
+            if (input === ssh && ssh.value !== "none" && read) read.checked = true;
+            if (input === read && !read.checked) ssh.value = "none";
+        }
         if (read && input.value === "read" && !input.checked) {
             checks.forEach(node => { node.checked = false; });
             const feedback = form.querySelector("#modal-role-feedback");

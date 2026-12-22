@@ -82,6 +82,34 @@ test('monitoring configuration actions retain their availability in one group',(
  assert.equal(config.find(row=>row.id==='config-import').disabled,undefined);
 });
 
+test('inventory and supervision place access before password and editing',()=>{
+ const window=remoteContext();
+ const context={window,state:{deviceSchemas:{},moduleAccess:[],portalModules:[]},
+  configuredDefaultRemoteActionForTree:device=>device.remote,
+  schemaRemoteActionsForDevice:()=>[],hasStoredDevicePassword:device=>device.password,
+  monitoringDeviceRepository:null,MONITORING_NETWORK_TOOLS:{}};
+ const access=extract('app.js','networkEquipmentAccessActions',context);
+ const inventory=extract('app.js','networkEquipmentRowActions',context);
+ const ids=actions=>Array.from(actions,action=>action.id);
+ assert.deepEqual(ids(inventory({})),['device:edit','device:delete']);
+ window.NMPSharedTerminal={actions:()=>[{id:'ssh-terminal',rowAction:true}]};
+ context.NMPCollectors={detailActions:()=>[{id:'snmp:details'}]};
+ const device={device_type:'server',ip:'192.0.2.1',remote:{label:'Web'},password:true};
+ const expected=['device:remote-default','ssh-terminal','snmp:details','device:reveal-password'];
+ assert.deepEqual(ids(access(device)),expected);
+ assert.deepEqual(ids(inventory(device)),[...expected,'device:edit','device:delete']);
+ const native=extract('portal.js','nativeMonitoringDeviceActions',context);
+ const schema={actions:[{action_key:'web',target_kind:'builtin',target_value:'web'}]};
+ assert.deepEqual(ids(native(device,{schema}).filter(action=>action.rowAction)),['remote:web','ssh-terminal']);
+ const ssh={action_key:'console',target_value:'ssh',target_kind:'builtin',is_default:true};
+ const target={...device,remote:ssh,action_double_click:'console'};
+ assert.deepEqual(ids(access(target)),expected.slice(1));
+ assert.deepEqual(ids(native(target,{schema:{actions:[ssh]}}).filter(a=>a.rowAction)),['ssh-terminal']);
+ window.NMPSharedTerminal.actions=()=>[];
+ assert.deepEqual(ids(access(target)),expected.slice(2));
+ assert.deepEqual(ids(native(target,{schema:{actions:[ssh]}}).filter(a=>a.rowAction)),[]);
+});
+
 test('monitoring exposes only the runnable configured remote action in its row',()=>{
  const window=remoteContext();
  const build=extract('portal.js','nativeMonitoringDeviceActions',{monitoringDeviceRepository:null,window,MONITORING_NETWORK_TOOLS:{}});
@@ -134,4 +162,44 @@ for(const plugin of ['remote_desktop','teamviewer','ssh'])test(`monitoring row c
  if(plugin==='ssh')assert.equal(calls[0].body,'SSH '+inventory.ip);
  else {assert.equal(calls[0].builtin,plugin);assert.equal(calls[0].device,snapshot);}
  if(plugin==='teamviewer')assert.equal(window.NMPRemoteActions.builtinActionUrl(snapshot,plugin),'https://start.teamviewer.com/123456789');
+});
+
+test('le coffre sépare sa configuration des deux espaces SSH et reste réservé aux administrateurs',()=>{
+ const context={window:{},state:{},hasModuleBuilderPermission:()=>false,hasGlobalAdminRole:()=>true};
+ const definitions=extract('portal.js','topMenuDefinitions',context);
+ const vault=()=>definitions().configuration.find(entry=>entry.label==='Coffre de secrets');
+ assert.equal(vault().disabled,false);
+ assert.deepEqual(Array.from(vault().items,item=>[item.label,item.action]),[
+  ['Configuration','menu:security:vault'],
+  ['Comptes et clés SSH','menu:security:ssh'],
+  ['Politiques d’accès SSH','menu:security:ssh-policies'],
+ ]);
+ context.hasGlobalAdminRole=()=>false;
+ assert.equal(vault().disabled,true);
+ const config=extract('portal.js','buildSecretsVaultModalMarkup',{
+  escapeHtml:String,createModalActionsMarkup:({buttons})=>JSON.stringify(buttons),
+ })({});
+ assert.match(config,/secrets-vault:initialize/);
+ assert.match(config,/secrets-vault:test/);
+ assert.doesNotMatch(config,/ssh/i);
+});
+
+test('les actions utilisent les SVG partagés avec des libellés accessibles',()=>{
+ const window=remoteContext();
+ const {formControls}=require('./shared_ui_test_helpers.cjs').loadSharedUi(window);
+ const symbols=new Set();
+ for(const icon of ['add','edit','delete','copy','list','reveal-password','settings','refresh','download','upload','run','stop','key','ban','restore','web','teamviewer','screen','ssh-terminal']){
+  const html=formControls.createIconActionButtonMarkup({icon,title:'Action',disabled:true});
+  assert.match(html,/aria-label="Action"/);
+  assert.match(html,/disabled/);
+  const svg=html.match(/<svg[^>]*>(.*?)<\/svg>/)?.[1];
+  assert.ok(svg && !symbols.has(svg),icon);
+  symbols.add(svg);
+ }
+ for(const preset of ['cancel','back','close','save','add','settings','refresh','download','import','export','stop','run']){
+  assert.match(formControls.createActionButtonMarkup({preset}),/<svg /,preset);
+ }
+ const remote=['remote_desktop','web','teamviewer','ssh'].map(action_key=>window.NMPRemoteActions.actionIcon({action_key}));
+ assert.equal(new Set(remote.map(window.NMPSharedIcons.action)).size,4);
+ assert.equal(window.NMPSharedIcons.action('<script>'), '');
 });

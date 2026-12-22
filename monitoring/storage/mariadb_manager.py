@@ -13,6 +13,7 @@ from typing import Dict, List
 import unicodedata
 import uuid
 
+from monitoring.repositories.mariadb_ssh_repository import queue_key_removals
 from monitoring.repositories.mariadb_repositories import (
     ConfigVersionRepository,
     DeviceRepository,
@@ -2214,8 +2215,10 @@ class MariaDBFileManager(ProviderRequestMixin):
         )
         return effective_module_permissions(role_permissions, is_owner=is_owner, is_admin=bool(is_admin))
 
-    def terminal_config(self, *, dtype, device_id, update=None, trust_only=False):
-        from monitoring.repositories.mariadb_ssh_repository import read_terminal_config, write_terminal_config, write_host_trust
+    def terminal_config(self, *, dtype, device_id, update=None, trust_only=False, personal=False):
+        from monitoring.repositories.mariadb_ssh_repository import (
+            read_terminal_config, write_terminal_config, write_host_trust, write_personal_roles,
+        )
 
         self._ensure_database()
         with self._lock, self._connect() as conn, conn.cursor() as cursor:
@@ -2224,13 +2227,105 @@ class MariaDBFileManager(ProviderRequestMixin):
             if update is not None:
                 try:
                     values = update(current)
-                    writer = write_host_trust if trust_only else write_terminal_config
+                    writer = write_personal_roles if personal else write_host_trust if trust_only else write_terminal_config
                     writer(cursor, **target, current=current, values=values)
+                    if personal:
+                        queue_key_removals(cursor)
                     conn.commit()
                 except Exception:
                     conn.rollback()
                     raise
             return current
+
+    def ssh_enrollment_devices(self):
+        self._ensure_database()
+        with self._lock, self._connect() as conn, conn.cursor() as cursor:
+            cursor.execute("SELECT device_id FROM ssh_personal_keys WHERE login='itops-enroll'")
+            return {row[0] for row in cursor.fetchall()}
+
+    def ssh_enrollment_status(self):
+        from monitoring.repositories.mariadb_ssh_repository import policy_inventory
+
+        self._ensure_database()
+        with self._lock, self._connect() as conn, conn.cursor() as cursor:
+            return policy_inventory(cursor, enrollment_only=True)["devices"]
+
+    def ssh_policies(self, update=None):
+        from monitoring.repositories.mariadb_ssh_repository import policy_inventory
+
+        self._ensure_database()
+        with self._lock, self._connect() as conn, conn.cursor() as cursor:
+            try:
+                state = policy_inventory(cursor, update)
+                if update:
+                    queue_key_removals(cursor)
+                    conn.commit()
+                return state
+            except Exception:
+                conn.rollback()
+                raise
+
+    def ssh_personal_subjects(self, **target):
+        from monitoring.repositories.mariadb_ssh_repository import personal_subjects
+
+        with self._lock, self._connect() as conn, conn.cursor() as cursor:
+            return personal_subjects(cursor, **target)
+
+    def save_ssh_linux_profile(self, subject, target, binding, su_path, root_keys=False):
+        from monitoring.repositories.mariadb_ssh_repository import resolve_binding
+
+        with self._lock, self._connect() as conn, conn.cursor() as cursor:
+            device_id = target["device_id"]
+            cursor.execute("SELECT enabled FROM ssh_hosts WHERE device_id=%s FOR UPDATE", (device_id,))
+            if not (cursor.fetchone() or [False])[0] or resolve_binding(cursor, subject=subject, **target) != binding:
+                raise PermissionError
+            cursor.execute("DELETE FROM ssh_key_managers WHERE device_id=%s", (device_id,))
+            if root_keys or not su_path:
+                cursor.execute("INSERT INTO ssh_key_managers (device_id,key_id,host_key,root_keys) VALUES (%s,%s,%s,%s)",
+                               (device_id, binding.key_id, binding.host_key, int(root_keys)))
+            cursor.execute("DELETE FROM ssh_linux_profiles WHERE device_id=%s", (device_id,))
+            if su_path:
+                cursor.execute("INSERT INTO ssh_linux_profiles (device_id,key_id,su_path) VALUES (%s,%s,%s)",
+                               (device_id, binding.key_id, su_path))
+            conn.commit()
+
+    def ssh_withdrawal(self, target, action=None, check=None):
+        from monitoring.repositories.mariadb_ssh_repository import withdrawal_snapshot, withdrawal_step
+        self._ensure_database()
+        with self._lock, self._connect() as conn, conn.cursor() as cursor:
+            if not action:
+                return withdrawal_snapshot(cursor, **target)
+            withdrawal_step(cursor, target, action, check)
+            conn.commit()
+
+    def pending_ssh_key_removals(self):
+        from monitoring.repositories.mariadb_ssh_repository import pending_key_removals
+        self._ensure_database()
+        with self._lock, self._connect() as conn, conn.cursor() as cursor:
+            queue_key_removals(cursor)
+            jobs = pending_key_removals(cursor)
+            conn.commit()
+            return jobs
+
+    def finish_ssh_key_removal(self, key_id, remote_done):
+        with self._lock, self._connect() as conn, conn.cursor() as cursor:
+            if remote_done:
+                cursor.execute("DELETE FROM ssh_key_removals WHERE key_id=%s AND vault_done=1", (key_id,))
+            else:
+                cursor.execute("UPDATE ssh_key_removals SET vault_done=1 WHERE key_id=%s", (key_id,))
+            conn.commit()
+
+    def ssh_personal_key(self, device_id, login, create):
+        from monitoring.repositories.mariadb_ssh_repository import personal_key
+
+        self._ensure_database()
+        with self._lock, self._connect() as conn, conn.cursor() as cursor:
+            cursor.execute("SELECT enabled FROM ssh_hosts WHERE device_id=%s FOR UPDATE", (device_id,))
+            if not (cursor.fetchone() or [False])[0]:
+                raise PermissionError
+            record = personal_key(cursor, device_id, login, create)
+            conn.commit()
+            return record
 
     def ssh_inventory(self, *, dtype=None, device_id=None, change=None, check=None):
         from monitoring.repositories.mariadb_ssh_repository import (
@@ -2389,6 +2484,8 @@ class MariaDBFileManager(ProviderRequestMixin):
                             1 if bool(must_change_password) else 0,
                         ),
                     )
+                    if not is_active:
+                        queue_key_removals(cursor)
                 conn.commit()
 
     def set_auth_user_password(self, *, subject: str, password_hash: str, must_change_password: bool) -> None:
@@ -2614,6 +2711,7 @@ class MariaDBFileManager(ProviderRequestMixin):
                     if navigation_entity_codes is not ...:
                         cursor.execute("UPDATE auth_roles SET navigation_entities_json=%s WHERE code=%s",
                                        (None if navigation_entity_codes is None else json.dumps(navigation_entity_codes), normalized_code))
+                    queue_key_removals(cursor)
                 conn.commit()
 
     def subject_navigation_entity_codes(self, *, subject: str) -> list[str] | None:
@@ -2682,6 +2780,7 @@ class MariaDBFileManager(ProviderRequestMixin):
                             """,
                             (normalized_subject, chosen_role),
                         )
+                    queue_key_removals(cursor)
                 conn.commit()
 
     def delete_auth_role(self, *, code: str) -> int:
@@ -2692,6 +2791,7 @@ class MariaDBFileManager(ProviderRequestMixin):
                 with conn.cursor() as cursor:
                     cursor.execute("DELETE FROM auth_roles WHERE code = %s", (normalized_code,))
                     deleted = int(cursor.rowcount or 0)
+                    queue_key_removals(cursor)
                 conn.commit()
                 return deleted
 
@@ -2703,6 +2803,7 @@ class MariaDBFileManager(ProviderRequestMixin):
                 with conn.cursor() as cursor:
                     cursor.execute("DELETE FROM auth_users WHERE subject = %s", (normalized_subject,))
                     deleted = int(cursor.rowcount or 0)
+                    queue_key_removals(cursor)
                 conn.commit()
                 return deleted
 

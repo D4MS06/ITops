@@ -25,7 +25,7 @@ def verify_identity(config, fingerprint):
     if (expected and fingerprint != expected) or (
         pinned and asyncssh.import_public_key(pinned).get_fingerprint() != fingerprint
     ):
-        raise ValueError("Alerte SSH : l’empreinte de l’hôte a changé. Connexion bloquée.")
+        raise ValueError("L’empreinte de l’hôte a changé. Connexion bloquée. Faites vérifier l’empreinte sur la console du serveur avant de modifier le coffre.")
 
 
 def trust_settings(current, mode, reference, *, observed=""):

@@ -1107,8 +1107,7 @@ class SupervisionDevicesTreeView extends (window.NMPSharedUi?.treeView?.SharedTr
                 "data-device-key": deviceKey(item),
             }),
             rowActions: ([row]) => [
-                ...(hasStoredDevicePassword(row)?[{id:"device:reveal-password",iconHtml:"&#128065;",title:"Afficher le mot de passe stocke"}]:[]),
-                ...networkEquipmentRowActions(row).filter(action=>["device:remote-default","ssh-terminal","snmp:details","snmp:configure"].includes(action.id)),
+                ...networkEquipmentAccessActions(row),
                 {id:"device:open-inventory-edit",icon:"edit",title:"Modifier dans Equipements reseau"},
             ],
             contextActions: rows => supervisionTreeContextActions(rows),
@@ -1177,14 +1176,20 @@ function ensureSupervisionTreeView() {
 
 // Standard shared TreeView for the Network Equipment system module.
 // Only SupervisionDevicesTreeView carries Monitoring-specific behavior.
-function networkEquipmentRowActions(device) {
+function networkEquipmentAccessActions(device) {
     const remote = configuredDefaultRemoteActionForTree(device);
     const schema = state.deviceSchemas[device.device_type] || {};
     return [
+        ...(remote && !window.NMPRemoteActions.usesTerminal(remote) ? [{ id: "device:remote-default", icon: window.NMPRemoteActions.actionIcon(remote), title: `Prise en main avec ${remote.label || remote.action_key}` }] : []),
         ...(window.NMPSharedTerminal?.actions(schemaRemoteActionsForDevice(schema, device), state.moduleAccess) || []),
         ...(globalThis.NMPCollectors?.detailActions([device]) || []),
-        ...(hasStoredDevicePassword(device) ? [{ id: "device:reveal-password", iconHtml: "&#128065;", title: "Afficher le mot de passe stocke" }] : []),
-        ...(remote ? [{ id: "device:remote-default", icon: "screen", title: `Prise en main avec ${remote.label || remote.action_key}` }] : []),
+        ...(hasStoredDevicePassword(device) ? [{ id: "device:reveal-password", icon: "reveal-password", title: "Afficher le mot de passe stocké" }] : []),
+    ];
+}
+
+function networkEquipmentRowActions(device) {
+    return [
+        ...networkEquipmentAccessActions(device),
         { id: "device:edit", icon: "edit", title: "Modifier" },
         { id: "device:delete", icon: "delete", title: "Supprimer", danger: true },
     ];
@@ -1645,7 +1650,7 @@ function createDevicePasswordEditFieldMarkup({ device = null, value = "", wide =
     const hasStored = Boolean(device && hasStoredDevicePassword(device));
     const statusValue = hasStored ? devicePasswordMask(device) : "";
     const revealButton = createIconActionButtonMarkup({
-        iconHtml: "&#128065;",
+        icon: "reveal-password",
         iconClass: "reveal-password",
         title: hasStored ? "Afficher le mot de passe stocke" : "Aucun mot de passe stocke",
         ariaLabel: hasStored ? `Afficher le mot de passe de ${device?.name || "cet equipement"}` : "Aucun mot de passe stocke",
@@ -2257,10 +2262,10 @@ async function runRemoteAction(device, actionKey) {
 
 function defaultRemoteActionButtonMarkup(device) {
     const action = configuredDefaultRemoteActionForTree(device);
-    if (!action) return "";
+    if (!action || window.NMPRemoteActions.usesTerminal(action)) return "";
     const label = String(action.label || window.NMPRemoteActions?.actionLabel(action.action_key) || action.action_key);
     return createIconActionButtonMarkup({
-        icon: "screen", title: `Prise en main à distance avec ${label}`,
+        icon: window.NMPRemoteActions.actionIcon(action), title: `Prise en main à distance avec ${label}`,
         ariaLabel: `Se connecter à ${device.name || device.ip} avec ${label}`,
         data: { row_action: "remote_default", remote_action_key: action.action_key },
     });

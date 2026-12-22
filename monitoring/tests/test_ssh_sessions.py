@@ -8,6 +8,43 @@ from monitoring.services.ssh_sessions import ConcurrentSession, Target, Terminal
 TARGET = Target(("switch", "1"), "account", "v1", "host")
 
 
+def test_withdrawal_closes_all_consoles_and_tickets_for_only_one_device():
+    from types import SimpleNamespace
+    from monitoring.services.ssh_broker import SshBroker
+
+    broker = SshBroker()
+    other = replace(TARGET, device=("switch", "2"))
+    admin = replace(TARGET, device=(*TARGET.device, "admin"), elevated=True)
+    closed = []
+    for name, item in (("normal", TARGET), ("admin", admin), ("unrelated", other)):
+        broker.tickets[name] = SimpleNamespace(device=item.device)
+        broker.sessions.register(name, name, item, lambda name=name: closed.append(name))
+    broker.close_device(TARGET.device)
+    assert sorted(closed) == ["admin", "normal"]
+    assert list(broker.tickets) == ["unrelated"]
+
+
+@pytest.mark.parametrize("device", [TARGET.device, (*TARGET.device, "admin")])
+def test_withdrawal_blocks_ticket_already_being_verified(monkeypatch, device):
+    import asyncio
+    from monitoring.services import ssh_broker
+
+    broker = ssh_broker.SshBroker()
+    admission = ssh_broker.Admission("owner", "subject", device, object(), "user", (),
+                                     ssh_broker.monotonic() + 15, False)
+    broker.tickets["pending"] = admission
+
+    async def resolve_during_withdrawal(*args):
+        broker.withdrawals.add(TARGET.device)
+        broker.close_device(TARGET.device)
+        return admission.binding, admission.login
+
+    monkeypatch.setattr(asyncio, "to_thread", resolve_during_withdrawal)
+    with pytest.raises(PermissionError):
+        asyncio.run(broker.attach(None, "pending"))
+    assert not broker.tickets and not broker.consoles
+
+
 def test_resume_rotates_handle_and_keeps_idle_deadline():
     now = 0
     closed = []
@@ -65,12 +102,14 @@ def test_logout_before_transport_start(monkeypatch):
     from monitoring.services import ssh_broker
 
     session = SimpleNamespace(token="one", subject="alice")
-    binding = SimpleNamespace(account_id="account", key_id="k", host_key="host", policy="confirm")
+    binding = SimpleNamespace(account_id="account", key_id=None, host_key="host", policy="confirm", elevated=False, method="password")
     monkeypatch.setattr(ssh_broker, "resolve", lambda *args, **kw: (binding, "alice"))
 
     async def run():
         broker = ssh_broker.SshBroker()
-        ticket = await broker.issue(None, session, TARGET.device, [], False)
+        assert await broker.issue(None, session, TARGET.device, [], False) is None
+        assert not broker.tickets
+        ticket = await broker.issue(None, session, TARGET.device, [], False, password_rescue=True)
         _, console = await broker.attach(None, ticket)
         broker.logout(session.token)
         await broker.shutdown()
@@ -79,3 +118,23 @@ def test_logout_before_transport_start(monkeypatch):
         assert broker.sessions.existing(session.token, TARGET.device) is None
 
     asyncio.run(run())
+
+
+def test_elevated_timeout_and_disconnect_are_final():
+    now = 0
+    sessions = TerminalSessions(clock=lambda: now)
+    target = replace(TARGET, device=(*TARGET.device, "admin"), elevated=True)
+    closed = []
+    normal = sessions.register("one", "alice", TARGET, lambda: None)
+    handle = sessions.register("one", "alice", target, lambda: closed.append("timeout"))
+    now = 299
+    assert sessions.existing("one", target.device) == handle
+    now = 300
+    sessions.expire()
+    assert closed == ["timeout"]
+    handle = sessions.register("one", "alice", target, lambda: closed.append("disconnect"))
+    sessions.detach("one", handle)
+    with pytest.raises(PermissionError):
+        sessions.resume("one", handle, target)
+    assert closed == ["timeout", "disconnect"]
+    assert sessions.existing("one", TARGET.device) == normal

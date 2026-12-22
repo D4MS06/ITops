@@ -10,6 +10,9 @@ FOLLOWUP_NOTIFICATION_PERMISSION = "notifications_followup"
 
 SSH_PERMISSION_LABELS = {
     "ssh_connect": "Ouvrir un terminal SSH",
+    "ssh_elevate": "Passer administrateur dans le terminal SSH",
+    "ssh_role_admin": "Autoriser l’élévation sur tout le périmètre SSH nominatif du rôle",
+    "ssh_manage_privileges": "Configurer les accès nominatifs et sudo",
     "ssh_manage_keys": "Gerer les cles SSH",
     "ssh_deploy_keys": "Deployer les cles SSH",
     "ssh_verify_hosts": "Valider les empreintes SSH",

@@ -7,8 +7,9 @@ from contextlib import suppress
 from fastapi import APIRouter, Depends, HTTPException, WebSocket, WebSocketDisconnect
 from fastapi.exceptions import RequestValidationError
 from fastapi.routing import APIRoute
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, StrictBool
 
+from monitoring.api.schemas import DeviceCredentialRevealRequest
 from monitoring.services.ssh_broker import SshBroker
 from monitoring.services.ssh_sessions import ConcurrentSession
 
@@ -17,6 +18,7 @@ class TerminalRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
     confirmed: list[str] = Field(default_factory=list, max_length=128)
     resume: bool = False
+    password_rescue: StrictBool = False
 
 
 def secure_transport(connection):
@@ -56,16 +58,42 @@ def same_origin(socket):
 
 
 async def relay(socket, broker, handle, console):
-    owner = console.admission.owner
     await asyncio.wait_for(console.ready.wait(), 30)
     if console.ended.is_set():
         raise PermissionError
     process = console.process
-    await socket.send_json({"ready": True})
+    binding = console.admission.binding
+    marker = process.get_extra_info("itops_root_marker") if binding.elevated else None
+    forced = binding.elevated and binding.method == "personal" and not binding.su_path
+    if binding.elevated and not forced and not marker:
+        raise PermissionError
+    status = dict(ready=True, can_elevate=binding.can_elevate and not binding.elevated,
+                  interactive_linux=binding.method == "key" and binding.can_elevate,
+                  su=bool(binding.su_path), elevated=binding.elevated, login=console.admission.login,
+                  method=process.get_extra_info("itops_method"), root_confirmed=forced)
+    await socket.send_json(status)
 
     async def output():
+        pending = b""
         while data := await process.stdout.read(16384):
-            await socket.send_bytes(data)
+            if marker and not status["root_confirmed"]:
+                data = pending + data
+                before, found, after = data.partition(marker)
+                if found:
+                    if before:
+                        await socket.send_bytes(before)
+                    status["root_confirmed"] = True
+                    await socket.send_json(status)
+                    data = after
+                else:
+                    # Buffer only a possible split marker. Forward password prompts immediately.
+                    pos = data.rfind(marker[:1])
+                    if pos >= 0 and marker.startswith(data[pos:]):
+                        pending, data = data[pos:], data[:pos]
+                    else:
+                        pending = b""
+            if data:
+                await socket.send_bytes(data)
         return "close"
 
     async def commands():
@@ -77,7 +105,7 @@ async def relay(socket, broker, handle, console):
             if data is not None:
                 if not 0 < len(data) <= 65536:
                     raise ValueError
-                broker.sessions.user_input(owner, handle)
+                broker.record_input(console.admission, handle)
                 process.stdin.write(data)
                 await process.stdin.drain()
                 continue
@@ -106,7 +134,8 @@ async def relay(socket, broker, handle, console):
 
 def register_ssh_routes(app, get_services, require_session):
     resume_seconds = int(os.getenv("NMP_SSH_RESUME_SECONDS", "60"))
-    broker = app.state.ssh_broker = SshBroker(resume_seconds=resume_seconds)
+    admin_idle = int(os.getenv("NMP_SSH_ADMIN_IDLE_SECONDS", "300"))
+    broker = app.state.ssh_broker = SshBroker(resume_seconds=resume_seconds, admin_idle_seconds=admin_idle)
 
     router = ssh_router()
 
@@ -115,12 +144,27 @@ def register_ssh_routes(app, get_services, require_session):
                     session=Depends(require_session)):
         try:
             ticket = await broker.issue(get_services(), session, (device_type, device_id),
-                                        payload.confirmed, payload.resume)
+                                        payload.confirmed, payload.resume, password_rescue=payload.password_rescue)
+            if ticket is None:
+                return {"password_rescue_required": True}
             return {"ticket": ticket}
         except ConcurrentSession as conflict:
             return {"confirm": sorted(conflict.users)}
         except (ValueError, PermissionError) as exc:
-            raise HTTPException(403, "Terminal SSH non configuré ou accès refusé.") from exc
+            raise HTTPException(403, "Terminal SSH non configuré ou accès refusé. Demandez à un administrateur de vérifier vos droits et l’état de l’équipement dans Coffre de secrets → Politiques d’accès SSH.") from exc
+
+    @router.post("/devices/{device_type}/{device_id}/terminal-elevate")
+    async def elevate(device_type: str, device_id: str, payload: DeviceCredentialRevealRequest,
+                      session=Depends(require_session)):
+        from monitoring.api.app import verify_credential_session
+
+        api = get_services()
+        await asyncio.to_thread(verify_credential_session, api, session, payload)
+        try:
+            ticket = await broker.issue(api, session, (device_type, device_id, "admin"), [], False)
+        except (ValueError, PermissionError) as exc:
+            raise HTTPException(403, "Élévation SSH refusée.") from exc
+        return {"ticket": ticket}
 
     app.include_router(router)
 
@@ -140,7 +184,7 @@ def register_ssh_routes(app, get_services, require_session):
             handle, console = await broker.attach(get_services(), ticket)
             detach = await relay(socket, broker, handle, console)
         except (PermissionError, ValueError, ConcurrentSession, KeyError, TimeoutError):
-            code = 4409 if console and console.identity_error else 4403
+            code = console.failure_code if console else 4403
         except (WebSocketDisconnect, OSError):
             detach = True
         except Exception:
@@ -148,7 +192,8 @@ def register_ssh_routes(app, get_services, require_session):
         finally:
             if console:
                 admission = console.admission
-                if detach:
+                if detach and not admission.parent:
+                    broker.close(admission.owner, (*admission.device, "admin"))
                     with suppress(PermissionError):
                         broker.sessions.detach(admission.owner, handle)
                 elif broker.sessions.existing(admission.owner, admission.device) == handle:

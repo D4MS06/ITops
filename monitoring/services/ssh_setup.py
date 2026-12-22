@@ -6,6 +6,7 @@ from ipaddress import ip_address
 import asyncssh
 
 from monitoring.services.ssh_accounts import describe, manage_account
+from monitoring.services.ssh_policies import is_linux_server
 from monitoring.services.ssh_trust import needs_confirmation, trust_settings
 from monitoring.services.ssh_terminal import canonical_host_key, ssh_connection, validate_terminal_config
 
@@ -26,7 +27,7 @@ async def host_identity(address, port):
     async with asyncio.timeout(12):
         key = await asyncssh.get_server_host_key(address, port, config=None)
     if not key:
-        raise ValueError("Clé d’hôte indisponible.")
+        raise ValueError("Clé d’hôte indisponible. Vérifiez l’adresse, le port et le service SSH de l’équipement.")
     return canonical_host_key(key), key.get_fingerprint()
 
 
@@ -42,8 +43,101 @@ async def destination(address, port, pair, approved):
                 return "manual"
 
 
+def prepare_enrollment(manager, devices, subject, target, request, config, version, assert_version):
+    """Only a confirmed management request may use the vault for host provisioning."""
+    from dataclasses import replace
+    from monitoring.services.ssh_personal import NativeRequired, install_enrollment, login_for, new_key, verify_enrollment
+    from monitoring.services.ssh_prerequisites import SudoRequired
+
+    binding = manager.resolve_ssh_binding(subject=subject, **target)
+    if (binding.method != "personal" or not config["host_enabled"] or
+            not is_linux_server(target["dtype"], config["scope"]["os"]) or
+            (binding.address, binding.port, binding.host_key, binding.public_key) !=
+            (config["address"], config["port"], config["approved_key"], config["enrollment_key"])):
+        raise PermissionError
+    pair = devices.get_access_credentials(**target, access="ssh")
+    login = pair.get("login", "").strip()
+    if not login or not pair.get("password") or login == "itops-enroll":
+        raise ValueError("Dans la fiche, renseignez un compte SSH de préparation root ou autorisé à utiliser sudo ou su.")
+    token = version([target, subject, config, binding.key_id, binding.can_elevate, login, binding.su_path, binding.root_keys])
+    if request.enrollment == "preview":
+        return dict(step="enrollment", address=binding.address, port=binding.port, token=token,
+                    login=login, sudo=login != "root", allow_admin=binding.can_elevate,
+                    root_keys=binding.root_keys)
+    package_token = version([token, "install-sudo"])
+    if request.install_sudo and (binding.root_keys or not binding.can_elevate or login != "root"):
+        raise PermissionError
+
+    def plan(path):
+        users = manager.ssh_personal_subjects(**target)
+        if subject not in users or not binding.can_elevate:
+            raise PermissionError
+        if len(users) > 256:
+            raise ValueError("Plus de 256 comptes autorisés. Réduisez le périmètre avant la préparation.")
+        return users, version([token, "native", path, users])
+
+    device_id = target["device_id"]
+    options = {}
+    path = ""
+    expected = package_token if request.install_sudo else token
+    if request.root_keys and (not request.native_accounts or login != "root" or not binding.can_elevate):
+        raise PermissionError
+    if request.native_accounts:
+        if request.install_sudo or (login != "root" and not request.password):
+            raise PermissionError
+        path = request.su_path
+        if not path:
+            raise PermissionError
+        users, expected = plan(path)
+        if request.root_keys:
+            expected = version([expected, "managed-root"])
+    assert_version(expected=expected,
+                   received=request.scope, resource_label="Inscription SSH")
+    if binding.root_keys and not request.root_keys and (path or request.install_sudo):
+        raise PermissionError
+    if request.root_keys:
+        if manager.resolve_ssh_binding(subject=subject, **target) != binding:
+            raise PermissionError
+        options.update(root_keys=True, native=(path, {}, ""))
+    elif path:
+        accounts = {}
+        for user in users:
+            name = login_for(user, device_id, False)
+            record = manager.ssh_personal_key(device_id, name, lambda name=name: new_key(device_id, name))
+            accounts[name] = record.public_key
+        if plan(path)[1] != expected or manager.resolve_ssh_binding(subject=subject, **target) != binding:
+            raise PermissionError
+        options["native"] = (path, accounts, request.password)
+    try:
+        asyncio.run(install_enrollment(binding, target["device_id"], pair["password"],
+                                       login=login, install_sudo=request.install_sudo, **options))
+    except NativeRequired as exc:
+        users, challenge = plan(exc.path)
+        return dict(step="native", token=challenge, users=users, su_path=exc.path,
+                    root_token=version([challenge, "managed-root"]) if login == "root" else None,
+                    address=binding.address, port=binding.port)
+    except SudoRequired:
+        return dict(step="sudo_required", token=package_token, address=binding.address, port=binding.port)
+    except TimeoutError as exc:
+        raise ValueError("Délai de préparation dépassé. Vérifiez l’état de la cible avant de recommencer.") from exc
+    if manager.resolve_ssh_binding(subject=subject, **target) != binding:
+        raise PermissionError
+    if request.root_keys:
+        path = ""
+    selected = replace(binding, su_path=path, root_keys=request.root_keys)
+    asyncio.run(verify_enrollment(manager, selected, device_id, subject))
+    manager.save_ssh_linux_profile(subject, target, binding, path, request.root_keys)
+    return {"step": "ready", "method": "personal"}
+
+
 def prepare(manager, devices, subject, target, request, version, assert_version):
     config = manager.terminal_config(**target)
+    if config.get("withdrawal") == "withdrawn":
+        raise ValueError("Accès SSH supprimé. Pour le réactiver, ouvrez Coffre de secrets → Politiques d’accès SSH. Recherchez l’équipement, cliquez sur le bouclier « Réautoriser la première connexion », puis relancez le terminal.")
+    if config.get("withdrawal"):
+        raise ValueError("Nettoyage SSH inachevé. Dans Coffre de secrets → Politiques d’accès SSH, recherchez l’équipement et choisissez « Reprendre le retrait SSH ». Une fois terminé, choisissez « Réautoriser la première connexion ».")
+    if request.enrollment:
+        return prepare_enrollment(manager, devices, subject, target, request, config, version, assert_version)
     initial = not config["account_id"]
     if not initial:
         # Never change disabled access, revoked keys, other accounts or prior role bindings.
@@ -56,7 +150,8 @@ def prepare(manager, devices, subject, target, request, version, assert_version)
             raise PermissionError
         grants = manager.subject_module_grants(subject=subject, module_code="network_equipment")
         roles = [role for role in config["eligible_roles"] if "ssh_connect" in grants.get(role, ())]
-        if not roles:
+        governed = set(config.get("inherited", {})) | set(config.get("denied_roles", ()))
+        if not roles or governed.intersection(roles):
             raise PermissionError
         if len(roles) > 1:
             if not request.role:
@@ -67,11 +162,13 @@ def prepare(manager, devices, subject, target, request, version, assert_version)
 
     address, port = config["address"], config["port"]
     ip_address(address)
+    if request.preview_progress:
+        return {"step": "preparing", "initial": initial}
     saved = devices.get_access_credentials(**target, access="ssh")
     pair = dict(saved)
     if not saved["login"] or not saved["password"]:
         if not initial:
-            raise ValueError("Compte SSH incomplet. Vérifiez la fiche équipement.")
+            raise ValueError("Compte SSH incomplet. Dans la fiche de l’équipement, ouvrez Identifiants par accès → SSH et renseignez le compte de préparation.")
         pair = {"login": saved["login"] or request.login.strip(), "password": request.password}
         if not pair["login"] or not pair["password"]:
             return {"step": "credentials", "login": saved["login"]}
@@ -102,6 +199,9 @@ def prepare(manager, devices, subject, target, request, version, assert_version)
     values = validate_terminal_config(dict(enabled=True, port=port, roles=roles, approved_key=approved,
                                            policy=config["policy"]), pair)
     kind = asyncio.run(destination(address, port, pair, approved))
+    if kind in {"missing_directory", "missing_file"} and not is_linux_server(
+            target["dtype"], config["scope"]["os"]):
+        kind = "manual"
     if kind in ("shared", "manual"):
         token = version([confirmation, kind])
         if request.scope != token:
@@ -131,14 +231,15 @@ def prepare(manager, devices, subject, target, request, version, assert_version)
         return describe([row], devices, version)[0]
 
     account = current_account()
-    if not any(k["state"] == "pending" for k in account["keys"]):
+    generated = not any(k["state"] == "pending" for k in account["keys"])
+    if generated:
         command = SetupAction(account["account_id"], account["version_token"], "generate")
         manage_account(manager, devices, target, command, version, assert_version)
         account = current_account()
     pending = [k for k in account["keys"] if k["state"] == "pending"]
     if len(pending) != 1:
-        raise ValueError("Vérifiez les clés en attente dans le coffre.")
+        raise ValueError("Déploiement impossible. Dans Coffre de secrets → Comptes et clés SSH, vérifiez les clés en attente pour ce compte.")
     command = SetupAction(account["account_id"], account["version_token"], "deploy",
                           pending[0]["id"], shared_path=kind == "shared")
     manage_account(manager, devices, target, command, version, assert_version)
-    return {"step": "ready", "method": "key"}
+    return {"step": "ready", "method": "key", "generated": generated}

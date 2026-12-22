@@ -7,10 +7,11 @@ from typing import Callable
 
 @dataclass(frozen=True)
 class Target:
-    device: tuple[str, str]
+    device: tuple[str, ...]
     account_id: str
     credential_version: str
     host_key: str
+    elevated: bool = False
 
 
 @dataclass
@@ -35,9 +36,12 @@ class TerminalSessions:
     The caller owns transport cleanup on rejection, repeats authorization on
     attachment and schedules expire() independently of browser traffic.
     """
-    def __init__(self, *, resume_seconds=60, clock=monotonic):
+    def __init__(self, *, resume_seconds=60, admin_idle_seconds=300, clock=monotonic):
         if type(resume_seconds) is not int or resume_seconds < 0:
             raise ValueError("Durée de reprise invalide")
+        if type(admin_idle_seconds) is not int or not 1 <= admin_idle_seconds <= 900:
+            raise ValueError("Durée administrateur invalide")
+        self._admin_idle = admin_idle_seconds
         self._clock = clock
         self._resume = resume_seconds
         self._active: dict[str, _Session] = {}
@@ -48,7 +52,8 @@ class TerminalSessions:
     def expire(self):
         now = self._clock()
         for handle, session in list(self._active.items()):
-            if now - session.last_input >= 900 or (
+            idle_limit = self._admin_idle if session.target.elevated else 900
+            if now - session.last_input >= idle_limit or (
                 session.detached is not None and now - session.detached >= self._resume
             ):
                 self._remove(handle)
@@ -89,14 +94,21 @@ class TerminalSessions:
             raise PermissionError("Console indisponible")
         return session
 
-    def user_input(self, owner, handle):
+    def require_attached(self, owner, handle):
         session = self._owned(owner, handle)
         if session.detached is not None:
             raise PermissionError("Console détachée")
+        return session
+
+    def user_input(self, owner, handle):
+        session = self.require_attached(owner, handle)
         session.last_input = self._clock()
 
     def detach(self, owner, handle):
         session = self._owned(owner, handle)
+        if session.target.elevated:
+            self._remove(handle)
+            return
         if session.detached is None:
             session.detached = self._clock()
 

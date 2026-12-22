@@ -2,7 +2,7 @@
     "use strict";
     const ui = window.NMPSharedUi;
     const field = ui.createFieldMarkup;
-    const labels = { removed: "Absente de authorized_keys", pending: "À déployer", active: "Active", retired: "À retirer de la cible", revoked: "Révoquée localement" };
+    const labels = { removed: "Absente de authorized_keys", pending: "À déployer", active: "Active", retired: "À retirer de la cible", revoked: "Désactivée dans ITops" };
 
     async function mount(root, repo) {
         let rows = [];
@@ -10,6 +10,7 @@
             <p>Pour ajouter un équipement, configurez le terminal depuis sa fiche, dans Identifiants par accès.</p>
             ${ui.createActionButtonMarkup({action:"ssh-trust",label:"Vérification des empreintes SSH",type:"button"})}
             ${field({ key: "sshSearch", label: "Rechercher un équipement, un compte ou une empreinte", inputType: "search" })}
+            ${field({key:"showRevoked",label:"Afficher les clés révoquées",inputType:"checkbox",uncheckedValue:null})}
             <p data-empty hidden>Aucun compte SSH configuré.</p>
             <table class="device-table inventory-table"><thead></thead><tbody></tbody></table>
         </section>`;
@@ -17,10 +18,7 @@
         const feedback = (message, kind = "success") => ui.notifications.show({key:"ssh-keys", message, kind});
         panel.querySelector('[data-action="ssh-trust"]').addEventListener("click", async () => {
             try {
-                const devices = await repo.loadAll();
-                await Promise.all([...new Set(devices.map(d=>d.device_type))].map(type=>repo.loadSchema(type)));
-                const remote = window.NMPRemoteActions;
-                const targets = devices.filter(d=>remote.builtinTargets(remote.actionsForDevice(repo.getSchema(d.device_type),d)).has("ssh"));
+                const targets = await window.NMPRemoteActions.sshTargets(repo, await repo.loadAll());
                 if (!targets.length) return feedback("Aucun équipement compatible SSH.", "info");
                 const modal = ui.shell.createChildModal({
                     title:"Vérification des empreintes SSH",
@@ -49,36 +47,49 @@
             if (remaining <= 30) return key.due + " (dans les 30 jours)";
             return key.due;
         }
+        const showRevoked = panel.querySelector("[name=showRevoked]");
         const tree = new Accounts({
             headElement: panel.querySelector("thead"), bodyElement: panel.querySelector("tbody"),
-            searchInput: panel.querySelector("[name=sshSearch]"), columnVisibility: false,
+            searchInput: panel.querySelector("[name=sshSearch]"), searchThreshold:1, columnVisibility: false,
+            searchText:r=>[r.name,r.address,r.login,...r.roles,r.key?.fingerprint,labels[r.key?.state]].join(" "),
             getRows: () => rows, getRowKey: row => row.account_id + ":" + (row.key?.id || ""),
             getColumns: () => [
                 {key:"name",label:"Équipement",value:r=>r.name},
                 {key:"login",label:"Compte",value:r=>r.login || "À renseigner"},
                 {key:"roles",label:"Rôles",value:r=>r.roles.join(", ") || "Aucun"},
                 {key:"access",label:"Accès",value:r=>r.enabled && r.host_enabled ? "Activé" : "Désactivé"},
-                {key:"state",label:"Clé",value:r=>labels[r.key?.state] || "Mot de passe"},
+                {key:"state",label:"Clé",value:r=>r.withdrawal ? "Retrait en attente" : labels[r.key?.state] || (r.keys.length ? "Aucune clé utilisable" : "Mot de passe")},
                 {key:"fingerprint",label:"Empreinte",value:r=>r.key?.fingerprint || "—"},
                 {key:"due",label:"Renouvellement",value:r=>renewal(r.key)},
                 {key:"actions",label:"Actions",actions:true,sortable:false},
             ],
             rowActions: [
                 {id:"add",icon:"add",title:"Ajouter un compte existant sur la cible"},
-                {id:"assign",icon:"edit",title:"Modifier les rôles"},
-                {id:"generate",icon:"settings",title:"Générer ou renouveler",visible:([r])=>!r.keys.some(k=>k.state==="pending")},
+                {id:"assign",icon:"users",title:"Modifier les rôles"},
+                {id:"generate",icon:"key",title:"Générer ou renouveler",visible:([r])=>!r.keys.some(k=>k.state==="pending")},
                 {id:"copy",icon:"copy",title:"Copier la clé publique",visible:([r])=>Boolean(r.key)},
-                {id:"wizard",icon:"screen",title:"Assistant de déploiement",visible:([r])=>r.key?.state==="pending"},
-                {id:"check_removed",icon:"settings",title:"Vérifier le retrait sur OpenSSH",visible:([r])=>r.key?.state==="retired"},
-                {id:"revoke",icon:"delete",title:"Révoquer localement",danger:true,visible:([r])=>r.key && !["revoked","removed"].includes(r.key.state)},
-            ],
+                {id:"wizard",icon:"upload",title:"Assistant de déploiement",visible:([r])=>r.key?.state==="pending"},
+                {id:"check_removed",icon:"check",title:"Vérifier le retrait sur OpenSSH",visible:([r])=>r.key?.state==="retired"},
+                {id:"revoke",icon:"ban",title:"Désactiver cette clé dans ITops",danger:true,visible:([r])=>Boolean(r.key) && !["revoked","removed"].includes(r.key.state)},
+            ].map(item=>({...item,visible:selection=>!selection[0].withdrawal && (!item.visible || item.visible(selection))})).concat([
+                {id:"reinitializeSSH",icon:"restore",title:"Réinitialiser l’accès SSH",danger:true,visible:([r])=>!r.withdrawal},
+                {id:"withdrawSSH",icon:"trash",title:"Supprimer complètement l’accès SSH",danger:true,visible:([r])=>!r.withdrawal},
+                {id:"retryWithdrawal",icon:"play",title:"Reprendre le retrait SSH",danger:true,visible:([r])=>Boolean(r.withdrawal)},
+            ]),
             onTreeAction: ({actionId, rows}) => action(actionId, rows[0]).catch(e => feedback(e.message,"error")),
         });
 
+        let accounts = [];
         async function reload() {
-            const accounts = await repo.sshAccounts();
-            if (!panel.isConnected) return;
-            rows = accounts.flatMap(a => (a.keys.length ? a.keys : [null]).map(key => ({...a,key})));
+            accounts = await repo.sshAccounts();
+            if (panel.isConnected) render();
+        }
+        showRevoked.addEventListener("change", render);
+        function render() {
+            rows = accounts.flatMap(a => {
+                const keys = showRevoked.checked ? a.keys : a.keys.filter(k=>k.state!=="revoked");
+                return (keys.length ? keys : [null]).map(key => ({...a,key}));
+            });
             panel.querySelector("[data-empty]").hidden = Boolean(rows.length);
             tree.render();
         }
@@ -97,6 +108,12 @@
         }
 
         async function action(id, row) {
+            if (["withdrawSSH","retryWithdrawal","reinitializeSSH"].includes(id)) {
+                return window.NMPSharedSSHPolicies.withdraw({
+                    row:{...row,id:row.device_id,ip:row.address},repo,workspace:panel,feedback,reload,
+                    reinitialize:id==="reinitializeSSH",
+                });
+            }
             if (id === "copy") {
                 await navigator.clipboard.writeText(row.key.public_key);
                 return feedback("Clé publique copiée.");
@@ -110,8 +127,8 @@
                 return;
             }
             if (id === "revoke") {
-                if (await ui.dialogs.showConfirm({title:"Révoquer la clé de " + row.login,
-                    message:"ITops cessera de l’utiliser. Supprimez également cette clé sur la cible.",
+                if (await ui.dialogs.showConfirm({title:"Désactiver cette clé dans ITops · " + row.login,
+                    message:"La clé publique restera sur le serveur. Pour préparer une première connexion, choisissez plutôt Réinitialiser l’accès SSH.",
                     details:[row.name,row.key.fingerprint],danger:true})) await save(row,{action:id});
                 return;
             }

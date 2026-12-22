@@ -3084,7 +3084,6 @@
             type: "button",
             action: "modal:close",
             label: "Annuler",
-            iconHtml: "&#10005;",
             iconClass: "cancel",
         },
         close: {
@@ -3092,96 +3091,68 @@
             type: "button",
             action: "modal:close",
             label: "Fermer",
-            iconHtml: "&#10005;",
             iconClass: "close",
         },
         back: {
             className: "toolbar-btn",
             type: "button",
             label: "Retour",
-            iconHtml: "&#8592;",
             iconClass: "back",
         },
         save: {
             className: "primary-btn",
             type: "submit",
             label: "Enregistrer",
-            iconHtml: "&#10003;",
             iconClass: "save",
         },
         add: {
             className: "primary-btn",
             type: "submit",
             label: "Ajouter",
-            iconHtml: "&#43;",
             iconClass: "add",
         },
         settings: {
             className: "toolbar-btn",
             type: "button",
             label: "Parametres",
-            iconHtml: window.NMPSharedIcons?.markup("settings") || "&#9881;",
             iconClass: "settings",
         },
         refresh: {
             className: "toolbar-btn",
             type: "button",
             label: "Actualiser",
-            iconHtml: "&#8635;",
             iconClass: "refresh",
         },
         download: {
             className: "toolbar-btn",
             type: "button",
             label: "Telecharger",
-            iconHtml: "&#8681;",
             iconClass: "download",
         },
         import: {
             className: "primary-btn",
             type: "button",
             label: "Importer",
-            iconHtml: "&#8682;",
             iconClass: "import",
         },
         export: {
             className: "toolbar-btn",
             type: "button",
             label: "Exporter",
-            iconHtml: "&#8681;",
             iconClass: "export",
         },
         stop: {
             className: "toolbar-btn",
             type: "button",
             label: "Arreter",
-            iconHtml: "&#9632;",
             iconClass: "stop",
         },
         run: {
             className: "primary-btn",
             type: "submit",
             label: "Lancer",
-            iconHtml: "&#9654;",
             iconClass: "run",
         },
-    });
-
-    const ACTION_ICON_HTML = Object.freeze({
-        add: "&#43;",
-        edit: "&#9998;",
-        settings: window.NMPSharedIcons?.markup("settings") || "&#9881;",
-        delete: "&#128465;",
-        list: "&#128203;",
-        copy: "&#128203;",
-        "reveal-password": "&#128065;",
-        check: "&#10003;",
-        close: "&#10005;",
-        refresh: "&#8635;",
-        download: "&#8681;",
-        upload: "&#8682;",
-        stop: "&#9632;",
-        run: "&#9654;",
     });
 
     function normalizeActionButtonSpec(rawSpec) {
@@ -3209,7 +3180,7 @@
         const buttonName = String(normalized.name || "").trim();
         const buttonValue = String(normalized.value || "").trim();
         const iconClass = String(normalized.iconClass || preset.iconClass || "").trim();
-        const iconHtml = String(normalized.iconHtml || preset.iconHtml || "").trim();
+        const iconHtml = String(normalized.iconHtml || window.NMPSharedIcons?.action(normalized.icon || preset.iconClass) || "").trim();
         const iconText = String(normalized.iconText || "").trim();
         const showIcon = normalized.showIcon !== false && Boolean(iconHtml || iconText);
         const attrs = [
@@ -3276,15 +3247,12 @@
 
     function createIconActionButtonMarkup(spec = {}, options = {}) {
         const normalized = normalizeActionButtonSpec(spec);
-        const iconKey = String(normalized.icon || "").trim().toLowerCase();
         const baseClass = String(normalized.className || "inventory-action-btn").trim() || "inventory-action-btn";
         const className = normalized.danger ? `${baseClass} danger` : baseClass;
         return createActionButtonMarkup({
             ...normalized,
             className,
             type: String(normalized.type || "button").trim() || "button",
-            iconHtml: normalized.iconHtml || ACTION_ICON_HTML[iconKey]
-                || window.NMPSharedIcons?.markup(iconKey === "open" ? "out" : iconKey) || "",
             showIcon: normalized.showIcon !== false,
             ariaLabel: normalized.ariaLabel || normalized.title || normalized.label || "",
         }, options);
@@ -3330,7 +3298,7 @@
                 <div class="app-modal-panel itops-confirm-panel" role="dialog" aria-modal="true" aria-labelledby="itops-confirm-title">
                     <div class="app-modal-head">
                         <h2 id="itops-confirm-title">${defaultEscape(title)}</h2>
-                        <button class="app-modal-close" type="button" data-itops-confirm-cancel aria-label="Fermer">x</button>
+                        ${createIconActionButtonMarkup({className:"app-modal-close",icon:"close",title:"Fermer",data:{itops_confirm_cancel:true}})}
                     </div>
                     <div class="app-modal-body itops-confirm-body">
                         ${message ? `<p class="muted">${defaultEscape(message)}</p>` : ""}
@@ -3398,7 +3366,7 @@
                 <form class="app-modal-panel itops-confirm-panel" role="dialog" aria-modal="true" aria-labelledby="itops-prompt-title">
                     <div class="app-modal-head">
                         <h2 id="itops-prompt-title">${defaultEscape(title)}</h2>
-                        <button class="app-modal-close" type="button" data-itops-prompt-cancel aria-label="Fermer">x</button>
+                        ${createIconActionButtonMarkup({className:"app-modal-close",icon:"close",title:"Fermer",data:{itops_prompt_cancel:true}})}
                     </div>
                     <div class="app-modal-body itops-confirm-body">
                         ${message ? `<p class="muted">${defaultEscape(message)}</p>` : ""}
@@ -3479,7 +3447,7 @@
         if (!entry) {
             const node = document.createElement("div");
             node.className = "shared-notification";
-            const close = createActionButtonMarkup({type:"button", label:"×", title:"Fermer la notification", className:"toolbar-btn"});
+            const close = createIconActionButtonMarkup({icon:"close", title:"Fermer la notification", className:"toolbar-btn"});
             replaceSharedContent(node, `<span></span>${close}`);
             const button = node.querySelector("button");
             button.setAttribute("aria-label", "Fermer la notification");
@@ -3543,9 +3511,9 @@
             const overlay = document.createElement("div");
             overlay.className = "credential-prompt-overlay";
             overlay.innerHTML = `
-                <form class="credential-prompt-dialog" aria-label="Verification du mot de passe de session">
+                <form class="credential-prompt-dialog" aria-label="${defaultEscape(prompt.passwordLabel || "Verification du mot de passe de session")}">
                     <h3>${defaultEscape(prompt.title || "Afficher le mot de passe")}</h3>
-                    <label class="field"><span>Mot de passe de session ITOPS</span><input name="session_password" type="password" autocomplete="current-password" required></label>
+                    <label class="field"><span>${defaultEscape(prompt.passwordLabel || "Mot de passe de session ITOPS")}</span><input name="session_password" type="password" autocomplete="${prompt.passwordLabel ? "off" : "current-password"}" required></label>
                     <p class="muted credential-prompt-help">${defaultEscape(prompt.help || "Cette verification est requise avant d'afficher le mot de passe enregistre.")}</p>
                     <p class="inventory-feedback" data-credential-prompt-error></p>
                     <div class="modal-actions">
@@ -4463,8 +4431,10 @@
             overlay.className = "dashboard-card-editor";
             overlay.dataset.signature = signature;
             overlay.innerHTML = `
-                <button class="dashboard-card-editor-btn ${hidden ? "is-muted" : "is-visible"}" type="button" data-dashboard-action="visibility" title="${hidden ? "Afficher la tuile" : "Masquer la tuile"}">&#128065;</button>
-                ${activatable ? `<button class="dashboard-card-editor-btn ${active ? "is-power-on" : "is-power-off"}" type="button" data-dashboard-action="power" title="${active ? "Desactiver" : "Activer"}">&#x23FB;</button>` : ""}
+                ${createIconActionButtonMarkup({className:"dashboard-card-editor-btn " + (hidden ? "is-muted" : "is-visible"),
+                    data:{dashboard_action:"visibility"},title:hidden ? "Afficher la tuile" : "Masquer la tuile",icon:"eye"})}
+                ${activatable ? createIconActionButtonMarkup({className:"dashboard-card-editor-btn " + (active ? "is-power-on" : "is-power-off"),
+                    data:{dashboard_action:"power"},title:active ? "Désactiver" : "Activer",icon:"power"}) : ""}
                 ${pinnable ? `
                     <label class="dashboard-card-editor-pin" title="${overviewOnly ? 'Placer cette tuile dans vos favoris' : 'Afficher cette tuile meme quand un module est ouvert'}">
                         <input type="checkbox" data-dashboard-action="pin" ${pinned ? "checked" : ""}>

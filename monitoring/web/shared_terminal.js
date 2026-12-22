@@ -3,11 +3,11 @@
     const ui = window.NMPSharedUi;
     const entries = new Map();
     const keyOf = d => JSON.stringify([d.device_type, d.id]);
-    let workspace, tabs, indicator, current, observer;
+    let workspace, tabs, indicator, current, observer, privilegeButton, identity;
     const notify = message => ui.notifications.show({ key: "ssh-terminal", kind: "error", message });
-    function button(parent, label, click) {
+    function button(parent, label, click, icon) {
         const template = document.createElement("template");
-        template.innerHTML = ui.createActionButtonMarkup({ type: "button", label });
+        template.innerHTML = ui.createActionButtonMarkup({ type: "button", label, icon });
         const node = template.content.firstElementChild;
         node.addEventListener("click", click);
         parent.append(node);
@@ -88,6 +88,10 @@
         workspace.append(tabs);
         document.getElementById("cards-grid").before(workspace);
         button(tabs, "Retour", hide);
+        identity = document.createElement("span");
+        tabs.append(identity);
+        privilegeButton = button(tabs, "Passer administrateur", () => changePrivileges(current));
+        privilegeButton.hidden = true;
         button(tabs, "Affichage", async () => {
             if (document.fullscreenElement === workspace) await document.exitFullscreen();
             customize();
@@ -107,9 +111,46 @@
         }, true);
     }
 
+    function updatePrivileges() {
+        const admin = Boolean(current?.rootConfirmed);
+        const pending = current?.parent && !admin;
+        workspace.classList.toggle("ssh-admin", admin);
+        const label = admin ? "root via " : pending ? "Authentification " + (current.method || "") + " · " : "Compte · ";
+        identity.textContent = current?.login ? label + current.login : "";
+        privilegeButton.hidden = !current?.parent && !(current?.ready && current.canElevate && current.repo?.elevateTerminal);
+        privilegeButton.textContent = admin ? "Quitter le mode administrateur" : pending ? "Annuler l’élévation" : "Passer administrateur";
+        const active = [...entries.values()].some(e => e.rootConfirmed);
+        indicator.classList.toggle("ssh-admin-active", active);
+        indicator.textContent = "SSH (" + entries.size + ")" + (active ? " · ADMIN" : "");
+    }
+
+    async function changePrivileges(entry) {
+        if (!entry || entry.pending) return;
+        if (entry.parent) return remove(entry);
+        if (entry.child) return select(entry.child);
+        if (!entry.canElevate || !entry.ready) return;
+        entry.pending = true;
+        try {
+            if (document.fullscreenElement === workspace) await document.exitFullscreen();
+            const result = await ui.credentialDialogs.requestWithSessionPassword({
+                prompt:{title:"Accès administrateur · " + entry.name,
+                    help:entry.interactiveLinux
+                        ? "Confirmez votre session ITops. Linux vérifiera ensuite vos droits dans un onglet séparé. ITops sélectionnera automatiquement sudo ou su. Linux peut demander un mot de passe."
+                        : entry.su ? "Confirmez votre session ITops. Linux demandera ensuite le mot de passe root dans le nouvel onglet su." : "Confirmez votre mot de passe ITops pour ouvrir une console root séparée. Elle pourra modifier tout le serveur.",
+                    submit:"Passer administrateur"},
+                request:password => entry.repo.elevateTerminal(entry.device, password),
+            });
+            if (!result?.ticket || current !== entry || entries.get(entry.key) !== entry || !entry.ready) return;
+            await open({...entry.device, name:"Élévation · " + entry.name}, async () => result, false, null, entry.repo, entry);
+        } catch (error) {
+            notify(error.message || "Élévation refusée.");
+        } finally { entry.pending = false; }
+    }
+
     function select(entry) {
         if (!entry || entries.get(entry.key) !== entry) return;
         current = entry;
+        updatePrivileges();
         workspace.hidden = false;
         for (const item of entries.values()) {
             item.container.hidden = item !== entry;
@@ -121,11 +162,14 @@
 
     function count() {
         indicator.hidden = !entries.size;
-        indicator.textContent = "SSH (" + entries.size + ")";
+        updatePrivileges();
     }
 
     function remove(entry, explicit = true) {
         if (entries.get(entry.key) !== entry) return;
+        if (entry.child) remove(entry.child, explicit);
+        if (entry.parent) entry.parent.child = null;
+        entry.progress?.close();
         entries.delete(entry.key);
         const ws = entry.socket;
         if (explicit && ws?.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ close: true }));
@@ -136,7 +180,8 @@
         entry.close.remove();
         count();
         if (current === entry) {
-            current = entries.values().next().value;
+            current = entry.parent || entries.values().next().value;
+            updatePrivileges();
             if (!current) hide();
             else if (!workspace.hidden) select(current);
         }
@@ -198,10 +243,128 @@
         });
     }
 
+    async function repairEnrollment(repo, device, active, connectAfter=false) {
+        const setup = repo.prepareTerminal;
+        const preview = await setup(device, {enrollment:"preview"});
+        if (!active()) return false;
+        if (preview.step !== "enrollment") {
+            if (!connectAfter) throw new Error("Droits de préparation SSH insuffisants pour cette cible.");
+            return false;
+        }
+        if (workspace && document.fullscreenElement === workspace) await document.exitFullscreen();
+        const key = "ssh-setup-" + keyOf(device);
+        const account = preview.sudo ? preview.login + " avec sudo ou su" : "root";
+        const result = await ui.credentialDialogs.requestWithSessionPassword({
+            prompt:{
+                title:"Préparer ou réparer SSH · " + device.name,
+                help:"ITops utilisera le compte " + account + " du coffre sur " + preview.address + ":" + preview.port
+                    + " pour détecter les outils Linux et préparer les comptes nominatifs. Avec sudo, ITops installe ou répare itops-enroll et sa clé publique"
+                    + (preview.allow_admin ? " et autoriser l’élévation sudo des administrateurs." : ".")
+                    + " Le mode géré retire automatiquement les clés nominatives après perte des droits. Confirmez avec votre mot de passe ITops.",
+                submit:connectAfter ? "Installer et se connecter" : "Réparer et vérifier",
+            },
+            request:async session_password=>{
+                if (!active()) return null;
+                ui.notifications.show({key,kind:"loading",message:"Installation et vérification de la clé d’inscription…"});
+                try {
+                    const response = await setup(device, {enrollment:"install",scope:preview.token,session_password});
+                    if (response.step === "native") {
+                        ui.notifications.dismiss(key);
+                        if (!active() || !preview.allow_admin || !response.token || !response.users?.length ||
+                            response.address !== preview.address || response.port !== preview.port) {
+                            throw new Error("La cible ou les autorisations ont changé. Recommencez.");
+                        }
+                        if (response.root_token && !preview.sudo) {
+                            const authorized = await ui.dialogs.showConfirm({
+                                title:"Deux clés nominatives · " + device.name,
+                                message:"Autoriser ITops à gérer les clés SSH de ce serveur autonome ? Une clé d’inscription limitée à l’adresse source ITops pourra ajouter et retirer des accès, y compris root. Les administrateurs autorisés utiliseront une seconde clé après confirmation ITops.",
+                                details:[preview.address + ":" + preview.port,
+                                    "Accès nominatif · " + response.users.join(", "),
+                                    "Les clés sont créées au premier usage et retirées après perte des droits. Les clusters Proxmox sont exclus."],
+                                danger:true, confirmLabel:"Activer les deux clés",
+                            });
+                            if (!active()) return null;
+                            if (authorized) {
+                                ui.notifications.show({key,kind:"loading",message:"Vérification de la gestion des clés…"});
+                                return await setup(device, {enrollment:"install",scope:response.root_token,session_password,
+                                    native_accounts:true,root_keys:true,su_path:response.su_path});
+                            }
+                            if (preview.root_keys) return null;
+                        }
+                        const accepted = await ui.dialogs.showConfirm({
+                            title:"Préparer les comptes sans sudo · " + device.name,
+                            message:"ITops créera ou vérifiera les comptes standard et leurs clés. L’action administrateur utilisera su avec authentification Linux. Aucun paquet ne sera installé.",
+                            details:[preview.address + ":" + preview.port, "Utilisateurs autorisés · " + response.users.join(", ")],
+                            confirmLabel:"Préparer les comptes",
+                        });
+                        if (!accepted || !active()) return null;
+                        const password = preview.sudo ? await ui.credentialDialogs.promptSessionPassword("", {
+                            title:"Préparation avec su · " + device.name, passwordLabel:"Mot de passe root Linux",
+                            help:"Utilisé uniquement pour cette préparation sur " + preview.address + ". Ne saisissez pas votre mot de passe ITops.",
+                            submit:"Préparer avec su",
+                        }) : "";
+                        if (!active() || (preview.sudo && !password)) return null;
+                        ui.notifications.show({key,kind:"loading",message:"Préparation des comptes standard…"});
+                        return await setup(device, {enrollment:"install",scope:response.token,session_password,
+                            native_accounts:true,su_path:response.su_path,password});
+                    }
+                    if (response.step !== "sudo_required") return response;
+                    ui.notifications.dismiss(key);
+                    if (!active() || !preview.allow_admin || preview.sudo || !response.token ||
+                        response.address !== preview.address || response.port !== preview.port) {
+                        throw new Error("La cible ou les autorisations ont changé. Recommencez.");
+                    }
+                    const accepted = await ui.dialogs.showConfirm({
+                        title:"Installer sudo sur " + device.name + " ?",
+                        message:"sudo et visudo sont absents. ITops actualisera l’index APT et vérifiera que seul le paquet sudo doit être installé avant de poursuivre la préparation SSH.",
+                        details:[preview.address + ":" + preview.port,
+                            "L’installation peut activer des règles sudo existantes. Aucun dépôt ne sera ajouté."],
+                        danger:true, confirmLabel:"Installer sudo et continuer",
+                    });
+                    if (!accepted || !active()) return null;
+                    ui.notifications.show({key,kind:"loading",message:"Installation de sudo et vérification de l’accès SSH…"});
+                    return await setup(device, {enrollment:"install",scope:response.token,install_sudo:true,session_password});
+                } finally { ui.notifications.dismiss(key); }
+            },
+        });
+        if (!result || !active()) return null;
+        if (result.method !== "personal") throw new Error("Installation SSH non confirmée.");
+        ui.notifications.show({key,kind:"success",message:connectAfter
+            ? "Accès vérifié. Ouverture du compte nominatif…"
+            : "Inscription et accès nominatif vérifiés."});
+        return true;
+    }
+
+    async function offerEnrollment(entry, request) {
+        const active = () => entries.get(entry.key) === entry && current === entry;
+        if (!entry.repo?.prepareTerminal || !active() || entry.parent || entry.installAttempted) return false;
+        entry.installAttempted = true;
+        const installed = await repairEnrollment(entry.repo, {...entry.device,name:entry.name}, active, true);
+        if (installed === false) return false;
+        if (!installed || !active()) {
+            if (entries.get(entry.key) === entry) remove(entry, false);
+            return true;
+        }
+        await connect(entry, request);
+        return true;
+    }
+
     async function connect(entry, request, resume = false) {
-        const issue = confirmed => request(entry.device, { confirmed, resume });
+        let passwordRescue = Boolean(entry.passwordRescue);
+        entry.passwordRescue = false;
+        const issue = confirmed => request(entry.device, { confirmed, resume, password_rescue:passwordRescue });
         let result = await issue([]);
         if (entries.get(entry.key) !== entry) return;
+        if (result.password_rescue_required) {
+            passwordRescue = await ui.dialogs.showConfirm({
+                title:"Accès SSH de secours · " + entry.name,
+                message:"Aucune clé active pour ce compte. Utiliser le mot de passe du coffre pour cette session uniquement ?",
+                danger:true, confirmLabel:"Utiliser le mot de passe",
+            });
+            if (!passwordRescue || entries.get(entry.key) !== entry) return remove(entry);
+            result = await issue([]);
+            if (entries.get(entry.key) !== entry) return;
+        }
         if (result.confirm) {
             const ok = await ui.dialogs.showConfirm({ title: "Connexion simultanée",
                 message: "Déjà connecté à cet équipement : " + result.confirm.join(", "), confirmLabel: "Continuer" });
@@ -218,8 +381,33 @@
         ws.onmessage = event => {
             if (entries.get(entry.key) !== entry) return;
             if (typeof event.data === "string") {
-                entry.ready = JSON.parse(event.data).ready === true;
-                entry.tab.textContent = entry.name;
+                const status = JSON.parse(event.data);
+                if (Boolean(status.elevated) !== Boolean(entry.parent)) return remove(entry);
+                entry.ready = status.ready === true;
+                if (entry.ready && entry.steps) {
+                    entry.progress?.update(entry.steps,"Terminal connecté.",true);
+                    entry.steps = null;
+                }
+                entry.canElevate = status.can_elevate;
+                entry.su = Boolean(status.su);
+                entry.interactiveLinux = Boolean(status.interactive_linux);
+                entry.login = status.login;
+                entry.method = status.method;
+                entry.rootConfirmed = Boolean(entry.parent && entry.ready && status.root_confirmed === true);
+                const title = entry.rootConfirmed ? "ADMIN · " + entry.parent.name : entry.name;
+                entry.tab.title = entry.login || entry.name;
+                entry.tab.textContent = title;
+                entry.tab.classList.toggle("ssh-admin-active", entry.rootConfirmed);
+                if (entry.rootConfirmed) {
+                    const badge = document.createElement("span");
+                    badge.className = "ssh-root-confirmed";
+                    badge.textContent = "root confirmé";
+                    entry.tab.append(badge);
+                    entry.tab.setAttribute("aria-label", title);
+                    entry.tab.title = "root confirmé · " + entry.login;
+                }
+                entry.close.setAttribute("aria-label", "Déconnecter " + title);
+                updatePrivileges();
                 if (current === entry) fit();
             } else entry.term.write(new Uint8Array(event.data));
         };
@@ -227,14 +415,28 @@
             if (entries.get(entry.key) !== entry) return;
             const connected = entry.ready;
             entry.ready = false;
-            if (connected && event.code === 1006) {
+            if (entry.child) remove(entry.child, false);
+            if (connected && !entry.parent && event.code === 1006) {
                 entry.tab.textContent = entry.name + " …";
                 try { await connect(entry, request, true); return; } catch { /* report below */ }
             }
+            if (event.code === 4410) {
+                try {
+                    if (await offerEnrollment(entry, request)) return;
+                    notify("Inscription Linux refusée. Dans Coffre de secrets → Politiques d’accès SSH, un administrateur peut ouvrir l’engrenage de l’équipement et relancer la préparation ou la réparation.");
+                } catch (error) {
+                    notify(error.message || "Installation SSH impossible.");
+                }
+                if (entries.get(entry.key) === entry) remove(entry, false);
+                return;
+            }
             remove(entry, false);
-            if (event.code === 4409) return notify("Alerte SSH : empreinte du serveur non reconnue. Connexion bloquée.");
+            if (event.code === 4411) return notify("Élévation Linux indisponible. Demandez à un administrateur de vérifier la préparation Linux via l’engrenage dans Politiques d’accès SSH.");
+            if (connected && entry.parent && !entry.rootConfirmed)
+                return notify("Élévation interrompue ou refusée. Les droits root n’ont pas été confirmés.");
+            if (event.code === 4409) return notify("Connexion bloquée. Faites vérifier l’empreinte sur la console du serveur avant de modifier le coffre.");
             if (!event.wasClean || event.code !== 1000)
-                notify("Connexion SSH interrompue ou refusée. Vérifiez les droits et la clé de l’hôte.");
+                notify("Connexion SSH interrompue ou refusée. Relancez le terminal. Si le problème persiste, faites vérifier le compte et sa clé dans Coffre de secrets → Comptes et clés SSH.");
         };
     }
 
@@ -321,16 +523,57 @@
         });
     }
 
-    async function prepare(entry, setup, repo) {
-        const payload = {};
+    function setupReport(entry, pending) {
+        const modal = ui.shell.createChildModal({
+            presentation:"dialog",width:"min(540px, calc(100vw - 32px))",
+            title:"Préparation SSH · " + entry.name,
+            bodyMarkup:'<div role="status" aria-live="polite"><progress aria-label="Préparation SSH"></progress><ul></ul><p></p></div>',
+        });
+        const status = modal.body.querySelector("p");
+        status.textContent = pending;
+        return {
+            close:()=>modal.close("saved"),
+            update(lines, message, done=false) {
+                modal.body.querySelector("ul").replaceChildren(...lines.map(text=>{
+                    const li = document.createElement("li");
+                    li.textContent = text;
+                    return li;
+                }));
+                status.textContent = message;
+                modal.body.querySelector("progress").hidden = done;
+            },
+        };
+    }
+
+    async function prepare(entry, setup, repo, active = () => entries.get(entry.key) === entry, configureOnly=false) {
+        const payload = {preview_progress:true};
         const progress = "ssh-setup-" + entry.key;
-        while (entries.get(entry.key) === entry) {
-            ui.notifications.show({key:progress,kind:"loading",message:"Préparation de l’accès SSH à " + entry.name});
+        while (active()) {
+            if (!entry.progress) ui.notifications.show({key:progress,kind:"loading",message:"Préparation de l’accès SSH à " + entry.name});
             let reply;
             try { reply = await setup(entry.device, payload); }
             finally { ui.notifications.dismiss(progress); }
-            if (entries.get(entry.key) !== entry) return false;
+            if (!active()) return false;
+            if (reply.step === "preparing") {
+                payload.preview_progress = false;
+                entry.progress = setupReport(entry,"Vérification de l’identité du serveur, connexion de préparation et contrôle de la configuration SSH…");
+                continue;
+            }
+            if (reply.step !== "ready") {
+                entry.progress?.close();
+                entry.progress = null;
+            }
             if (reply.step === "ready") {
+                if (reply.method === "key" && typeof reply.generated === "boolean") {
+                    entry.steps = ["Identité du serveur vérifiée", "Connexion au compte de préparation réussie",
+                        "Configuration des clés SSH contrôlée",reply.generated ? "Nouvelle clé générée" : "Clé en attente réutilisée",
+                        "Clé publique déployée", "Connexion par clé testée et validée"];
+                    entry.progress?.update(entry.steps,configureOnly ? "Accès préparé. Aucune console ouverte." : "Ouverture du terminal…",configureOnly);
+                } else {
+                    entry.progress?.close();
+                    entry.progress = null;
+                }
+                entry.passwordRescue = reply.method === "password" && Boolean(payload.scope);
                 if (reply.method === "key") ui.notifications.show({key:progress,kind:"success",message:"Clé SSH installée et testée."});
                 return true;
             }
@@ -338,33 +581,56 @@
                 const values = await setupFields(reply);
                 if (!values) return false;
                 Object.assign(payload, values);
+                if (reply.step === "credentials") entry.progress = setupReport(entry,"Vérification du serveur et du compte de préparation…");
                 continue;
+            }
+            if (configureOnly && reply.step === "manual") {
+                throw new Error("Clé non déployée. Vérifiez le compte SSH dans Comptes et clés SSH.");
             }
             const trust = reply.step === "trust";
             if (trust && reply.mode_version && repo) {
                 const choice = await configureTrust(repo, {...entry.device, name:entry.name}, reply);
-                if (choice === "saved") continue;
-                if (choice !== "confirm" || entries.get(entry.key) !== entry) return false;
+                if (choice === "saved") {
+                    if (!active()) return false;
+                    entry.progress = setupReport(entry,"Contrôle du serveur et préparation de la clé SSH…");
+                    continue;
+                }
+                if (choice !== "confirm" || !active()) return false;
             }
             const shared = reply.step === "shared";
             if (!trust && !shared && reply.step !== "manual") throw new Error("Étape SSH inconnue.");
             const accepted = await ui.dialogs.showConfirm({
-                title:trust ? "Vérifier l’identité de " + entry.name : shared ? "Accès partagé Proxmox" : "Installation manuelle requise",
+                title:trust ? "Vérifier l’identité de " + entry.name : shared ? "Accès partagé Proxmox" : "Accès SSH de secours",
                 message:trust ? "Comparez cette empreinte avec une source indépendante. La confirmation autorise le rôle indiqué et la configuration automatique de la clé."
                     : shared ? "La clé de root sera ajoutée à /etc/pve/priv/authorized_keys. Elle peut donner accès à tous les nœuds du cluster. Autoriser cet ajout ?"
-                    : "L’installation automatique est indisponible sur cette cible. Ouvrir la console avec le compte du coffre ?",
+                    : "L’installation automatique de la clé est indisponible. Utiliser le mot de passe du coffre pour cette session uniquement ?",
                 details:trust ? [reply.login + " @ " + reply.address + ":" + reply.port, reply.fingerprint, "Rôle : " + reply.roles.join(", ")]
                     : [reply.login + " @ " + reply.address],
                 danger:shared, confirmLabel:trust ? "Empreinte vérifiée" : shared ? "Autoriser pour le cluster" : "Utiliser le mot de passe",
             });
             if (!accepted) return false;
             payload[trust ? "trust" : "scope"] = reply.token;
+            if (trust || shared) entry.progress = setupReport(entry,trust
+                ? "Connexion de préparation et contrôle des accès SSH…"
+                : "Déploiement et test de la clé SSH…");
         }
         return false;
     }
 
-    async function open(device, request, resume = false, setup = null, repo = null) {
-        const key = keyOf(device);
+    async function configureDevice(repo, device, active) {
+        const accepted = await ui.dialogs.showConfirm({
+            title:"Configurer l’accès SSH · " + device.name,
+            message:"ITops vérifiera l’identité du serveur et préparera le compte SSH principal avec les identifiants du coffre. Une clé sera déployée et testée si le serveur le permet.",
+            details:[device.ip],confirmLabel:"Préparer la connexion",
+        });
+        if (!accepted || !active()) return false;
+        const entry = {key:keyOf(device),name:device.name,device};
+        try { return await prepare(entry,repo.prepareTerminal,repo,active,true); }
+        finally { if (!active() || !entry.steps) entry.progress?.close(); }
+    }
+
+    async function open(device, request, resume = false, setup = null, repo = null, parent = null) {
+        const key = keyOf(device) + (parent ? ":admin" : "");
         if (entries.has(key)) return select(entries.get(key));
         if (location.protocol !== "https:" && !["localhost", "127.0.0.1", "[::1]"].includes(location.hostname)) {
             return notify("HTTPS est requis pour la console SSH.");
@@ -377,10 +643,11 @@
         const term = new window.Terminal({ scrollback: 10000, ...appearance() });
         const fitAddon = new window.FitAddon.FitAddon();
         term.loadAddon(fitAddon);
-        const entry = { key, name, device: {device_type: device.device_type, id: device.id}, container, term, fit: fitAddon };
+        const entry = { key, name, parent, repo, device: {device_type: device.device_type, id: device.id}, container, term, fit: fitAddon };
+        if (parent) parent.child = entry;
         entries.set(key, entry);
         entry.tab = button(tabs, name + " …", () => select(entry));
-        entry.close = button(tabs, "×", () => remove(entry));
+        entry.close = button(tabs, "", () => remove(entry), "close");
         entry.close.setAttribute("aria-label", "Déconnecter " + name);
         count();
         workspace.hidden = false;
@@ -394,7 +661,7 @@
             if (setup && !resume && !await prepare(entry, setup, repo)) return remove(entry);
             await connect(entry, request, resume);
         }
-        catch (error) { remove(entry); notify(error.message || "Connexion SSH impossible."); }
+        catch (error) { remove(entry); notify(entry.name + " · " + (error.message || "Connexion SSH impossible. Vérifiez la disponibilité du serveur SSH.")); }
     }
 
     function openDevice(device, repo) {
@@ -411,7 +678,7 @@
     const storageKey = "itops.ssh.resume";
     window.addEventListener("pagehide", () => {
         if (!entries.size) return;
-        const devices = [...entries.values()].filter(e => e.ready).map(e => e.device);
+        const devices = [...entries.values()].filter(e => e.ready && !e.parent).map(e => e.device);
         try { sessionStorage.setItem(storageKey, JSON.stringify(devices)); }
         catch { /* Storage may be disabled. Always release the sockets. */ }
         for (const entry of [...entries.values()]) remove(entry, false);
@@ -426,8 +693,8 @@
         if (!Array.isArray(devices)) return;
         for (const d of devices) {
             if (typeof d?.device_type !== "string" || typeof d.id !== "string") continue;
-            void open({ ...d, name: d.device_type + " " + d.id }, repository().terminalTicket, true);
+            void open({ ...d, name: d.device_type + " " + d.id }, repository().terminalTicket, true, null, repository());
         }
     }
-    window.NMPSharedTerminal = Object.freeze({ open, openDevice, actions, hide, clear, restore, configureTrust });
+    window.NMPSharedTerminal = Object.freeze({ open, openDevice, actions, hide, clear, restore, configureTrust, repairEnrollment, configureDevice });
 }());

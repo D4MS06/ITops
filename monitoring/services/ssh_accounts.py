@@ -38,11 +38,17 @@ PVE_KEYS = "/etc/pve/priv/authorized_keys"
 
 
 async def key_destination(sftp, login):
-    directory = await sftp.lstat(".ssh")
+    try:
+        directory = await sftp.lstat(".ssh")
+    except asyncssh.SFTPNoSuchFile:
+        return "missing_directory"
     if not stat.S_ISDIR(directory.permissions or 0) or directory.permissions & 0o022:
         return "manual"
     path = ".ssh/authorized_keys"
-    attrs = await sftp.lstat(path)
+    try:
+        attrs = await sftp.lstat(path)
+    except asyncssh.SFTPNoSuchFile:
+        return "missing_file"
     if stat.S_ISLNK(attrs.permissions or 0):
         if (login == "root" and await sftp.realpath(".") == "/root"
                 and await sftp.realpath(path) == PVE_KEYS
@@ -54,6 +60,26 @@ async def key_destination(sftp, login):
     if stat.S_ISREG(attrs.permissions or 0) and not attrs.permissions & 0o022:
         return "local"
     return "manual"
+
+
+async def prepare_key_files(sftp, login):
+    """Create only missing local OpenSSH paths, never replace an existing entry."""
+    kind = await key_destination(sftp, login)
+    if kind in {"missing_directory", "missing_file"}:
+        home = await sftp.lstat(".")
+        if not stat.S_ISDIR(home.permissions or 0) or home.permissions & 0o022:
+            raise ValueError("Répertoire personnel SSH non sécurisé.")
+    if kind == "missing_directory":
+        await sftp.mkdir(".ssh", asyncssh.SFTPAttrs(permissions=0o700))
+        kind = await key_destination(sftp, login)
+    if kind == "missing_file":
+        flags = asyncssh.FXF_WRITE | asyncssh.FXF_CREAT | asyncssh.FXF_EXCL
+        async with sftp.open(".ssh/authorized_keys", flags, attrs=asyncssh.SFTPAttrs(permissions=0o600),
+                             encoding=None):
+            pass
+        kind = await key_destination(sftp, login)
+    if kind != "local":
+        raise ValueError("Destination SSH incompatible ou modifiée. Vérifiez le dossier .ssh et authorized_keys.")
 
 
 async def authorized_keys(sftp, *, shared_path=False):
@@ -94,7 +120,7 @@ async def verify_retirement(account, previous, store):
                                   account["host_key"], signer=signer(store, account, active)) as connection:
             async with connection.start_sftp_client() as sftp:
                 kind = await key_destination(sftp, account["login"])
-                if kind == "manual":
+                if kind not in {"local", "shared"}:
                     raise ValueError("Impossible de vérifier le fichier authorized_keys sur cet équipement.")
                 _, contents = await authorized_keys(sftp, shared_path=kind == "shared")
                 if previous["public_key"].encode("ascii").split()[1] in contents:
@@ -120,6 +146,8 @@ async def verify_rotation(account, pending, store, deploy, password, *, shared_p
                 async with connection.start_sftp_client() as sftp:
                     if shared_path and account["login"] != "root":
                         raise PermissionError
+                    if not shared_path and account.get("linux_server"):
+                        await prepare_key_files(sftp, account["login"])
                     await append_public_key(sftp, pending["public_key"], shared_path=shared_path)
         async with open_terminal(*args, signer=candidate):
             pass

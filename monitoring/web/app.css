@@ -908,6 +908,7 @@ select {
 
 /* Icônes dans boutons */
 .ui-action-btn-icon {
+    pointer-events: none;
     display: inline-flex;
     align-items: center;
     justify-content: center;
@@ -8149,6 +8150,20 @@ itops-measures:not([hidden]) { display: grid; gap: 8px; grid-column: 1 / -1; min
     display: none;
 }
 .ssh-tabs { display: flex; align-items: center; gap: 5px; overflow-x: auto; }
+.ssh-workspace.ssh-admin .ssh-tabs { border-bottom: 3px solid #d73545; }
+.ssh-tabs button.ssh-admin-active, .nav-actions button.ssh-admin-active {
+    background: #991b2b;
+    color: #fff;
+    border-color: #e85d69;
+}
+.ssh-tabs .ssh-root-confirmed {
+    margin-inline-start: 0.55em;
+    padding: 0.12em 0.45em;
+    border-radius: 0.4em;
+    background: #d1fae5;
+    color: #065f46;
+    font-weight: 700;
+}
 .ssh-tabs button { white-space: nowrap; flex-shrink: 0; }
 .ssh-tabs [aria-pressed="true"] { box-shadow: inset 0 -3px currentColor; }
 .ssh-screen { background: #10141a; min-width: 0; min-height: 0; padding: 8px; overflow: hidden; }

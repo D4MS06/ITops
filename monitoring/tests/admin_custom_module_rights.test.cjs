@@ -34,7 +34,7 @@ test("SSH est explicite et reserve aux droits de l'inventaire", () => {
         modules: [{code, label: code, is_active: true}],
     });
     const inventory = markup("network_equipment");
-    for (const right of ["ssh_connect", "ssh_manage_keys", "ssh_deploy_keys", "ssh_verify_hosts"]) {
+    for (const right of ["ssh_connect", "ssh_manage_keys", "ssh_deploy_keys", "ssh_verify_hosts", "ssh_elevate", "ssh_role_admin", "ssh_manage_privileges"]) {
         assert.ok(inventory.includes(right));
         assert.ok(!markup("monitoring").includes(right));
     }

@@ -367,16 +367,42 @@
         const lookup = (map, key) => Object.hasOwn(map, key) ? map[key] : "";
         return {icon:canonical(row.icon) || lookup(defaults,code) || lookup(defaults,serviceCode) || "grid",color:color(row.color,lookup(defaultColors,code) || lookup(defaultColors,serviceCode))};
     }
+    // Action-only symbols do not belong in the module identity picker.
+    const actionPaths = Object.freeze({
+        copy:"M9 9h12v12H9z M5 15H3V3h12v2",
+        eye:"M2 12Q12 -3 22 12Q12 27 2 12Z M15 12a3 3 0 1 1-6 0 3 3 0 1 1 6 0",
+        download:"M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4",
+        refresh:"M20 5v6h-6M4 19v-6h6M20 11a8 8 0 0 0-14-4M4 13a8 8 0 0 0 14 4",
+        stop:"M5 5h14v14H5Z",
+        minus:"M5 12h14",
+        power:"M12 2v10M6.5 5.5a9 9 0 1 0 11 0",
+        up:"M12 20V4m-7 7 7-7 7 7",
+        down:"M12 4v16m-7-7 7 7 7-7",
+        web:"M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0M2 12h20M12 2q-9 10 0 20 9-10 0-20",
+        teamviewer:"M3 4h18v16H3z M6 12h12m-9-3-3 3 3 3m6-6 3 3-3 3",
+    });
+    const actionNames = Object.freeze({
+        add:"plus", delete:"trash", "reveal-password":"eye", open:"out", close:"x", cancel:"x",
+        save:"check", run:"play", import:"upload", export:"download", ssh:"ssh-terminal", remote_desktop:"screen",
+    });
+    function action(value) {
+        const name = String(value || "").trim().toLowerCase();
+        const code = Object.hasOwn(actionNames,name) ? actionNames[name] : name;
+        return Object.hasOwn(actionPaths,code)
+            ? renderSvg(code, `<path d="${actionPaths[code]}"/>`, {}) : markup(code);
+    }
     function markup(value, options = {}) {
         const code = canonical(value);
         const item = byCode.get(code);
-        if (!item) return "";
-        return `<svg class="shared-icon${options.className ? ` ${escape(options.className)}` : ""}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false" data-icon="${escape(code)}">${item.svg}</svg>`;
+        return item ? renderSvg(code,item.svg,options) : "";
+    }
+    function renderSvg(code,svg,options) {
+        return `<svg class="shared-icon${options.className ? ` ${escape(options.className)}` : ""}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false" data-icon="${escape(code)}">${svg}</svg>`;
     }
     function mark(identity = {}, options = {}) {
         const accent = color(identity.color);
         const styles = accent ? ` style="--module-color:${accent};--module-ink:${foreground(accent)}"` : "";
         return `<span class="shared-module-mark${accent ? " has-custom-color" : ""}${options.className ? ` ${escape(options.className)}` : ""}"${styles} aria-hidden="true">${markup(identity.icon || "grid")}</span>`;
     }
-    window.NMPSharedIcons = Object.freeze({list:()=>DEFINITIONS,get:value=>byCode.get(canonical(value)) || null,canonical,normalize,color,foreground,moduleIdentity,markup,mark});
+    window.NMPSharedIcons = Object.freeze({list:()=>DEFINITIONS,get:value=>byCode.get(canonical(value)) || null,canonical,normalize,color,foreground,moduleIdentity,markup,mark,action});
 })();

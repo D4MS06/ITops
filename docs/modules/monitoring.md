@@ -4,6 +4,8 @@
 
 Ce domaine gere l'inventaire reseau, les types de devices configurables, la supervision, les outils reseau et les fichiers de configuration. `monitoring/web/app.js` porte le contexte specialise ; `shared_monitoring_module.js` fournit la vue Monitoring native du portail.
 
+Dans la colonne **Actions** de l’inventaire, la prise en main par défaut précède le terminal SSH et les raccourcis SNMP disponibles. L’affichage du mot de passe vient juste avant **Modifier**, puis **Supprimer** termine la ligne. La supervision reprend cet ordre pour les actions qu’elle propose.
+
 La colonne Actions de Monitoring consomme `SharedTreeView.renderRowActions` : la prise en main par defaut, lorsqu'elle est disponible, precede Modifier et Journaux. Ces actions sont iconiques, avec titres et noms accessibles. L'espacement, la taille et le repli du groupe sont portes par le moteur et `app.css`, sans rendu local. Les fiches ouvertes depuis la supervision heritent du panneau droit dont la largeur s'adapte aux formulaires et TreeView visibles ; l'inventaire reste monte sous la fiche.
 
 ## Contrats partages

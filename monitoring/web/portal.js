@@ -2137,8 +2137,8 @@ function nativeMonitoringDeviceActions(device, {schema,configBackupsEnabled=fals
         {id:"config-import",label:"Importer un fichier",group:'Configuration',visible:configEnabled},
         {id:"config-manage",label:"Gérer les fichiers",group:'Configuration',visible:configEnabled,disabled:!hasConfig},
         {id:"copy-name",label:"Le nom",group:'Copier'},{id:"copy-ip",label:"L’adresse IP",group:'Copier'},
+        ...remoteActions.filter(action=>!remote.usesTerminal(action)).map(action=>({id:'remote:'+action.action_key,icon:remote.actionIcon(action),rowAction:action.action_key===defaultRemote?.action_key,label:action.label||remote.actionLabel(action.action_key),title:`Prise en main avec ${action.label||remote.actionLabel(action.action_key)}`,group:'Prise en main',disabled:!remote.canRunActionForDevice(current,action)})),
         ...(window.NMPSharedTerminal?.actions(remoteActions, state.portalModules) || []),
-        ...remoteActions.map(action=>({id:'remote:'+action.action_key,icon:'screen',rowAction:action.action_key===defaultRemote?.action_key,label:action.label||remote.actionLabel(action.action_key),title:`Prise en main avec ${action.label||remote.actionLabel(action.action_key)}`,group:'Prise en main',disabled:!remote.canRunActionForDevice(current,action)})),
         ...Object.entries(MONITORING_NETWORK_TOOLS).map(([key,tool])=>({id:'tool:'+key,label:tool.label,group:'Outils réseau'})),
     ];
 }
@@ -2403,7 +2403,15 @@ function topMenuDefinitions({moduleContext = null} = {}) {
     const configurationEntries = [
         ...serverWebEntries,
         {label:"Entités et navigation…",action:"menu:navigation:entities",disabled:!hasGlobalAdminRole()},
-        { label: "Coffre de secrets...", action: "menu:security:vault", disabled: !canManageRoles },
+        {
+            label: "Coffre de secrets",
+            disabled: !canManageRoles,
+            items: [
+                { label: "Configuration", action: "menu:security:vault" },
+                { label: "Comptes et clés SSH", action: "menu:security:ssh" },
+                { label: "Politiques d’accès SSH", action: "menu:security:ssh-policies" },
+            ],
+        },
         {
             label: "Notifications et e-mails",
             disabled: !canManageRoles,
@@ -2920,7 +2928,7 @@ class NoCodeRelationLinksTreeView extends (window.NMPSharedUi?.treeView?.SharedT
                 const record = link?.linked_record || {}, code = context?.linkedService?.code || "";
                 const id = String(record.id || "");
                 return [
-                    ...(context?.linkedService?.credentials_enabled && hasNoCodeServicePermission(code,"credentials_view") && noCodeRecordHasStoredCredentialPassword(record) ? [{action:"service:record:credential-reveal",iconHtml:"&#128065;",title:"Afficher le mot de passe stocke",data:{service_code:code,record_id:id}}] : []),
+                    ...(context?.linkedService?.credentials_enabled && hasNoCodeServicePermission(code,"credentials_view") && noCodeRecordHasStoredCredentialPassword(record) ? [{action:"service:record:credential-reveal",icon: "reveal-password",title:"Afficher le mot de passe stocke",data:{service_code:code,record_id:id}}] : []),
                     {action:"service:relation-link:open",icon:"list",title:"Ouvrir la fiche",data:{linked_record_id:id}},
                     {action:"service:relation-link:delete",icon:"delete",title:"Delier",danger:true,data:{linked_record_id:id}},
                 ];
@@ -5359,7 +5367,6 @@ function buildSecretsVaultModalMarkup(status) {
         </section>
         ${createModalActionsMarkup({ buttons: [
             ...(!initialized && !external ? [{ label: "Initialiser localement", type: "button", action: "secrets-vault:initialize" }] : []),
-            { label: "Comptes et clés SSH", type: "button", action: "secrets-vault:ssh" },
             { label: "Tester le coffre", type: "button", action: "secrets-vault:test" },
             { preset: "close" },
         ] })}
@@ -5368,7 +5375,7 @@ function buildSecretsVaultModalMarkup(status) {
 
 async function openSecretsVaultModal() {
     const vaultStatus = await requestJson("/admin/security/vault");
-    openModal("Coffre de secrets", buildSecretsVaultModalMarkup(vaultStatus), { width: "min(680px, calc(100vw - 40px))" });
+    openModal("Configuration du coffre de secrets", buildSecretsVaultModalMarkup(vaultStatus), { width: "min(680px, calc(100vw - 40px))" });
 }
 
 async function openActiveDirectorySettingsModal() {
@@ -5884,10 +5891,10 @@ function buildActiveDirectoryProfileDualList(availableAttributes, selectedAttrib
                 <select data-ad-profile-available-fields multiple size="10">${optionMarkup(available)}</select>
             </label>
             <div class="active-directory-field-picker-actions">
-                <button class="toolbar-btn" type="button" data-action="active-directory-profile:add-field" title="Importer dans le service">↓</button>
-                <button class="toolbar-btn" type="button" data-action="active-directory-profile:remove-field" title="Retirer de l'import">↑</button>
-                <button class="toolbar-btn" type="button" data-action="active-directory-profile:move-up" title="Remonter le champ">▲</button>
-                <button class="toolbar-btn" type="button" data-action="active-directory-profile:move-down" title="Descendre le champ">▼</button>
+                ${createIconActionButtonMarkup({className:"toolbar-btn",action:"active-directory-profile:add-field",title:"Importer dans le service",icon:"download"})}
+                ${createIconActionButtonMarkup({className:"toolbar-btn",action:"active-directory-profile:remove-field",title:"Retirer de l'import",icon:"upload"})}
+                ${createIconActionButtonMarkup({className:"toolbar-btn",action:"active-directory-profile:move-up",title:"Remonter le champ",icon:"up"})}
+                ${createIconActionButtonMarkup({className:"toolbar-btn",action:"active-directory-profile:move-down",title:"Descendre le champ",icon:"down"})}
             </div>
             <label class="field">
                 <span>Champs importés dans le service</span>
@@ -6626,8 +6633,8 @@ function buildServiceActiveDirectorySourceMarkup(editor) {
                     <p class="muted">Mappe les attributs AD vers ce module. A chaque synchronisation, les fiches des annuaires choisis sont creees ou mises a jour automatiquement.</p>
                 </div>
                 <div class="inventory-row-actions">
-                    ${createActionButtonMarkup({ className: "toolbar-btn", type: "button", action: "service:field:ad-source:clear", label: "Ignorer", iconHtml: "&#10005;" })}
-                    ${createActionButtonMarkup({ className: "primary-btn", type: "button", action: "service:field:ad-source:apply", label: "Appliquer au service", iconHtml: "&#10003;" })}
+                    ${createActionButtonMarkup({ className: "toolbar-btn", type: "button", action: "service:field:ad-source:clear", label: "Ignorer", icon: "close" })}
+                    ${createActionButtonMarkup({ className: "primary-btn", type: "button", action: "service:field:ad-source:apply", label: "Appliquer au service", icon: "check" })}
                 </div>
             </div>
             <div class="modal-settings-grid">
@@ -7298,7 +7305,7 @@ function activeDirectoryWizardOuMappingRowMarkup(field = {}) {
     const kind = String(field.field_kind || "text").toLowerCase() === "list" ? "list" : "text";
     const level = Math.max(0, Math.min(5, Number(field.dn_ou_level || 0)));
     const levels = ["OU courante", "OU parente", "OU grand-parente", "4e niveau", "5e niveau", "6e niveau"];
-    return `<tr data-ou-hierarchy-field><td><select name="ou_hierarchy_field_level" data-ou-level-select>${levels.map((item, index) => `<option value="${index}" ${index === level ? "selected" : ""}>${item}</option>`).join("")}</select></td><td><input name="ou_hierarchy_field_label" value="${escapeHtml(label)}"></td><td><select name="ou_hierarchy_field_kind"><option value="text" ${kind === "text" ? "selected" : ""}>Texte</option><option value="list" ${kind === "list" ? "selected" : ""}>Liste déroulante</option></select></td><td><button class="icon-action-btn danger" type="button" data-action="active-directory-wizard:remove-ou-field" title="Supprimer ce champ">×</button></td></tr>`;
+    return `<tr data-ou-hierarchy-field><td><select name="ou_hierarchy_field_level" data-ou-level-select>${levels.map((item, index) => `<option value="${index}" ${index === level ? "selected" : ""}>${item}</option>`).join("")}</select></td><td><input name="ou_hierarchy_field_label" value="${escapeHtml(label)}"></td><td><select name="ou_hierarchy_field_kind"><option value="text" ${kind === "text" ? "selected" : ""}>Texte</option><option value="list" ${kind === "list" ? "selected" : ""}>Liste déroulante</option></select></td><td>${createIconActionButtonMarkup({action:"active-directory-wizard:remove-ou-field",title:"Supprimer ce champ",icon:"delete",danger:true})}</td></tr>`;
 }
 
 function openActiveDirectoryModuleWizard(profile) {
@@ -13361,7 +13368,7 @@ function buildNoCodeServiceFieldsStepMarkup(editor) {
         action: "service:field:add",
         label: "Ajouter un champ",
         title: "Ajouter un champ",
-        iconHtml: "+",
+        icon: "add",
     });
     return `
         <section class="no-code-service-wizard-panel type-schema-fields-section">
@@ -15523,7 +15530,7 @@ function linkedRecordActionFields(editor, action, selectedModule, expandedKey = 
             ${select("mapping_source","Valeur à utiliser",constant ? "#constant" : spec.source,[{value:"",label:"Choisir la valeur"},{value:"#constant",label:"Valeur fixe"},...options(sources)])}
             ${constant ? (choices.length ? select("mapping_constant","Valeur fixe",spec.constant,[...new Set(["",...choices,spec.constant])].map(v=>({value:v,label:v || "Choisir une valeur"}))) : field("mapping_constant","Valeur fixe",spec.constant)) : ""}
             ${select("mapping_existing","Si la fiche existe déjà",spec.existing || "skip",policies)}</details>
-            ${createIconActionButtonMarkup({iconHtml:"−",action:"linked-map-remove",title:"Retirer ce champ de la règle",ariaLabel:"Retirer "+label+" de la règle"})}</div>`;
+            ${createIconActionButtonMarkup({icon: "minus",action:"linked-map-remove",title:"Retirer ce champ de la règle",ariaLabel:"Retirer "+label+" de la règle"})}</div>`;
     }
     const available = fields.filter(f => !Object.hasOwn(mapping,f.field_key));
     if (available.length) html += select("mapping_add","+ Ajouter un champ","",[{value:"",label:"Choisir un champ cible"}, ...options(available)]);
@@ -16017,14 +16024,14 @@ function renderNoCodeServiceEditor() {
                         type: "button",
                         action: "service:field:import:clear",
                         label: "Ignorer",
-                        iconHtml: "&#10005;",
+                        icon: "close",
                     })}
                     ${createActionButtonMarkup({
                         className: "primary-btn",
                         type: "button",
                         action: "service:field:import:apply",
                         label: "Appliquer l'import",
-                        iconHtml: "&#10003;",
+                        icon: "check",
                     })}
                 </div>
             `;
@@ -16073,7 +16080,7 @@ function renderNoCodeServiceEditor() {
                             action: "service:field:add",
                             label: "Ajouter un champ",
                             title: "Ajouter un champ",
-                            iconHtml: "+",
+                            icon: "add",
                         })}
                     </div>
                     ${importActionsMarkup}
@@ -19760,7 +19767,7 @@ function noCodeRecordRowActions(context, row) {
         ...(code==="technical_accounts" && row.technicalIdentity && row.technicalIdentity.version!=="standard"
             ? window.NMPCollectors.secretActions(row.technicalIdentity)
             : Boolean(context?.service?.credentials_enabled) && hasNoCodeServicePermission(code, "credentials_view") && noCodeRecordHasStoredCredentialPassword(row)
-            ? [{ id: "credential-reveal", iconHtml: "&#128065;", title: "Afficher le mot de passe stocke" }] : []),
+            ? [{ id: "credential-reveal", icon: "reveal-password", title: "Afficher le mot de passe stocke" }] : []),
         { id: "edit", icon: update ? "edit" : "open", title: update ? "Modifier" : "Consulter" },
         ...(noCodeSnmpEnabled(context.service) ? globalThis.NMPCollectors?.detailActions([row],code) || [] : []),
         ...(quoteLocked ? (row?.values?.statut !== "Annulée" && update ? [{ id: "cancel-quote", icon: "close", title: "Annuler la demande" }] : [])
@@ -21817,14 +21824,14 @@ function buildNoCodeRecordsImportPreviewMarkup(context) {
                 type: "button",
                 action: "service:records:import:clear",
                 label: "Ignorer",
-                iconHtml: "&#10005;",
+                icon: "close",
             })}
             ${createActionButtonMarkup({
                 className: "primary-btn",
                 type: "button",
                 action: "service:records:import:apply",
                 label: "Appliquer l'import",
-                iconHtml: "&#10003;",
+                icon: "check",
                 disabled: !previewRows.length,
             })}
         </div>
@@ -23150,7 +23157,7 @@ function buildNoCodeRecordEditorMarkup() {
     const remoteAccessLabel = String(service?.tile_config?.remote_access?.label || "Ouvrir l'interface").trim() || "Ouvrir l'interface";
     const documentEntries = noCodeRecordDocumentEntries(service);
     const revealCredentialButton = createIconActionButtonMarkup({
-        iconHtml: "&#128065;",
+        icon: "reveal-password",
         iconClass: "reveal-password",
         title: hasCredentialPassword ? "Afficher le mot de passe stocke" : "Aucun mot de passe stocke",
         ariaLabel: hasCredentialPassword ? "Afficher le mot de passe stocke" : "Aucun mot de passe stocke",
@@ -24200,7 +24207,7 @@ function noCodeRecordViewCredentialRows(service, record) {
     const passwordMask = revealedPassword || noCodeRecordCredentialPasswordMask(record);
     const hasPassword = Boolean(revealedPassword || noCodeRecordHasStoredCredentialPassword(record));
     const revealButton = createIconActionButtonMarkup({
-        iconHtml: "&#128065;",
+        icon: "reveal-password",
         iconClass: "reveal-password",
         title: hasPassword ? "Afficher le mot de passe stocke" : "Aucun mot de passe stocke",
         ariaLabel: hasPassword ? "Afficher le mot de passe stocke" : "Aucun mot de passe stocke",
@@ -28067,6 +28074,16 @@ topMenuPanel.addEventListener("click", async (event) => {
             await openSecretsVaultModal();
             return;
         }
+        if (action === "menu:security:ssh-policies") {
+            await openConfigurationWorkspace("Politiques d’accès SSH", ({root}) =>
+                window.NMPSharedSSHPolicies.mount(root, window.NMPDeviceRepository.create({requestJson})));
+            return;
+        }
+        if (action === "menu:security:ssh") {
+            await openConfigurationWorkspace("Comptes et clés SSH", ({root}) =>
+                window.NMPSharedSSHAccounts.mount(root, window.NMPDeviceRepository.create({requestJson})));
+            return;
+        }
         if (action === "menu:database:backup") {
             window.NMPDatabaseMaintenance.openBackup({download:downloadDatabaseBackup});
             return;
@@ -28170,11 +28187,6 @@ appModalBody.addEventListener("click", async (event) => {
         return;
     }
     try {
-        if (button.dataset.action === "secrets-vault:ssh") {
-            await openConfigurationWorkspace("Comptes et clés SSH", ({root}) =>
-                window.NMPSharedSSHAccounts.mount(root, window.NMPDeviceRepository.create({requestJson})));
-            return;
-        }
         if (button.dataset.action === "secrets-vault:initialize") {
             await requestJson("/admin/security/vault/initialize", { method: "POST", body: JSON.stringify({}) });
             await openSecretsVaultModal();
@@ -29829,7 +29841,8 @@ appModalBody.addEventListener("input", (event) => {
 
 appModalBody.addEventListener("change", (event) => {
     const target = event.target;
-    if (target instanceof HTMLInputElement && target.name.startsWith("role_permission_")) {
+    if ((target instanceof HTMLInputElement && target.name.startsWith("role_permission_"))
+            || (target instanceof HTMLSelectElement && target.name === "role_ssh_level")) {
         window.NMPSharedAdminUi?.syncRolePermissionCheckbox(target.closest("form"), target);
         return;
     }

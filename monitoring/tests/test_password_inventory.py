@@ -29,10 +29,12 @@ def test_inventory_filters_modules_and_never_returns_passwords():
 def test_inventory_route_checks_device_role_and_never_returns_secret():
     permissions = set()
     store = SimpleNamespace(
+        ssh_enrollment_devices=lambda: {"1"},
+        subject_module_grants=lambda **kw: {"tech": permissions},
         list_custom_services=lambda: [],
         subject_has_module_permission=lambda **kw: kw["module_code"] == "network_equipment" and kw["permission"] in permissions,
     )
-    service = SimpleNamespace(get_access_credentials=lambda **kw: {"login": "admin", "password": "hidden"} if kw["access"] == "web" else {"login": "", "password": ""})
+    service = SimpleNamespace(get_access_credentials=lambda **kw: {"login": "admin", "password": "hidden"} if kw["access"] in ("web", "ssh") else {"login": "", "password": ""})
     model = SimpleNamespace(list_devices=lambda: [{"device_type": "switch", "id": "1", "name": "Switch"}], _device_service=service)
     app = FastAPI()
     _register_admin_routes(app, lambda: SimpleNamespace(logs=store, model=model), lambda: SimpleNamespace(subject="user"))

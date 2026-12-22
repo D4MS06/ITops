@@ -5,6 +5,124 @@
         return String(value ?? "").trim();
     }
 
+    async function openTerminalConfig({form, credentialRepository, typeCode, id, normalizeErrorMessage, onSaved}) {
+        const config = await credentialRepository.terminalConfig(typeCode, id);
+        if (!form.isConnected) return;
+        const ui = window.NMPSharedUi;
+        const field = ui.createFieldMarkup;
+        const roles = config.eligible_roles;
+        const modal = ui.shell.createChildModal({
+            title: "Configurer le terminal SSH",
+            width: "min(620px, calc(100vw - 40px))",
+            bodyMarkup: `<form class="modal-form">
+                ${field({ key: "address", label: "Adresse enregistrée", value: config.address, readOnly: true })}
+                ${field({ key: "port", label: "Port SSH", inputType: "number", value: config.port, required: true })}
+                ${field({ key: "hostKey", label: "Clé publique de l’hôte", value: config.approved_key, multiline: true,
+                    help: "Utilisez la clé OpenSSH vérifiée par un canal indépendant. Ne collez jamais de clé privée." })}
+                ${field({ key: "policy", label: "Autre technicien connecté", inputType: "select", value: config.policy,
+                    options: [{ value: "confirm", label: "Demander confirmation" }, { value: "deny", label: "Refuser" },
+                              { value: "allow", label: "Autoriser" }] })}
+                ${roles.map((role, i) => field({ key: "role_" + i, label: "Autoriser le rôle " + role,
+                    inputType: "checkbox", uncheckedValue: null, checked: config.roles.includes(role) })).join("")}
+                ${field({ key: "enabled", label: "Activer avec le compte SSH enregistré", inputType: "checkbox", uncheckedValue: null,
+                    checked: config.enabled, help: roles.length ? "Enregistrez le compte avant l’activation."
+                        : "Aucun rôle ne dispose du droit Ouvrir un terminal SSH." })}
+                ${ui.formControls.createFeedbackMarkup({ data: { feedback: "" } })}
+                ${ui.formControls.createModalActionsMarkup({ buttons: [{ preset: "cancel" }, { preset: "save" }] })}
+            </form>`,
+        });
+        const child = modal.body.querySelector("form");
+        ui.formControls.createController({ form: child, normalizeErrorMessage, onSubmit: async () => {
+            const inputs = child.elements;
+            const values = {
+                version_token: config.version_token, port: Number(inputs.port.value),
+                policy: inputs.policy.value, approved_key: inputs.hostKey.value.trim(),
+                enabled: inputs.enabled.checked, roles: roles.filter((_, i) => inputs["role_" + i].checked),
+            };
+            if (values.enabled && (!values.roles.length || !values.approved_key)) {
+                throw new Error("Choisissez au moins un rôle et renseignez la clé publique de l’hôte.");
+            }
+            const result = await ui.credentialDialogs.requestWithSessionPassword({
+                prompt: { title: "Confirmer la configuration SSH", submit: "Enregistrer",
+                    help: "Confirmez votre mot de passe de session pour modifier les autorisations SSH." },
+                request: password => credentialRepository.saveTerminalConfig(typeCode, id, { ...values, session_password: password }),
+            });
+            if (!result) return;
+            modal.close("saved");
+            ui.notifications.show({ kind: "success", message: "Configuration SSH enregistrée." });
+            await onSaved?.(values);
+        } });
+    }
+
+    async function openPersonalSSH({form, credentialRepository, typeCode, id, name, normalizeErrorMessage, onSaved, wizard=false, managed=false, onPrepare}) {
+        const config = await credentialRepository.terminalConfig(typeCode, id);
+        if (!form.isConnected) return;
+        const ui = window.NMPSharedUi;
+        const field = ui.createFieldMarkup;
+        const roles = config.eligible_roles;
+        const levels = {deny:"interdit",user:"standard",admin:"administrateur"};
+        const needsKey = !config.enrollment_key && roles.some(role =>
+            ["user","admin"].includes(config.inherited?.[role]));
+        const modal = ui.shell.createChildModal({
+            title: (wizard ? "Configurer l’accès SSH · " : "Comptes nominatifs Linux et élévation · ") + name,
+            bodyMarkup: `<form class="modal-form">
+                ${config.pending_roles?.length ? "<p>Changement de périmètre. Enregistrer valide les nouvelles règles héritées pour cet équipement.</p>" : ""}
+                ${config.scope ? field({key:"sshScope",label:"Type / OS / site / VLAN / groupe",readOnly:true,
+                    value:["dtype","os","site","vlan","group"].map(key=>config.scope[key] || "—").join(" / ")}) : ""}
+                <p>Choisissez les rôles qui auront un compte Linux individuel à leur première connexion. Un rôle nominatif ne peut pas partager un compte sur cette cible.</p>
+                ${roles.map((role, i) => field({key:"personal_" + i, label:config.role_admin?.includes(role) ? role + " · élévation par le rôle si autorisé" : role,inputType:"select",
+                    options:[{value:"none",label:"Hériter · " + (levels[config.inherited?.[role]] || "aucune règle")},{value:"deny",label:"Interdit"},{value:"user",label:"Compte standard"},
+                        ...(config.admin_eligible.includes(role) || config.personal_roles[role] === true ? [{value:"admin",label:"Compte standard et élévation administrateur"}] : [])],
+                    value:config.denied_roles?.includes(role) ? "deny" : config.personal_roles[role] === true ? "admin" :
+                        config.personal_roles[role] === false ? "user" : "none"})).join("")}
+                ${wizard ? field({key:"prepareLinux",label:managed ? "Réparer et vérifier les accès Linux" : "Préparer et vérifier les accès Linux",
+                    inputType:"checkbox",uncheckedValue:null,checked:!managed,
+                    help:"Avec un rôle nominatif, ITops proposera la préparation après enregistrement. L’activation de l’accès root par clé reste à confirmer."})
+                    : field({key:"publicKey",label:"Clé publique d’inscription",readOnly:true,
+                        multiline:true,value:config.enrollment_key || "Disponible après le premier enregistrement."})}
+                <p>Interdit bloque l’accès par ITops. Hériter réapplique les politiques ou, en leur absence, les accès partagés. Les comptes déjà créés restent sur le serveur.</p>
+                ${ui.formControls.createFeedbackMarkup({data:{feedback:""}})}
+                ${ui.formControls.createModalActionsMarkup({buttons:[{preset:"cancel"},{preset:"save"}]})}
+            </form>`,
+        });
+        const child = modal.body.querySelector("form");
+        ui.formControls.createController({form:child, normalizeErrorMessage, onSubmit:async()=>{
+            const selected = roles.map((role,i)=>[role,child.elements["personal_"+i].value]);
+            const assignments = Object.fromEntries(selected.filter(([,mode])=>mode==="user" || mode==="admin")
+                .map(([role,mode])=>[role,mode==="admin"]));
+            const denied_roles = selected.filter(([,mode])=>mode==="deny").map(([role])=>role);
+            const prepare = needsKey && selected.some(([role,mode])=>mode==="none" &&
+                ["user","admin"].includes(config.inherited?.[role]));
+            const transfer = wizard ? Object.keys(assignments).filter(role=>config.roles?.includes(role)) : [];
+            const run = wizard && child.elements.prepareLinux.checked && selected.some(([role,mode])=>
+                ["admin","user"].includes(mode==="none" ? config.inherited?.[role] : mode));
+            const unchanged = selected.every(([role,mode])=>mode===(config.denied_roles?.includes(role) ? "deny" :
+                config.personal_roles[role] === true ? "admin" : config.personal_roles[role] === false ? "user" : "none"));
+            if (run && unchanged && config.enrollment_key && !config.pending_roles?.length && !transfer.length) {
+                modal.close("saved");
+                return onPrepare();
+            }
+            const result = await ui.credentialDialogs.requestWithSessionPassword({
+                prompt:{title:"Confirmer les accès nominatifs",help:transfer.length
+                    ? "Retirer du compte partagé principal les rôles " + transfer.join(", ") + " et les passer en accès nominatif ? Le compte de secours et ses identifiants sont conservés. L’accès nominatif peut rester indisponible jusqu’à la fin de la préparation."
+                    : "Saisissez votre mot de passe ITops.",submit:transfer.length ? "Transférer et enregistrer" : "Enregistrer"},
+                request:session_password=>credentialRepository.savePersonalSSH(typeCode,id,{
+                    session_password,denied_roles,prepare,transfer_primary:Boolean(transfer.length),roles:assignments,version_token:config.version_token}),
+            });
+            if (!result) return;
+            modal.close("saved");
+            ui.notifications.show({kind:"success",message:"Accès nominatifs enregistrés."});
+            await onSaved?.();
+            if (wizard) {
+                if (run && form.isConnected) await onPrepare();
+                return;
+            }
+            if (!config.enrollment_key && (prepare || Object.keys(assignments).length)) {
+                await openPersonalSSH({form, credentialRepository, typeCode, id, name, normalizeErrorMessage, onSaved});
+            }
+        }});
+    }
+
     function create({ repository, workflow, editor = window.NMPSharedDeviceEditor, normalizeErrorMessage = (message) => text(message) || "Erreur inconnue." } = {}) {
         if (!repository || typeof repository.load !== "function" || typeof repository.loadSchema !== "function") {
             throw new Error("Le repository d'équipements ne respecte pas le contrat de lecture.");
@@ -56,12 +174,14 @@
                             ],
                             rowActions: [
                                 { id: "reveal", icon: "reveal-password", title: "Afficher le mot de passe", columnOnly: true, visible: ([row]) => row.has_password && credentialState.can_reveal !== false },
-                                { id: "edit", icon: "edit", title: "Modifier les identifiants", visible: ([row]) => credentialState.can_manage && row.active && row.access !== "teamviewer" },
+                                { id: "edit", icon: "edit", title: "Modifier les identifiants", visible: ([row]) => !row.protected && credentialState.can_manage && row.active && row.access !== "teamviewer" },
                                 { id: "hostTrust", icon: "ssh-terminal", title: "Vérification des empreintes SSH",
                                     visible: ([row]) => row.active && row.access === "ssh" && !row.account_id && Boolean(credentialState.can_configure_ssh) },
+                                { id: "personalSSH", icon: "shield", title: "Comptes nominatifs Linux et élévation",
+                                    visible: ([row]) => row.active && row.access === "ssh" && !row.account_id && Boolean(credentialState.can_manage_privileges) },
                                 { id: "terminalConfig", icon: "settings", title: "Configurer le terminal SSH",
                                     visible: ([row]) => row.active && row.access === "ssh" && !row.account_id && Boolean(credentialState.can_configure_ssh) },
-                                { id: "copy", icon: "copy", title: "Reprendre les identifiants existants", visible: ([row]) => credentialState.can_manage && row.active && row.access !== "teamviewer" && !row.account_id && !row.login && !row.has_password && credentialState.has_legacy_credentials },
+                                { id: "copy", icon: "copy", title: "Reprendre les identifiants existants", visible: ([row]) => !row.protected && credentialState.can_manage && row.active && row.access !== "teamviewer" && !row.account_id && !row.login && !row.has_password && credentialState.has_legacy_credentials },
                             ],
                             onTreeAction: ({ actionId, rows }) => handleAccessAction(actionId, rows[0]),
                         });
@@ -76,54 +196,6 @@
                 await onCredentialsSaved?.();
             }
 
-            async function openTerminalConfig() {
-                const config = await credentialRepository.terminalConfig(typeCode, id);
-                if (!form.isConnected) return;
-                const ui = window.NMPSharedUi;
-                const field = ui.createFieldMarkup;
-                const roles = config.eligible_roles;
-                const modal = ui.shell.createChildModal({
-                    title: "Configurer le terminal SSH",
-                    width: "min(620px, calc(100vw - 40px))",
-                    bodyMarkup: `<form class="modal-form">
-                        ${field({ key: "address", label: "Adresse enregistrée", value: config.address, readOnly: true })}
-                        ${field({ key: "port", label: "Port SSH", inputType: "number", value: config.port, required: true })}
-                        ${field({ key: "hostKey", label: "Clé publique de l’hôte", value: config.approved_key, multiline: true,
-                            help: "Utilisez la clé OpenSSH vérifiée par un canal indépendant. Ne collez jamais de clé privée." })}
-                        ${field({ key: "policy", label: "Autre technicien connecté", inputType: "select", value: config.policy,
-                            options: [{ value: "confirm", label: "Demander confirmation" }, { value: "deny", label: "Refuser" },
-                                      { value: "allow", label: "Autoriser" }] })}
-                        ${roles.map((role, i) => field({ key: "role_" + i, label: "Autoriser le rôle " + role,
-                            inputType: "checkbox", uncheckedValue: null, checked: config.roles.includes(role) })).join("")}
-                        ${field({ key: "enabled", label: "Activer avec le compte SSH enregistré", inputType: "checkbox", uncheckedValue: null,
-                            checked: config.enabled, help: roles.length ? "Enregistrez le compte avant l’activation."
-                                : "Aucun rôle ne dispose du droit Ouvrir un terminal SSH." })}
-                        ${ui.formControls.createFeedbackMarkup({ data: { feedback: "" } })}
-                        ${ui.formControls.createModalActionsMarkup({ buttons: [{ preset: "cancel" }, { preset: "save" }] })}
-                    </form>`,
-                });
-                const child = modal.body.querySelector("form");
-                ui.formControls.createController({ form: child, normalizeErrorMessage, onSubmit: async () => {
-                    const inputs = child.elements;
-                    const values = {
-                        version_token: config.version_token, port: Number(inputs.port.value),
-                        policy: inputs.policy.value, approved_key: inputs.hostKey.value.trim(),
-                        enabled: inputs.enabled.checked, roles: roles.filter((_, i) => inputs["role_" + i].checked),
-                    };
-                    if (values.enabled && (!values.roles.length || !values.approved_key)) {
-                        throw new Error("Choisissez au moins un rôle et renseignez la clé publique de l’hôte.");
-                    }
-                    const result = await ui.credentialDialogs.requestWithSessionPassword({
-                        prompt: { title: "Confirmer la configuration SSH", submit: "Enregistrer",
-                            help: "Confirmez votre mot de passe de session pour modifier les autorisations SSH." },
-                        request: password => credentialRepository.saveTerminalConfig(typeCode, id, { ...values, session_password: password }),
-                    });
-                    if (!result) return;
-                    modal.close("saved");
-                    ui.notifications.show({ kind: "success", message: "Configuration SSH enregistrée." });
-                } });
-            }
-
             async function handleAccessAction(actionId, item) {
                 if (!item) return;
                 const dialogs = window.NMPSharedUi.credentialDialogs;
@@ -131,7 +203,9 @@
                 try {
                     if (actionId === "hostTrust") return await window.NMPSharedTerminal.configureTrust(
                         credentialRepository, {device_type:typeCode,id,name:getCurrent().name});
-                    if (actionId === "terminalConfig") return await openTerminalConfig();
+                    if (actionId === "personalSSH") return await openPersonalSSH({
+                        form, credentialRepository, typeCode, id, name:getCurrent().name, normalizeErrorMessage});
+                    if (actionId === "terminalConfig") return await openTerminalConfig({form, credentialRepository, typeCode, id, normalizeErrorMessage});
                     if (actionId === "reveal") {
                         const result = await dialogs.requestWithSessionPassword({
                             request: (password) => credentialRepository.revealAccessCredentials(typeCode, id, item.access, password),
@@ -421,5 +495,5 @@
         return Object.freeze({ openEdit, openCreate });
     }
 
-    window.NMPDeviceEditorController = Object.freeze({ create });
+    window.NMPDeviceEditorController = Object.freeze({ create, openPersonalSSH, openTerminalConfig });
 }());

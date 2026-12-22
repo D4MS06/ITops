@@ -29,13 +29,75 @@ class LocalServer(asyncssh.SSHServer):
 
 
 @pytest.fixture
-def local_console(browser_loop):
+def local_console(browser_loop, tmp_path, monkeypatch):
+    from monitoring.config.settings_secrets import SettingsSecretsStore
+    from monitoring.services import ssh_personal
+    import json
+
+    monkeypatch.delenv("NMP_SECRETS_MASTER_KEY", raising=False)
+    store = SettingsSecretsStore(keyring_impl=None, service_name="test", vault_directory=tmp_path / "vault")
+    monkeypatch.setattr(ssh_personal, "_secrets_store", lambda **kw: store)
+    enrollment = ssh_personal.new_key("3", "itops-enroll")
+    from monitoring.services.ssh_terminal import provision_key
+    monkeypatch.setattr("monitoring.config.settings._secrets_store", lambda **kw: store)
+    shared = provision_key(store, "4", "account", "test")
+    allowed = {"itops-enroll": enrollment.public_key, "test": shared.public_key}
+    keys = {}
+
+    def personal_key(device, login, create):
+        if login not in keys:
+            keys[login] = create()
+        return keys[login]
+
+    class LabServer(LocalServer):
+        def public_key_auth_supported(self):
+            return True
+
+        def validate_public_key(self, username, key):
+            if username == "itops-enroll" and getattr(api, "reject_enrollment", False):
+                return False
+            return allowed.get(username) == key.export_public_key().decode().strip()
+
     key = asyncssh.generate_private_key("ssh-ed25519")
     received = bytearray()
     started = threading.Event()
     identity = SimpleNamespace(token="local-token", subject="alice")
 
     async def echo(process):
+        user = process.get_extra_info("username")
+        if user == "test" and process.command:
+            if process.command.startswith("test -x "):
+                process.exit(int(process.command != "test -x /usr/bin/sudo"))
+                return
+            import re
+            assert process.command.startswith("/usr/bin/sudo -H -u root ")
+            marker = re.search(r"ITOPS-ROOT-[0-9a-f]{32}", process.command).group().encode()
+            process.stdout.write(b"Linux authentication> ")
+            response = b""
+            while not response.endswith((b"\r", b"\n")):
+                try:
+                    data = await process.stdin.read(128)
+                except asyncssh.TerminalSizeChanged:
+                    continue
+                if not data:
+                    return
+                response += data
+            if response.strip() != b"ok":
+                process.exit(1)
+                return
+            process.stdout.write(b"\r\n" + b"\x1e" + marker[:10])
+            await asyncio.sleep(0)
+            process.stdout.write(marker[10:] + b"\x1f" + b"root-shell> ")
+        if user == "itops-enroll":
+            assert process.command == "itops-enroll"
+            login, public_key = json.loads(await process.stdin.readline())
+            assert allowed.setdefault(login, public_key) == public_key
+            process.stdout.write(b"OK\n")
+            process.exit(0)
+            return
+        if user.startswith("ia-"):
+            assert process.command == "itops-admin"
+            process.stdout.write(b"ITOPS-ROOT-READY\n")
         process.stdout.write(b"ready> ")
         while True:
             try:
@@ -49,9 +111,18 @@ def local_console(browser_loop):
 
     @asynccontextmanager
     async def lifespan(app):
-        async with asyncssh.listen("127.0.0.1", 0, server_factory=LocalServer,
+        async with asyncssh.listen("127.0.0.1", 0, server_factory=LabServer,
                                    process_factory=echo, server_host_keys=[key], encoding=None) as server:
+            api.logs.ssh_personal_key = personal_key
             api.logs.resolve_ssh_binding = lambda **kw: ConnectionBinding(
+                "itops-enroll", "personal", "127.0.0.1", server.get_port(),
+                key.export_public_key().decode(), "confirm", "personal", enrollment.reference,
+                enrollment.public_key, enrollment.fingerprint, can_elevate=True
+            ) if kw["device_id"] == "3" else ConnectionBinding(
+                "account", "access-ssh", "127.0.0.1", server.get_port(),
+                key.export_public_key().decode(), "confirm", "key", shared.reference,
+                shared.public_key, shared.fingerprint, can_elevate=True
+            ) if kw["device_id"] == "4" else ConnectionBinding(
                 "account", "access-ssh", "127.0.0.1", server.get_port(),
                 key.export_public_key().decode(), "confirm", "password", None, None, None)
             started.set()
@@ -59,7 +130,8 @@ def local_console(browser_loop):
             app.state.ssh_broker.logout(identity.token)
 
     api = SimpleNamespace(
-        auth=SimpleNamespace(get_session=lambda token, refresh: identity if token == identity.token else None),
+        auth=SimpleNamespace(verify_user_password=lambda user, password: user == "alice" and password == "confirm",
+                             get_session=lambda token, refresh: identity if token == identity.token else None),
         logs=SimpleNamespace(),
         model=SimpleNamespace(
             get_device_row=lambda dtype, id: dict(device_type=dtype, id=id, ip="127.0.0.1", device_subtype="Linux"),
@@ -185,6 +257,14 @@ def test_terminal_in_browser(browser_endpoint):
                 const result = await response.json(); window.used = result.ticket; return result;
             }});
             const prepare = async (device, payload) => {
+                if (device.id === "3" && window.installEnabled) {
+                    if (payload.enrollment === "preview")
+                        return {step:"enrollment",token:"lab",address:"127.0.0.1",port:22,allow_admin:true};
+                    if (payload.enrollment === "install" && payload.scope==="lab" && payload.session_password==="confirm") {
+                        window.installed = true;
+                        return {step:"ready",method:"personal"};
+                    }
+                }
                 if (device.id !== "1") return {step:"ready"};
                 if (!payload.trust && !window.pinned) return {step:"trust", token:"host", mode_version:"version", roles:["lab"],address:"127.0.0.1",
                     port:22,login:"root",fingerprint:"SHA256:fixture"};
@@ -192,7 +272,7 @@ def test_terminal_in_browser(browser_endpoint):
                 return {step:payload.scope==="scope" && (payload.trust==="host" || window.pinned) ? "ready" : "invalid"};
             };
             window.openConsole = id => NMPSharedTerminal.openDevice({device_type:"switch",id,name:"Local"+id},
-                {terminalTicket:repo.terminalTicket,prepareTerminal:prepare,saveHostTrust:async(type,key,data)=>{
+                {terminalTicket:repo.terminalTicket,elevateTerminal:repo.elevateTerminal,prepareTerminal:prepare,saveHostTrust:async(type,key,data)=>{
                     window.pinned = key==="1" && data.mode==="tofu" && data.reference==="SHA256:fixture"
                         && data.observed===data.reference && data.version_token==="version";
                     return {ok:true};
@@ -225,6 +305,7 @@ def test_terminal_in_browser(browser_endpoint):
             page.get_by_role("button", name="Empreinte", exact=False).click()
         assert not page.evaluate("Boolean(window.used)")
         page.get_by_role("button", name="Autoriser pour le cluster").click()
+        page.get_by_role("button", name="Utiliser le mot de passe").click()
         page.get_by_role("button", name="Local1", exact=True).wait_for()
         page.wait_for_function("document.querySelector('.xterm-rows')?.textContent.includes('ready>')")
         replay = page.evaluate("""() => new Promise(resolve => {
@@ -257,7 +338,8 @@ def test_terminal_in_browser(browser_endpoint):
         assert page.locator("#detail-panel").is_visible()
         page.evaluate("openConsole('1')")
         assert page.locator(".ssh-screen").count() == 1
-        page.evaluate("openConsole('2')")
+        page.evaluate("() => {void openConsole('2')}")
+        page.get_by_role("button", name="Utiliser le mot de passe").click()
         page.get_by_role("button", name="Local2", exact=True).wait_for()
         assert page.locator(".ssh-screen").count() == 2
         assert b"never-run" not in received
@@ -268,6 +350,57 @@ def test_terminal_in_browser(browser_endpoint):
         page.keyboard.type("resumed")
         page.wait_for_function("document.querySelector('.ssh-screen:not([hidden]) .xterm-rows').textContent.includes('resumed')")
         assert b"resumed" in received
+        elevation_request = """async password => (await fetch("/devices/switch/3/terminal-elevate", {
+            method:"POST", headers:{"Content-Type":"application/json"},
+            body:JSON.stringify({session_password:password})
+        })).status"""
+        assert page.evaluate(elevation_request, "confirm") == 403
+        api.reject_enrollment = True
+        page.evaluate("openConsole('3')")
+        failure = page.get_by_text("Inscription Linux refusée.", exact=False)
+        failure.wait_for()
+        assert "Coffre de secrets → Politiques d’accès SSH" in failure.inner_text()
+        assert "réparation" in failure.inner_text()
+        page.evaluate("window.installEnabled = true; openConsole('3')")
+        page.get_by_role("button", name="Installer et se connecter").wait_for()
+        api.reject_enrollment = False
+        page.locator("[name=session_password]").fill("confirm")
+        page.get_by_role("button", name="Installer et se connecter").click()
+        page.wait_for_function("window.installed === true")
+        page.get_by_role("button", name="Local3", exact=True).wait_for()
+        assert page.evaluate(elevation_request, "wrong") == 403
+        page.get_by_role("button", name="Passer administrateur").click()
+        page.locator("[name=session_password]").fill("confirm")
+        page.locator(".credential-prompt-dialog button[type=submit]").click()
+        page.get_by_role("button", name="ADMIN · Local3", exact=True).wait_for()
+        assert page.locator(".ssh-workspace.ssh-admin").count() == 1
+        page.get_by_role("button", name="Quitter le mode administrateur").click()
+        assert page.get_by_role("button", name="Local3", exact=True).get_attribute("aria-pressed") == "true"
+        assert not page.locator(".ssh-workspace.ssh-admin").count()
+        page.evaluate("openConsole('4')")
+        page.get_by_role("button", name="Passer administrateur").click()
+        page.locator("[name=session_password]").fill("confirm")
+        page.locator(".credential-prompt-dialog button[type=submit]").click()
+        page.wait_for_function("document.querySelector('.ssh-screen:not([hidden]) .xterm-rows').textContent.includes('Linux authentication>')")
+        assert "root via" not in page.locator(".ssh-workspace").inner_text()
+        assert not page.locator(".ssh-admin-active, .ssh-workspace.ssh-admin").count()
+        page.get_by_role("button", name="Annuler l’élévation").click()
+        for value in ("denied", "ok"):
+            page.get_by_role("button", name="Passer administrateur").click()
+            page.locator("[name=session_password]").fill("confirm")
+            page.locator(".credential-prompt-dialog button[type=submit]").click()
+            page.wait_for_function("document.querySelector('.ssh-screen:not([hidden]) .xterm-rows').textContent.includes('Linux authentication>')")
+            assert not page.locator(".ssh-admin-active").count()
+            page.keyboard.type(value)
+            page.keyboard.press("Enter")
+            if value == "denied":
+                page.get_by_role("button", name="Passer administrateur").wait_for()
+                assert not page.locator(".ssh-admin-active").count()
+        page.get_by_role("button", name="ADMIN · Local4", exact=True).wait_for()
+        assert page.locator(".ssh-tabs .ssh-root-confirmed").inner_text().lower() == "root confirmé"
+        assert "ITOPS-ROOT-" not in page.locator(".ssh-workspace").inner_text()
+        page.get_by_role("button", name="Quitter le mode administrateur").click()
+        assert page.get_by_role("button", name="Local4", exact=True).get_attribute("aria-pressed") == "true"
         api.auth.get_session = lambda *a, **kw: None
         page.wait_for_function("document.querySelectorAll('.ssh-screen').length === 0")
         assert not errors

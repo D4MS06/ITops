@@ -14,10 +14,12 @@ def test_access_credentials_permissions_and_action_scope(monkeypatch, tmp_path):
     monkeypatch.setattr(settings, "CONFIG_FILE", tmp_path / "settings.json")
     service = DeviceService(object())
     grants = {"read", "credentials_view"}
+    enrolled = set()
     row = {"id": "1", "name": "Test", "ip": "192.0.2.1", "description": "", "notify": True, "device_type": "switch", "device_subtype": "Linux", "device_login": "ancien", "device_password": "ancien-secret"}
     fields = [{"field_key": key} for key in ("device_login", "device_password", "device_subtype")]
     actions = [{"action_key": "ssh", "target_kind": "builtin", "target_value": "ssh", "os_scope": "Linux"}]
     api = SimpleNamespace(
+        logs=SimpleNamespace(ssh_enrollment_devices=lambda: enrolled, subject_module_grants=lambda **kw: {"tech": grants}),
         model=SimpleNamespace(get_device_row=lambda *_: row, is_config_download_type=lambda *_: False, _device_service=service),
         device_types=SimpleNamespace(load_schema=lambda *_: (fields, actions)),
         auth=SimpleNamespace(verify_user_password=lambda subject, password: password == "session"),
@@ -50,6 +52,19 @@ def test_access_credentials_permissions_and_action_scope(monkeypatch, tmp_path):
     assert "secret" not in response.text
     assert client.post(url + "/ssh/reveal", json={"session_password": "invalid"}).status_code == 403
     assert client.post(url + "/ssh/reveal", json={"session_password": "session"}).json()["device_password"] == "secret"
+    enrolled.add("1")
+    assert client.get("/devices/switch/1").json()["has_device_password"] is False
+    assert next(item for item in client.get(url).json()["items"] if item["access"] == "ssh")["protected"]
+    for path in (url + "/ssh/reveal", url + "/SSH/reveal", "/devices/switch/1/credentials/reveal",
+                 url + "/ssh/copy-legacy"):
+        assert client.post(path, json={"session_password": "session"}).status_code == 403
+    assert client.put(url + "/ssh", json={"login": "other"}).status_code == 403
+    device = dict(id="1", enabled=True, enrollment=True, pending_roles=[], overrides={}, inherited={"tech":"user"})
+    api.logs.ssh_enrollment_status = lambda: [device]
+    grants.update({"ssh_connect", "ssh_elevate", "ssh_manage_privileges"})
+    assert client.post(url + "/ssh/reveal", json={"session_password": "session"}).status_code == 403
+    device["overrides"] = {"tech":"admin"}
+    assert client.post(url + "/ssh/reveal", json={"session_password": "session"}).status_code == 200
     row["device_subtype"] = "Windows"
     assert client.put(url + "/ssh", json={"login": "other"}).status_code == 422
     assert client.post(url + "/ssh/reveal", json={"session_password": "session"}).status_code == 200
@@ -131,7 +146,8 @@ def test_terminal_config_requires_explicit_rights_and_current_revision(monkeypat
     api = SimpleNamespace(
         model=SimpleNamespace(get_device_row=lambda *_: {"device_subtype": "Linux", "device_type": "switch", "id": "1"},
                               _device_service=service),
-        logs=SimpleNamespace(terminal_config=config, subject_effective_module_permissions=lambda **kw: grants),
+        logs=SimpleNamespace(terminal_config=config, subject_effective_module_permissions=lambda **kw: grants,
+                             subject_has_module_permission=lambda permission, **kw: permission in grants),
         device_types=SimpleNamespace(load_schema=lambda *_: (
             [{"field_key": "device_login"}, {"field_key": "device_password"}, {"field_key": "device_subtype"}],
             [{"action_key": "ssh", "target_kind": "builtin", "target_value": "ssh", "os_scope": "Linux"}])),
@@ -164,5 +180,43 @@ def test_terminal_config_requires_explicit_rights_and_current_revision(monkeypat
     assert client.put(url, json=data).status_code == 200
     assert "session_password" not in current and current["enabled"] is True
     assert client.put(url, json=data).status_code == 409
+    personal = "/devices/switch/1/ssh-personal"
+    params = dict(roles={"tech": False}, session_password="session",
+                  version_token=client.get(url).json()["version_token"])
+    assert client.put(personal, json=params).status_code == 403
+    assert client.get("/ssh/policies").status_code == 403
+    setup_url = "/devices/switch/1/terminal-setup"
+    install = dict(enrollment="install", session_password="session")
+    assert client.post(setup_url, json=install).status_code == 403
+    grants.update({"ssh_connect", "ssh_deploy_keys"})
+    assert client.post(setup_url, json=install).status_code == 403
+    grants.add("ssh_manage_privileges")
+    assert client.post(setup_url, json=dict(install, session_password="wrong")).status_code == 403
+    api.logs.ssh_policies = lambda update=None: update({}) if update else {}
+    token = client.get("/ssh/policies").json()["version_token"]
+    policy = dict(action="save", session_password="wrong", version_token=token)
+    assert client.post("/ssh/policies", json=policy).status_code == 403
+    policy["session_password"] = "session"
+    assert client.post("/ssh/policies", json=dict(policy, version_token="old")).status_code == 409
+    assert client.post("/ssh/policies", json=policy).status_code == 200
+    assert client.put(personal, json={**params, "session_password":"wrong"}).status_code == 403
+    assert client.put(personal, json={**params, "roles":{"tech":"false"}}).status_code == 422
+    assert client.put(personal, json={**params, "version_token":"obsolete"}).status_code == 409
+    assert client.put(personal, json=params).status_code == 200
+    removal = "/devices/switch/1/ssh-withdrawal"
+    api.logs.subject_module_grants = lambda **kw: {"admin": grants, "other": {"ssh_elevate"}}
+    payload = dict(action="withdraw", session_password="wrong", version_token="old")
+    assert client.get(removal).status_code == 403
+    grants.add("ssh_elevate")
+    assert client.post(removal, json=payload).status_code == 403
+    api.logs.ssh_withdrawal = lambda target: dict(config=dict(address="127.0.0.1", port=22, withdrawal=""),
+                                                   accounts=[], personal=[], su_path="")
+    summary = client.get(removal)
+    assert summary.status_code == 200 and "device-secret" not in summary.text
+    from monitoring.services.ssh_broker import SshBroker
+    app.state.ssh_broker = SshBroker()
+    payload.update(session_password="session")
+    assert client.post(removal, json=payload).status_code == 409
     grants.remove("ssh_manage_keys")
+    assert client.post(removal, json=payload).status_code == 403
     assert client.put(url, json=data).status_code == 403

@@ -141,6 +141,13 @@
         }
 
         return Object.freeze({
+            sshWithdrawal: (row, payload) => requestJson(
+                `/devices/${encodeURIComponent(row.dtype)}/${encodeURIComponent(row.id)}/ssh-withdrawal`,
+                payload ? {method:"POST",body:JSON.stringify(payload),errorPresentation:"inline",showGlobalLoading:false}
+                        : {cache:"no-store",errorPresentation:"inline"}),
+            sshPolicies: () => requestJson("/ssh/policies", {cache:"no-store"}),
+            changeSSHPolicy: payload => requestJson("/ssh/policies", {
+                method:"POST", body:JSON.stringify(payload), errorPresentation:"inline"}),
             sshAccounts: () => requestJson("/ssh/accounts", { cache: "no-store" }),
             changeSshAccount: (row, payload) => requestJson(
                 `/devices/${encodeURIComponent(row.dtype)}/${encodeURIComponent(row.device_id)}/ssh-accounts`,
@@ -148,6 +155,12 @@
             saveHostTrust: (type, id, payload) => requestJson(
                 `/devices/${encodeURIComponent(type)}/${encodeURIComponent(id)}/ssh-host-trust`,
                 {method:"PUT",body:JSON.stringify(payload),errorPresentation:"inline"}),
+            savePersonalSSH: (type, id, payload) => requestJson(
+                `/devices/${encodeURIComponent(type)}/${encodeURIComponent(id)}/ssh-personal`,
+                {method:"PUT",body:JSON.stringify(payload),errorPresentation:"inline"}),
+            elevateTerminal: (device, session_password) => requestJson(
+                `/devices/${encodeURIComponent(device.device_type)}/${encodeURIComponent(device.id)}/terminal-elevate`,
+                {method:"POST",body:JSON.stringify({session_password}),errorPresentation:"inline"}),
             prepareTerminal: (device, payload) => requestJson(
                 `/devices/${encodeURIComponent(device.device_type)}/${encodeURIComponent(device.id)}/terminal-setup`,
                 {method:"POST",body:JSON.stringify(payload),errorPresentation:"inline",showGlobalLoading:false}),

@@ -9,17 +9,22 @@ from monitoring.services.ssh_accounts import verify_rotation, verify_retirement
 from monitoring.services.ssh_terminal import provision_key
 
 
-def test_rotation_preserves_existing_authorizations(tmp_path, monkeypatch):
+@pytest.mark.parametrize("initial", ["existing", "missing_directory", "missing_file"])
+def test_rotation_preserves_existing_authorizations(tmp_path, monkeypatch, initial):
     monkeypatch.delenv("NMP_SECRETS_MASTER_KEY", raising=False)
     store = SettingsSecretsStore(keyring_impl=None, service_name="test", vault_directory=tmp_path / "vault")
     root = tmp_path / "remote"
     folder = root / ".ssh"
-    folder.mkdir(parents=True, mode=0o700)
+    root.mkdir(mode=0o700)
+    if initial != "missing_directory":
+        folder.mkdir(mode=0o700)
     path = folder / "authorized_keys"
-    path.write_bytes(b"# existing configuration")
+    existing = ["# existing configuration"] if initial == "existing" else []
+    if existing:
+        path.write_bytes(existing[0].encode())
     host = asyncssh.generate_private_key("ssh-ed25519")
     account = dict(address="127.0.0.1", host_key=host.export_public_key().decode(), device_id="1",
-                   login="operator", account_id="a", method="password", keys=[])
+                   login="operator", account_id="a", method="password", keys=[], linux_server=True)
 
     def generate():
         record = provision_key(store, "1", "a", "operator")
@@ -36,7 +41,7 @@ def test_rotation_preserves_existing_authorizations(tmp_path, monkeypatch):
             return True
 
         def validate_public_key(self, username, key):
-            return username == "operator" and key.export_public_key().strip() in path.read_bytes().splitlines()
+            return username == "operator" and path.exists() and key.export_public_key().strip() in path.read_bytes().splitlines()
 
     class Files(asyncssh.SFTPServer):
         async def lstat(self, path):
@@ -60,8 +65,7 @@ def test_rotation_preserves_existing_authorizations(tmp_path, monkeypatch):
             second = generate()
             await verify_rotation(account, second, store, True, "")
             await verify_rotation(account, second, store, True, "")
-            assert path.read_text().splitlines() == ["# existing configuration",
-                                                     first["public_key"], second["public_key"]]
+            assert path.read_text().splitlines() == existing + [first["public_key"], second["public_key"]]
 
             account.update(keys=[dict(first, state="retired"), dict(second, state="active")],
                            active_key=second["id"])
@@ -70,8 +74,43 @@ def test_rotation_preserves_existing_authorizations(tmp_path, monkeypatch):
             path.write_bytes((second["public_key"] + "\n").encode())
             await verify_retirement(account, account["keys"][0], store)
 
+            from monitoring.services.ssh_withdrawal import clean_account
+            other = asyncssh.generate_private_key("ssh-ed25519").export_public_key()
+            if initial == "existing":
+                path.write_bytes(other + path.read_bytes())
+            pair = dict(login="operator", password="temporary")
+            assert await clean_account(account, pair, store) is True
+            if initial == "existing":
+                assert path.read_bytes() == other
+            else:
+                assert not path.exists()
+            with pytest.raises(asyncssh.PermissionDenied):
+                await verify_rotation(account, second, store, False, "")
+            await clean_account(account, pair, store)
+
     asyncio.run(asyncio.wait_for(run(), 15))
 
+
+
+def test_withdrawal_preserves_unmanaged_lines_and_refuses_changed_key():
+    from monitoring.services.ssh_withdrawal import without_keys
+    key = "ssh-ed25519 example"
+    existing = b"# comment\r\nssh-ed25519 foreign label\r\n"
+    assert without_keys(existing + key.encode(), [key]) == existing
+    with pytest.raises(ValueError):
+        without_keys(b'restrict,pty ssh-ed25519 example modified\n', [key])
+
+
+def test_withdrawal_refuses_cluster():
+    from monitoring.services.ssh_withdrawal import check_pve
+
+    class Cluster:
+        async def lstat(self, path):
+            assert path == "/etc/pve/corosync.conf"
+            return object()
+
+    with pytest.raises(ValueError, match="cluster"):
+        asyncio.run(check_pve(Cluster()))
 
 
 def test_retirement_on_shared_proxmox_is_read_only(monkeypatch):

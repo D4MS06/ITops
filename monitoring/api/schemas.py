@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from typing import Literal, Optional
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, field_validator
 
 
 class LoginRequest(BaseModel):
@@ -866,8 +866,47 @@ class SSHTrustUpdate(DeviceCredentialRevealRequest):
     version_token: str = Field(min_length=1, max_length=64)
 
 
-class SSHSetupRequest(BaseModel):
+class SSHWithdrawal(DeviceCredentialRevealRequest):
     model_config = ConfigDict(extra="forbid")
+    action: Literal["withdraw", "reset", "reinitialize"]
+    version_token: str = Field(min_length=1, max_length=64)
+    session_password: str = Field(min_length=1, max_length=4096, repr=False)
+    root_password: str = Field(default="", max_length=4096, repr=False)
+
+
+class SSHPolicyChange(DeviceCredentialRevealRequest):
+    model_config = ConfigDict(extra="forbid")
+    version_token: str = Field(min_length=1, max_length=64)
+    action: Literal["save", "delete"]
+    id: str = Field(default="", pattern=r"^([0-9a-f]{32})?$")
+    name: str = Field(default="", max_length=100)
+    role: str = Field(default="", max_length=64)
+    level: Literal["deny", "user", "admin"] = "deny"
+    dtype: str = Field(default="", max_length=64)
+    os: str = Field(default="", max_length=191)
+    site: str = Field(default="", max_length=191)
+    vlan: str = Field(default="", max_length=191)
+    group: str = Field(default="", max_length=191)
+
+
+class SSHPersonalUpdate(DeviceCredentialRevealRequest):
+    transfer_primary: StrictBool = False
+    denied_roles: list[str] = Field(default_factory=list, max_length=512)
+    prepare: StrictBool = False
+    model_config = ConfigDict(extra="forbid")
+    roles: dict[str, StrictBool] = Field(max_length=512)
+    version_token: str = Field(min_length=1, max_length=64)
+
+
+class SSHSetupRequest(BaseModel):
+    preview_progress: StrictBool = False
+    model_config = ConfigDict(extra="forbid")
+    enrollment: Literal["", "preview", "install"] = ""
+    install_sudo: StrictBool = False
+    native_accounts: StrictBool = False
+    root_keys: StrictBool = False
+    su_path: Literal["", "/usr/bin/su", "/bin/su"] = ""
+    session_password: str = Field(default="", max_length=4096, repr=False)
     trust: str = Field(default="", max_length=64)
     scope: str = Field(default="", max_length=64)
     role: str = Field(default="", max_length=64)

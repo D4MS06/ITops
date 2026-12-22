@@ -155,6 +155,9 @@ from monitoring.api.schemas import (
     SSHAccountChange,
     SSHSetupRequest,
     SSHTrustUpdate,
+    SSHPersonalUpdate,
+    SSHWithdrawal,
+    SSHPolicyChange,
     PasswordUpdateRequest,
     DeviceImportApplyResponse,
     DeviceImportPreviewResponse,
@@ -694,6 +697,7 @@ def _build_lifespan(services: ApiServices, stop_runtime_on_shutdown: bool):
         from monitoring.services.collector_service import Collector
         app.state.collector = Collector(services.logs, write=app.state.collector_write,
                                         device_reader=getattr(services.model, "get_device_row", None))
+        from monitoring.services.ssh_personal import run_key_cleanup
         collector_runner = asyncio.create_task(app.state.collector.run())
         notification_task_runner = asyncio.create_task(_run_notification_task_processor(services))
         config_sync_runner = asyncio.create_task(_run_config_storage_auto_sync_processor(services))
@@ -704,9 +708,13 @@ def _build_lifespan(services: ApiServices, stop_runtime_on_shutdown: bool):
             limits=_SWITCH_PROXY_CLIENT_LIMITS,
         )
         _set_switch_proxy_http_client(switch_proxy_client)
+        ssh_cleanup = asyncio.create_task(run_key_cleanup(services.logs))
         try:
             yield
         finally:
+            ssh_cleanup.cancel()
+            with suppress(asyncio.CancelledError):
+                await ssh_cleanup
             await app.state.ssh_broker.shutdown()
             notification_task_runner.cancel()
             collector_runner.cancel()
@@ -2373,6 +2381,17 @@ def _custom_service_record_response_payload(
     payload["has_credential_password"] = has_password
     payload["credential_password_masked"] = "********" if has_password else ""
     return payload
+
+
+def _restricted_device_secrets(api, session):
+    from monitoring.services.ssh_policies import restricted_devices
+    return restricted_devices(api.logs, session.subject)
+
+
+def _require_access_secret(api, session, device_id, access):
+    from monitoring.services.ssh_policies import protected_access
+    if access.strip().lower() == "ssh" and protected_access(_restricted_device_secrets(api, session), device_id, access):
+        raise HTTPException(403, "Identifiants d’inscription SSH réservés aux administrateurs autorisés.")
 
 
 def _device_schema_supports_credentials(fields: list[dict]) -> bool:
@@ -4828,7 +4847,9 @@ def _register_devices_routes(app: FastAPI, get_services, require_session, requir
             if exc.status_code != 403:
                 raise
             return False
-        return True
+        from monitoring.services.ssh_policies import protected_access
+        restricted = _restricted_device_secrets(api, session)
+        return lambda device_id, access: not protected_access(restricted, device_id, access)
 
     def _inventory_credentials(api, row, can_view, schemas):
         dtype = row["device_type"]
@@ -4842,6 +4863,8 @@ def _register_devices_routes(app: FastAPI, get_services, require_session, requir
         if not _device_schema_supports_credentials(fields):
             return result
         access = default_device_access(fields=fields, actions=actions, row=row)
+        if not can_view(row["id"], access or ""):
+            return result
         if access == "teamviewer":
             result["device_login"] = row.get("id_Teamviewer") or ""
         elif access in ("web", "ssh", "remote_desktop"):
@@ -5037,6 +5060,7 @@ def _register_devices_routes(app: FastAPI, get_services, require_session, requir
         access = default_device_access(fields=fields, actions=actions, row=row)
         if access not in ("web", "ssh", "remote_desktop"):
             raise HTTPException(status_code=404, detail="Aucun mot de passe pour cet accès.")
+        _require_access_secret(api, session, target_id, access)
         pair = service.get_access_credentials(dtype=normalized_type, device_id=target_id, access=access)
         device_password = pair["password"]
         if not device_password:
@@ -5109,6 +5133,94 @@ def _register_devices_routes(app: FastAPI, get_services, require_session, requir
             raise HTTPException(422, str(exc)) from exc
         return {"ok": True}
 
+    def require_ssh_privileges(api, session):
+        if not can_configure_terminal(api, session) or not api.logs.subject_has_module_permission(
+                subject=session.subject, module_code="network_equipment", permission="ssh_manage_privileges"):
+            raise HTTPException(403, "Configuration des accès nominatifs interdite.")
+
+    @terminal_routes.get("/ssh/policies")
+    def ssh_policies(api: ApiServices = Depends(get_services), session=Depends(require_session)):
+        require_ssh_privileges(api, session)
+        state = api.logs.ssh_policies()
+        return dict(state, version_token=_stable_version_token(state))
+
+    @terminal_routes.post("/ssh/policies")
+    def change_ssh_policy(payload: SSHPolicyChange, api: ApiServices = Depends(get_services),
+                          session=Depends(require_session)):
+        require_ssh_privileges(api, session)
+        verify_credential_session(api, session, payload)
+
+        def update(current):
+            _assert_version_token(expected=_stable_version_token(current), received=payload.version_token,
+                                  resource_label="Politiques SSH")
+            return payload.model_dump(exclude={"session_password", "version_token"})
+
+        try:
+            api.logs.ssh_policies(update=update)
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
+        return {"ok": True}
+
+    @terminal_routes.put("/devices/{device_type}/{device_id}/ssh-personal")
+    def update_personal_ssh(device_type: str, device_id: str, payload: SSHPersonalUpdate,
+                            api: ApiServices = Depends(get_services), session=Depends(require_session)):
+        from monitoring.services.ssh_personal import new_key
+
+        terminal_context(api, session, device_type, device_id)
+        require_ssh_privileges(api, session)
+        verify_credential_session(api, session, payload)
+
+        def update(current):
+            _assert_version_token(expected=_stable_version_token(current), received=payload.version_token,
+                                  resource_label="SSH")
+            return dict(roles=payload.roles, denied_roles=payload.denied_roles, prepare=payload.prepare,
+                        transfer_primary=payload.transfer_primary,
+                        create=lambda: new_key(device_id, "itops-enroll"))
+
+        try:
+            api.logs.terminal_config(dtype=device_type, device_id=device_id, update=update, personal=True)
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
+        return {"ok": True}
+
+    def withdrawal_context(api, session, device_type, device_id):
+        require_ssh_privileges(api, session)
+        service = terminal_context(api, session, device_type, device_id, setup=True)
+        required = {"ssh_manage_keys", "ssh_verify_hosts", "credentials_manage", "ssh_manage_privileges",
+                    "ssh_connect", "ssh_elevate", "ssh_deploy_keys"}
+        grants = api.logs.subject_module_grants(subject=session.subject, module_code="network_equipment")
+        if service is None or not any(required.issubset(rights) for rights in grants.values()):
+            raise HTTPException(403, "Administration SSH complète requise.")
+        return service, dict(dtype=device_type, device_id=device_id)
+
+    @terminal_routes.get("/devices/{device_type}/{device_id}/ssh-withdrawal")
+    def preview_withdrawal(device_type: str, device_id: str, api: ApiServices = Depends(get_services),
+                           session=Depends(require_session)):
+        from monitoring.services.ssh_withdrawal import preview
+        service, target = withdrawal_context(api, session, device_type, device_id)
+        try:
+            return preview(api.logs.ssh_withdrawal(target), service, target, _stable_version_token)
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
+
+    @terminal_routes.post("/devices/{device_type}/{device_id}/ssh-withdrawal")
+    async def withdraw_ssh(device_type: str, device_id: str, payload: SSHWithdrawal,
+                           api: ApiServices = Depends(get_services), session=Depends(require_session)):
+        import asyncssh
+        from monitoring.services.ssh_withdrawal import withdraw
+        service, target = await asyncio.to_thread(withdrawal_context, api, session, device_type, device_id)
+        await asyncio.to_thread(verify_credential_session, api, session, payload)
+        try:
+            report = await withdraw(api.logs, service, target, payload, _stable_version_token,
+                                    _assert_version_token, app.state.ssh_broker)
+        except asyncssh.HostKeyNotVerifiable as exc:
+            raise HTTPException(409, "Empreinte SSH non reconnue. Retrait suspendu.") from exc
+        except (asyncssh.Error, OSError, RuntimeError) as exc:
+            raise HTTPException(409, "Retrait incomplet. Vérifiez le serveur, le coffre et les accès de préparation puis reprenez le retrait.") from exc
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
+        return {"ok": True, "report": report}
+
     @terminal_routes.post("/devices/{device_type}/{device_id}/terminal-setup")
     def prepare_ssh_terminal(device_type: str, device_id: str, payload: SSHSetupRequest,
                              api: ApiServices = Depends(get_services), session=Depends(require_session)):
@@ -5117,18 +5229,24 @@ def _register_devices_routes(app: FastAPI, get_services, require_session, requir
 
         service = terminal_context(api, session, device_type, device_id, setup=True)
         if service is None:
+            if payload.enrollment == "install":
+                raise HTTPException(403, "Installation SSH interdite.")
             return {"step": "ready"}
+        if payload.enrollment:
+            require_ssh_privileges(api, session)
+            if payload.enrollment == "install":
+                verify_credential_session(api, session, payload)
         try:
             return prepare(api.logs, service, session.subject, dict(dtype=device_type, device_id=device_id),
                            payload, _stable_version_token, _assert_version_token)
         except PermissionError as exc:
-            raise HTTPException(403, "Acces SSH non autorise ou desactive.") from exc
+            raise HTTPException(403, "Accès SSH refusé ou désactivé. Demandez à un administrateur de vérifier le droit de connexion de votre rôle et les politiques d’accès SSH de cet équipement.") from exc
         except ValueError as exc:
             raise HTTPException(422, str(exc)) from exc
         except asyncssh.HostKeyNotVerifiable as exc:
-            raise HTTPException(409, "Alerte SSH : empreinte non reconnue. Connexion bloquee.") from exc
+            raise HTTPException(409, "Connexion bloquée. Faites vérifier l’empreinte sur la console du serveur avant toute modification dans le coffre.") from exc
         except (asyncssh.Error, OSError) as exc:
-            raise HTTPException(422, "Connexion SSH impossible. Verifiez la cible, son empreinte et le compte.") from exc
+            raise HTTPException(422, "Connexion SSH impossible. Vérifiez l’adresse et le port dans la fiche de l’équipement, puis le compte et sa clé dans Coffre de secrets → Comptes et clés SSH.") from exc
 
     @terminal_routes.get("/ssh/accounts")
     def ssh_accounts(api: ApiServices = Depends(get_services), session=Depends(require_session)):
@@ -5142,6 +5260,8 @@ def _register_devices_routes(app: FastAPI, get_services, require_session, requir
                            api: ApiServices = Depends(get_services), session=Depends(require_session)):
         from monitoring.services.ssh_accounts import manage_account
         service = terminal_context(api, session, device_type, device_id)
+        if api.logs.terminal_config(dtype=device_type, device_id=device_id).get("withdrawal"):
+            raise HTTPException(409, "Retrait SSH en cours ou terminé.")
         if payload.action in ("activate", "deploy", "check_removed") and not api.logs.subject_has_module_permission(
             subject=session.subject, module_code="network_equipment", permission="ssh_deploy_keys"
         ):
@@ -5196,8 +5316,13 @@ def _register_devices_routes(app: FastAPI, get_services, require_session, requir
     def list_device_access_credentials(device_type: str, device_id: str, api: ApiServices = Depends(get_services), session=Depends(require_session)):
         require_inventory_permission(api=api, session=session, permission="credentials_view")
         _row, _fields, _actions, service = _access_credential_context(api, device_type, device_id)
+        from monitoring.services.ssh_policies import protected_access
+        restricted = _restricted_device_secrets(api, session)
         result = []
         for access in ("web", "ssh", "remote_desktop"):
+            if protected_access(restricted, device_id, access):
+                result.append(dict(access=access, login="", has_password=False, protected=True))
+                continue
             values = service.get_access_credentials(dtype=device_type, device_id=device_id, access=access)
             result.append({"access": access, "login": values["login"], "has_password": bool(values["password"])})
         try:
@@ -5214,6 +5339,8 @@ def _register_devices_routes(app: FastAPI, get_services, require_session, requir
                 if account["slot"] != "access-ssh":
                     additional.append({key: account[key] for key in ("account_id", "login", "version_token", "method")})
         return {"items": result, "can_manage": can_manage, "can_configure_ssh": configure,
+                "can_manage_privileges": configure and api.logs.subject_has_module_permission(
+                    subject=session.subject, module_code="network_equipment", permission="ssh_manage_privileges"),
                 "ssh_accounts": additional,
                 "has_legacy_credentials": bool(_row.get("device_login") or _row.get("device_password"))}
 
@@ -5222,6 +5349,7 @@ def _register_devices_routes(app: FastAPI, get_services, require_session, requir
         require_inventory_permission(api=api, session=session, permission="credentials_manage")
         row, fields, actions, service = _access_credential_context(api, device_type, device_id)
         _require_device_access_active(access, row, fields, actions)
+        _require_access_secret(api, session, device_id, access)
         try:
             service.set_access_credentials(dtype=device_type, device_id=device_id, access=access, login=payload.login, password=payload.password)
         except ValueError as exc:
@@ -5232,6 +5360,7 @@ def _register_devices_routes(app: FastAPI, get_services, require_session, requir
     def reveal_device_access_credentials(device_type: str, device_id: str, access: str, payload: DeviceCredentialRevealRequest, api: ApiServices = Depends(get_services), session=Depends(require_session)):
         require_inventory_permission(api=api, session=session, permission="credentials_view")
         _row, _fields, _actions, service = _access_credential_context(api, device_type, device_id)
+        _require_access_secret(api, session, device_id, access)
         verify_credential_session(api, session, payload)
         try:
             values = service.get_access_credentials(dtype=device_type, device_id=device_id, access=access)
@@ -5248,6 +5377,7 @@ def _register_devices_routes(app: FastAPI, get_services, require_session, requir
         row, fields, actions, service = _access_credential_context(api, device_type, device_id)
         verify_credential_session(api, session, payload)
         _require_device_access_active(access, row, fields, actions)
+        _require_access_secret(api, session, device_id, access)
         try:
             existing = service.get_access_credentials(dtype=device_type, device_id=device_id, access=access)
             if existing["login"] or existing["password"]:
@@ -7921,9 +8051,17 @@ def _register_admin_routes(app: FastAPI, get_services, require_session) -> None:
         services = list(api.logs.list_custom_services() or [])
         can_view_devices = inventory_permission("credentials_view")
         devices = list(api.model.list_devices() or []) if can_view_devices else []
+        from monitoring.services.ssh_policies import protected_access
+        restricted = _restricted_device_secrets(api, session) if devices else set()
+
+        def visible_credentials(dtype, device_id, access):
+            if protected_access(restricted, device_id, access):
+                return {}
+            return api.model._device_service.get_access_credentials(dtype=dtype, device_id=device_id, access=access)
+
         return build_password_inventory(
             devices=devices, custom_services=services, can_view_devices=can_view_devices, can_manage_devices=inventory_permission("credentials_manage"), can_view=can_view, can_manage=can_manage,
-            device_credentials=lambda dtype, device_id, access: api.model._device_service.get_access_credentials(dtype=dtype, device_id=device_id, access=access),
+            device_credentials=visible_credentials,
             custom_records=lambda code: api.logs.list_custom_service_records(service_code=code),
             custom_password_exists=lambda code, record_id: bool(_custom_service_record_password(code, record_id)),
         )
