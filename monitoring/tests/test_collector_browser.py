@@ -98,7 +98,8 @@ def test_shared_forms(browser_loop):
                 {script:options.body} : ["/collectors/profiles","/collectors/settings","/collectors/assignments","/collectors/credentials","/collectors/device_mode"].includes(path) ?
                 (writes.push(JSON.parse(options.body)),{revision:2}) : path.endsWith("/cycle") ? (window.cycleRequest=JSON.parse(options.body),{ok:1,error:0,skipped:0}) :
                 path.endsWith("/schedule") ? {revision:1,paused:false,schedule:{targets:1,last_cycle:100,next_cycle:115,next_collection:160}} :
-                path.endsWith("/catalog") ? {types:[{code:"switch",label:"Switch",systems:["Synology DSM","Linux"]}], devices:[{module:"switch",type:"Synology DSM",id:"x",ip:"192.0.2.1",name:"Syno-Info"}]} : path.endsWith("/supervision")?{items:[{code:"fixture",name:"Syno-Info",outcome:"success",started:42}]}: path.endsWith("/probe")?{quality:"ok"}: path.includes("runs") ?
+                path.endsWith("/catalog") ? {revision:1,agent_scripts:{rule1:{system:"proxmox",credential_id:"vault"}},types:[{code:"switch",label:"Switch",systems:["Synology DSM","Linux"]}], devices:[{module:"switch",type:"Synology DSM",id:"x",ip:"192.0.2.1",name:"Syno-Info"}]} : path.endsWith("/supervision")?{items:[{code:"fixture",name:"Syno-Info",outcome:"success",started:42}]}: path.endsWith("/probe")?(JSON.parse(options.body).approve_certificate==="AB:CD"?{quality:"ok",revision:2}:
+                {quality:"tls_untrusted",certificate:{name:"pve.test",expires:"2030-01-01",fingerprint:"AB:CD"},revision:1}): path.includes("runs") ?
                 {summary:{success:{count:1,average_ms:10}},runs:[{code:"fixture",started:1,duration_ms:10,outcome:"success"}]} :
                 path.includes("history") ? [3,2,1].map(n=>({observed_at:n,values:[
                     {attempt:n,value:n,field:"Ink",quality:n===2?"timeout":"ok"}]})) :
@@ -106,8 +107,8 @@ def test_shared_forms(browser_loop):
                 {b:{label:"Test",metrics:{disk:{label:"Disque",kind:"table",oid:"1.3.6.1.4.1.6574.2.1.1.2"}},
                 values:window.failed?[{quality:"auth_error"},{quality:"auth_error"}]:[
                     {field:"Ink",quality:"ok",value:"<img src=x>"},{metric:"disk",instance:"1",quality:"ok",value:"SSD"}]}} :
-                {revision:1,privileged:!window.readOnly,profiles:Array.from({length:7},(_,i)=>({code:i?"other"+i:"saved",label:i?"other"+i:"saved",metrics:i===1?[{kind:"table"}]:[]})),
-                os_rules:[{module:"switch",os_name:"Synology DSM",profile_id:"saved",credential_id:"vault",enabled:true}],bindings:[{code:"fixture",module:"switch",record_id:"x",source:"device",os_name:"Synology DSM",enabled:true,approved_ip:"192.0.2.1",profile_id:"saved",mappings:{},modes:{}}],account_codes:["vault"],credentials:["vault","legacy"],templates:[{code:"p",label:"P",metrics:[]},{code:"synology_dsm",label:"Synology DSM",history:false,metrics:[{key:"cpu",oid:"1.3.6.1",label:"CPU",policy:"performance"}]}]};
+                {revision:1,privileged:!window.readOnly,switch_models:{"6000":"Aruba CX 6000"},profiles:Array.from({length:7},(_,i)=>({protocol:"snmp",detect_switch:!i,code:i?"other"+i:"saved",label:i?"other"+i:"saved",metrics:i===1?[{kind:"table"}]:[]})),
+                os_rules:[{module:"switch",os_name:"Synology DSM",profile_id:"saved",credential_id:"vault",enabled:true},{module:"server",os_name:"ProxmoxVE",profile_id:"other2",credential_id:"vault",enabled:true}],bindings:[{code:"fixture",module:"switch",record_id:"x",source:"device",os_name:"Synology DSM",enabled:true,approved_ip:"192.0.2.1",profile_id:"saved",mappings:{},modes:{}}],account_codes:["vault"],credentials:["vault","legacy"],templates:[{code:"p",label:"P",metrics:[]},{code:"proxmox_api",protocol:"proxmox",port:8006,label:"Proxmox VE",device_type:"Hyperviseur",description:"Supervision des hyperviseurs Proxmox VE",metrics:[{key:"cpu",label:"Processeur",kind:"table",unit:"%"}]},{code:"synology_dsm",label:"Synology DSM",history:false,metrics:[{key:"cpu",oid:"1.3.6.1",label:"CPU",policy:"performance"}]}]};
             await NMPCollectors.mount({root,requestJson});
         }""")
         page.set_default_timeout(4000)
@@ -161,6 +162,16 @@ def test_shared_forms(browser_loop):
         page.fill("#snmp-search", "saved")
         page.click("[name=add]")
         assert not page.locator("[name=code]").count()
+        page.select_option("[name=item]", "template:proxmox_api")
+        assert "HTTPS" in page.input_value("[name=protocol_display]",timeout=3000)
+        assert page.input_value("[name=label]")=="Proxmox VE"
+        assert page.input_value("[name=device_type]")=="Hyperviseur"
+        assert page.input_value("[name=description]")=="Supervision des hyperviseurs Proxmox VE"
+        assert not page.locator("#add-metric").count()
+        page.select_option("[name=item]", "inherit:saved")
+        assert page.input_value("[name=parent_display]",timeout=3000)=="saved"
+        page.select_option("[name=switch_family]", "6000")
+        assert page.locator("#add-metric").count()==1
         page.select_option("[name=item]", "template:synology_dsm")
         page.click("[name=applyTiming]")
         page.click("[data-itops-confirm-ok]")
@@ -278,9 +289,14 @@ def test_shared_forms(browser_loop):
         page.click("[name=navigate][value=profiles]")
         page.click("[name=settings]")
         page.click("[name=navigate][value=assignments]")
-        page.click("[name=agentScript]")
-        page.select_option("[name=system]", "proxmox")
-        page.select_option("[name=credential_id]", "vault")
+        assert not page.locator("[name=agentScript]").count()
+        icon=page.locator('[data-tree-action="agentScript"]')
+        icon.wait_for(timeout=4000)
+        assert icon.count()==1
+        icon.click()
+        assert page.input_value("[name=system]")=="Proxmox VE"
+        assert not page.locator("[name=system]").is_editable()
+        assert not page.locator("[name=account]").is_editable()
         page.fill("[name=source_ip]", "192.0.2.7")
         with page.expect_download(timeout=5000) as pending:
             page.get_by_text("Télécharger le script", exact=True).click()
@@ -290,7 +306,7 @@ def test_shared_forms(browser_loop):
 
         params = json.loads(download.path().read_text(encoding="utf-8"))
         assert params["source_ip"] == "192.0.2.7"
-        assert params["system"] == "proxmox" and params["credential_id"] == "vault"
+        assert params["assignment"]=="rule1" and "credential_id" not in params
         page.click("[name=add]")
         page.select_option("[name=scope]", "device")
         assert page.locator("[name=record_id]").count() == 1
@@ -311,12 +327,14 @@ def test_shared_forms(browser_loop):
         page.get_by_role("button", name="Modifier", exact=True).first.click()
         assert page.input_value("[name=profile_id]") == "saved"
         page.click("[name=probe]")
-        page.get_by_text("Connexion réussie", exact=False).wait_for()
+        page.get_by_text("AB:CD",exact=False).wait_for(timeout=4000)
+        page.click("[data-itops-confirm-ok]")
+        page.get_by_text("Connexion réussie", exact=False).wait_for(timeout=4000)
         page.get_by_text("Enregistrer l’affectation", exact=True).click()
         page.get_by_role("button", name="Confirmer", exact=True).click()
         page.wait_for_function("writes.length===4")
         assert page.evaluate(
-            "writes.at(-1).revision===1 && writes.at(-1).value.credential_id==='vault'"
+            "writes.at(-1).revision===2 && writes.at(-1).value.credential_id==='vault'"
         )
         assert page.evaluate("writes.at(-1).value.os_name") == "Synology DSM"
         page.get_by_role("button", name="Fermer la notification").click()
@@ -418,6 +436,7 @@ def test_shared_forms(browser_loop):
             window.identityWrites=[];
             window.requestJson=async(path,options)=>options?.method==="PUT" ?
                 identityWrites.push(JSON.parse(options.body)) :
+                path.endsWith("/catalog")?{hypervisors:["host"],token_candidates:{shared:["server:host","lab:two"]},devices:[{module:"lab",id:"two",name:"Other",ip:"192.0.2.4"},{module:"server",type:"ProxmoxVE",id:"host",name:"PVE",ip:"192.0.2.3"}]}:
                 {revision:3,version:"v3",code:"v",username:"fixture",auth_protocol:"sha1"};
             window.revealSnmpSecret=(code,field)=>window.lastReveal=[code,field];
             root.innerHTML='<form><itops-technical-identity data-record="id" data-edit="true"></itops-technical-identity>'+
@@ -432,6 +451,18 @@ def test_shared_forms(browser_loop):
         assert page.evaluate("identity.prepare()") is None
         page.locator("[data-snmp-reveal=privacy]").click(timeout=3000)
         assert page.evaluate("lastReveal") == ["v", "privacy"]
+        page.select_option("[name=credential_type]", "proxmox")
+        page.select_option("[name=snmp_device_id]", "host",timeout=3000)
+        page.check("[name=multi_token]",timeout=3000)
+        page.fill("[name=snmp_username]","test@pve!read")
+        assert not page.locator("[name=add_token]").count()
+        page.evaluate("()=>{identity.prepare().then(save=>save())}")
+        page.click("[data-itops-confirm-ok]",timeout=3000)
+        page.wait_for_function("identityWrites.length===1",timeout=3000)
+        assert page.evaluate("identityWrites.pop().value")=={"version":"proxmox","username":"test@pve!read","multi_token":True,"tokens":{},"remove_ids":[]}
+        page.uncheck("[name=multi_token]")
+        assert page.locator("[name=snmp_auth]").count()==1
+        assert not page.locator("[name=snmp_privacy],[name=snmp_auth_protocol]").count()
         page.select_option("[name=credential_type]", "standard")
         assert page.locator("[name=record_credential_login]").is_visible()
         assert not page.locator("[name=snmp_auth]").count()
@@ -444,6 +475,28 @@ def test_shared_forms(browser_loop):
             "version": "v2c",
             "community": "fixture-v2",
         }
+        page.evaluate("""async()=>{
+            const previous=window.requestJson;
+            window.requestJson=async(path,options)=>path.endsWith("/identity")?
+                {revision:4,version:"api_token",username:"test@pve!read",code:"shared",multi_token:true,device_ids:["server:host"]}:
+                previous(path,options);
+            await identity.load();
+            await identity.targets;
+        }""")
+        assert page.input_value("[name=credential_type]")=="api_token"
+        assert page.evaluate("identity.prepare()") is None
+        page.locator("[data-token-list] [data-tree-action=reveal]").click(timeout=3000)
+        assert page.evaluate("lastReveal")==["shared","token-server:host"]
+        page.click("[name=add_token]",timeout=3000)
+        assert page.locator("[name=token_target] option").count()==1
+        assert page.input_value("[name=token_target]")=="lab:two"
+        page.fill("[name=token_secret]","test-fixture")
+        page.click("[name=confirm_token]")
+        assert not page.locator("[name=add_token]").count()
+        assert "test-fixture" not in page.locator("[data-token-list]").inner_text()
+        page.locator("[data-token-list] [data-tree-action=delete]").last.click(timeout=3000)
+        page.click("[data-itops-confirm-ok]",timeout=3000)
+        page.locator("[name=add_token]").wait_for(timeout=3000)
         page.evaluate("""async()=>{
             window.requestJson=async(path,options)=>options?.method==="PUT" ?
                 identityWrites.push({path,...JSON.parse(options.body)}) : {revision:4,version:"standard"};
@@ -633,6 +686,26 @@ def test_shared_forms(browser_loop):
         }""")
         assert "Consultation des mesures enregistrées" in panel.inner_text()
         assert not panel.locator("[name=reload]").count()
+        panel.locator("[name=dismiss]").click()
+        page.evaluate("""async()=> {
+            state.sessionSubject="sa";
+            window.requestJson=async(path)=>path.endsWith("/history")?[2,1].map(t=>({observed_at:t,
+                values:[{metric:"cpu",instance:"pve",attempt:t,value:t,quality:"ok",unit:"%"}]})):
+                ({b:{label:"Proxmox",refresh_due:false,protocol:"proxmox",metrics:{
+                cpu:{label:"CPU",category:"Nœuds",kind:"table"},uptime:{label:"Durée",category:"Nœuds",kind:"table"},
+                guest_status:{label:"État",category:"VM et LXC",kind:"table"}},
+                values:[{metric:"cpu",instance:"pve",quality:"ok",unit:"%",value:25},
+                {metric:"uptime",instance:"pve",quality:"ok",unit:"s",value:90000},
+                {metric:"guest_status",instance:"qemu/101",quality:"ok",value:"running"}]}});
+            await NMPCollectors.details({device_type:"switch",id:"x"});
+        }""")
+        assert "1 j 1 h" in panel.inner_text()
+        panel.locator("[name=expand]").click(timeout=3000)
+        panel.locator("[data-charts] .shared-measure-series").wait_for(timeout=3000)
+        panel.locator(".snmp-kpi-link").last.click(timeout=3000)
+        assert "qemu/101" in panel.inner_text()
+        panel.locator("[name=expand]").click(timeout=3000)
+        assert panel.locator("[name=reload]").is_visible()
         panel.locator("[name=dismiss]").click(timeout=3000)
         assert not errors
         browser.close()

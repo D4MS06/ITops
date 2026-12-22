@@ -10,7 +10,7 @@ Lire ce fichier pour orienter une intervention, puis consulter uniquement les do
 - [modules/monitoring.md](modules/monitoring.md) - inventaire reseau, supervision et configurations. A lire pour Monitoring ou Equipements reseau.
 - [modules/no_code.md](modules/no_code.md) - services dynamiques, relations et import/export. A lire pour les modules no-code et annuaires.
 - [modules/attachments.md](modules/attachments.md) - contrat actuel des documents lies et extension projetee des pieces jointes no-code.
-- [modules/collector_snmp.md](modules/collector_snmp.md) - collecteur SNMP en développement, état de recette et limites.
+- [modules/collector_snmp.md](modules/collector_snmp.md) - collecte multiprotocole SNMP et Proxmox VE, état de recette et limites.
 - [modules/cartographie_3d.md](modules/cartographie_3d.md) - Cesium, GPS, GeoJSON, fonds IGN locaux et legende partages ; apercu et heritage des couleurs configurables ; relief, batiments 3D et carte generale restant a implementer. Reutilisation CTM ulterieure.
 - [caddy_reverse_proxy.md](caddy_reverse_proxy.md) - exploitation du reverse proxy Caddy. A lire pour un deploiement HTTPS.
 

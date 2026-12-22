@@ -4,6 +4,38 @@ import ipaddress
 import re
 
 
+AGENT_VIEWS = (
+    "1.3.6.1.2.1.1",
+    "1.3.6.1.2.1.2",
+    "1.3.6.1.2.1.25.1",
+    "1.3.6.1.2.1.25.2",
+    "1.3.6.1.2.1.25.3.3",
+    "1.3.6.1.4.1.2021.4",
+    "1.3.6.1.4.1.2021.11",
+)
+
+
+def agent_system(os_name):
+    name = os_name.strip().casefold().replace(" ", "")
+    if name in {"proxmox", "proxmoxve"}:
+        return "proxmox"
+    if name in {"linux", "debian", "ubuntu", "ubuntuserver"}:
+        return "linux"
+    return None
+
+
+def supports_agent(profile):
+    return (
+        profile.protocol == "snmp"
+        and not profile.detect_switch
+        and all(
+            any(m.oid.startswith(root + ".") for root in AGENT_VIEWS)
+            for m in profile.metrics
+            if m.enabled
+        )
+    )
+
+
 def generate_script(system, source_ip, username, protocol):
     if system not in ("linux", "proxmox") or protocol not in (None, "sha1", "sha256"):
         raise ValueError
@@ -24,7 +56,11 @@ def generate_script(system, source_ip, username, protocol):
         }
     return {
         "script": (
-            _SCRIPT.replace("@SOURCE@", str(addr))
+            _SCRIPT.replace(
+                "@VIEWS@",
+                "\n".join("view itops included ." + oid for oid in AGENT_VIEWS),
+            )
+            .replace("@SOURCE@", str(addr))
             .replace("@SYSTEM@", system)
             .replace("@AUTH@", "SHA" if protocol == "sha1" else "SHA-256")
             .replace("@USER@", username)
@@ -115,13 +151,7 @@ chmod 755 "$drop"
 chmod 644 "$drop/itops.conf"
 cat > "$conf" <<'CONF'
 agentAddress udp:0.0.0.0:161
-view itops included .1.3.6.1.2.1.1
-view itops included .1.3.6.1.2.1.2
-view itops included .1.3.6.1.2.1.25.1
-view itops included .1.3.6.1.2.1.25.2
-view itops included .1.3.6.1.2.1.25.3.3
-view itops included .1.3.6.1.4.1.2021.4
-view itops included .1.3.6.1.4.1.2021.11
+@VIEWS@
 rouser @USER@ priv -V itops
 CONF
 printf '\nincludeFile %s/create.conf\n' "$work" >> "$db"

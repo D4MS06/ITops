@@ -2443,7 +2443,7 @@ function topMenuDefinitions({moduleContext = null} = {}) {
             disabled: !canManageRoles && !canConfigureSnmp,
             items: [
                 ...(canManageRoles ? [{ label: "Active Directory...", action: "menu:sync:active-directory" }] : []),
-                ...(canConfigureSnmp ? [{ label: "SNMP", action: "menu:sync:snmp" }] : []),
+                ...(canConfigureSnmp ? [{ label: "Collecte", action: "menu:sync:snmp" }] : []),
             ],
         },
         {
@@ -9458,7 +9458,7 @@ window.addEventListener("message", (event) => {
     }
     const action = match[2];
     if (action === "snmp-assignments") {
-        openConfigurationWorkspace("Synchronisation · SNMP",window.NMPCollectors.mount,{initial:"assignments"}).catch(window.NMPSharedUi.dialogs.reportActionError);
+        openConfigurationWorkspace("Synchronisation · Collecte",window.NMPCollectors.mount,{initial:"assignments"}).catch(window.NMPSharedUi.dialogs.reportActionError);
         return;
     }
     if (action === "error") {
@@ -27635,7 +27635,7 @@ async function handleNoCodeModalSubmit(form) {
                 try { await saveIdentity(savedRecordId); }
                 catch(error) {
                     if(editor.mode==="create" && savedRecordId) openNoCodeRecordEditor(savedRecord);
-                    throw Error("Fiche enregistrée, identifiants SNMP inchangés. "+error.message);
+                    throw Error("Fiche enregistrée, identifiants de collecte inchangés. "+error.message);
                 }
             }
             let relationResult = { created: 0, deleted: 0 };
@@ -28047,7 +28047,7 @@ topMenuPanel.addEventListener("click", async (event) => {
             return;
         }
         if (action === "menu:sync:snmp") {
-            await openConfigurationWorkspace("Synchronisation · SNMP", window.NMPCollectors.mount);
+            await openConfigurationWorkspace("Synchronisation · Collecte", window.NMPCollectors.mount);
             return;
         }
         if (action === "menu:sync:active-directory") {

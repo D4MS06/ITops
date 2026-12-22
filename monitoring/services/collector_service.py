@@ -5,11 +5,13 @@ import hashlib
 import json
 import ipaddress
 import logging
+import re
 import time
 import uuid
 from typing import Annotated, Literal
 
-from pydantic import Field, model_validator
+from pydantic import Field, PrivateAttr, model_validator
+from monitoring.services import collector_tls
 
 from monitoring.config.settings import _secrets_store
 from monitoring.config.settings_secrets import (
@@ -18,14 +20,15 @@ from monitoring.config.settings_secrets import (
 )
 from monitoring.config.secrets_vault import default_secrets_directory
 from monitoring.services.module_views import tile_config
-from monitoring.services.snmp_collector import (
+from monitoring.services.collector_models import (
     Contract,
     Metric,
     Overrides,
     Profile,
     destination,
-    poll,
 )
+from monitoring.services.snmp_collector import poll
+from monitoring.services.collector_protocols import IDENTITY, proxmox
 from monitoring.storage.collector_store import (
     CollectorStore,
     collector_assignment,
@@ -37,15 +40,68 @@ from monitoring.services.automation_engine import threshold_transition
 Code = Annotated[str, Field(pattern=r"^[a-zA-Z0-9_-]{1,64}$")]
 
 
+def proxmox_server(module, row):
+    from monitoring.services.snmp_agent import agent_system
+
+    return (
+        module == "server"
+        and agent_system(row.get("type") or row.get("device_subtype") or "")
+        == "proxmox"
+    )
+
+
+# Connector capability -> accepted vault identity. Legacy individual accounts
+# retain their own selection policy, separate from shared assignment resolution.
+def validate_proxmox_token(username, secret=None):
+    if not re.fullmatch(
+        r"[a-zA-Z0-9._-]+@[a-zA-Z0-9._-]+![a-zA-Z0-9._-]+", username
+    ) or (secret is not None and not re.fullmatch(r"[a-zA-Z0-9_-]{8,255}", secret)):
+        raise ValueError("Jeton Proxmox invalide")
+
+
+TOKEN_PROTOCOLS = {"proxmox": validate_proxmox_token}
+
+
+def require_token_protocol(profile, username, secret=None):
+    validate = TOKEN_PROTOCOLS.get(profile.protocol)
+    if not validate:
+        raise ValueError("Profil incompatible avec un jeton API")
+    validate(username, secret)
+
+
+def device_key(module, rid):
+    return f"{module}:{rid}"
+
+
+class TokenHeader(Contract):
+    code: Code
+    version: str
+    username: str = Field(min_length=1, max_length=128)
+    networks: list[str] = Field(default_factory=list)
+    auth_protocol: None = None
+
+    def require_protocol(self, profile):
+        require_token_protocol(profile, self.username)
+
+
 class Access(Contract):
+    _trusted_certificate: str | None = PrivateAttr(default=None)
     code: Code
     networks: list[str] = Field(default_factory=list, max_length=32)
-    version: Literal["v3", "v2c"] = "v3"
+    version: Literal["v3", "v2c", "proxmox", "api_token"] = "v3"
     auth_protocol: Literal["sha256", "sha1"] | None = None
-    username: str = Field(default="", max_length=32)
+    username: str = Field(default="", max_length=128)
     auth: str = Field(default="", max_length=255, repr=False)
     privacy: str = Field(default="", max_length=255, repr=False)
     community: str = Field(default="", max_length=255, repr=False)
+
+    def require_protocol(self, profile):
+        if self.version == "api_token":
+            return require_token_protocol(profile, self.username, self.auth)
+        if profile is None or profile.protocol != (
+            "proxmox" if self.version == "proxmox" else "snmp"
+        ):
+            raise ValueError("Compte incompatible avec le protocole du profil")
 
     def approved_destination(self, approved_ip):
         # Without a CIDR filter, scope this read to the single approved host.
@@ -56,9 +112,21 @@ class Access(Contract):
         for network in self.networks:
             if ipaddress.ip_network(network).prefixlen == 0:
                 raise ValueError
-        if self.version == "v3":
+        if self.version in ("api_token", "proxmox"):
+            if (
+                not self.auth.strip()
+                or not self.username.strip()
+                or self.auth_protocol
+                or self.privacy
+                or self.community
+            ):
+                raise ValueError("Jeton invalide")
+            if self.version == "proxmox":
+                validate_proxmox_token(self.username, self.auth)
+        elif self.version == "v3":
             if (
                 not self.username.strip()
+                or len(self.username) > 32
                 or min(len(self.auth), len(self.privacy)) < 8
                 or self.community
             ):
@@ -209,7 +277,55 @@ class Defaults(Overrides):
     retention_days: int = Field(default=30, ge=1, le=365)
 
 
+class DeviceTokens(Contract):
+    """One vault reference per equipment. Only references belong in configuration."""
+
+    refs: dict[str, str] = Field(default_factory=dict, max_length=500)
+
+    @model_validator(mode="before")
+    @classmethod
+    def migrate(cls, raw):
+        if (
+            isinstance(raw, dict)
+            and "module" in raw
+            and isinstance(raw.get("refs"), dict)
+        ):
+            raw = dict(raw)
+            module = raw.pop("module")
+            raw["refs"] = {
+                device_key(module, rid): ref for rid, ref in raw["refs"].items()
+            }
+        return raw
+
+    @model_validator(mode="after")
+    def check_refs(self):
+        if (
+            any(
+                not key.partition(":")[0] or not key.partition(":")[2]
+                for key in self.refs
+            )
+            or len(set(self.refs.values())) != len(self.refs)
+            or not all(self.refs.values())
+        ):
+            raise ValueError("Jetons invalides")
+        return self
+
+
 class Configuration(Contract):
+    trusted_certificates: list[collector_tls.TrustedCertificate] = Field(
+        default_factory=list, max_length=500
+    )
+
+    def trusted_certificate(self, module, record_id, ip):
+        return next(
+            (
+                t.pem
+                for t in self.trusted_certificates
+                if (t.module, t.record_id, t.ip) == (module, record_id, ip)
+            ),
+            None,
+        )
+
     defaults: Defaults = Field(default_factory=Defaults)
     synology_initialized: bool = False
     disabled_devices: dict[Code, list[str]] = Field(default_factory=dict)
@@ -260,15 +376,63 @@ class Configuration(Contract):
             None,
         )
 
+    def resolved_profile(self, code, *, automatic=True):
+        profiles = {p.code: p for p in self.profiles}
+        chain = []
+        if not code:
+            raise ValueError("Profil absent")
+        while code:
+            if (
+                code not in profiles
+                or len(chain) >= 8
+                or any(p.code == code for p in chain)
+            ):
+                raise ValueError("Profil parent absent, cycle ou plus de huit niveaux")
+            current = profiles[code]
+            if chain and (
+                current.protocol != chain[0].protocol or current.switch_family
+            ):
+                raise ValueError("Parent incompatible")
+            chain.append(current)
+            code = current.parent_code
+        profile = chain[0]
+        if profile.switch_family and not chain[1].detect_switch:
+            raise ValueError("Le parent doit reconnaître les switchs")
+        metrics = {}
+        inherited = {}
+        for level in reversed(chain):
+            for m in level.metrics:
+                if level.switch_family and m.key in metrics:
+                    raise ValueError(
+                        "Une extension automatique exige des clés distinctes"
+                    )
+                metrics[m.key] = m
+            for key in ("interval_s", "history", "port", "timeout_s", "retries"):
+                if getattr(level, key) is not None:
+                    inherited[key] = getattr(level, key)
+        if automatic and profile.detect_switch:
+            for child in self.profiles:
+                if child.parent_code != profile.code or not child.switch_family:
+                    continue
+                for m in child.metrics:
+                    if m.key in metrics:
+                        raise ValueError("Clé déjà utilisée dans le profil automatique")
+                    item = m.model_copy()
+                    item._family = child.switch_family
+                    metrics[m.key] = item
+        if not profile.parent_code and len(metrics) == len(profile.metrics):
+            return profile
+        return Profile.model_validate(
+            {**profile.model_dump(), **inherited, "metrics": list(metrics.values())}
+        )
+
     def effective(self, b):
         rule = self.os_rule(b.module, b.os_name) if b.os_name else None
         if b.os_name and (
             not rule or b.source != "device" or rule.profile_id != b.profile_id
         ):
             raise ValueError("Affectation OS invalide")
-        profile = next((p for p in self.profiles if p.code == b.profile_id), None)
-        if profile is None:
-            raise ValueError("Profil de collecte introuvable")
+        profile = self.resolved_profile(b.profile_id)
         values = {
             key: next(
                 (
@@ -285,6 +449,13 @@ class Configuration(Contract):
             )
             for key in Overrides.model_fields
         }
+        if profile.protocol in TOKEN_PROTOCOLS:
+            selected = b.credential_id or getattr(rule, "credential_id", None)
+            values["credential_id"] = (
+                self.token_for(b.module, b.record_id, selected)
+                if b.source == "device"
+                else None
+            )
         if not values["credential_id"]:
             raise ValueError("Identifiants manquants")
 
@@ -316,12 +487,56 @@ class Configuration(Contract):
     credential_labels: dict[Code, str] = Field(default_factory=dict)
     credentials: dict[Code, str] = Field(default_factory=dict)
     technical_accounts: dict[Code, str] = Field(default_factory=dict)
+    token_sets: dict[Code, DeviceTokens] = Field(default_factory=dict)
+    proxmox_targets: dict[Code, str] = Field(default_factory=dict)
     paused: bool = True
+
+    def token_for(self, module, rid, selected=None):
+        if selected in self.token_sets:
+            return (
+                selected
+                if device_key(module, rid) in self.token_sets[selected].refs
+                else None
+            )
+        if module == "server":
+            return next(
+                (
+                    code
+                    for code, target in self.proxmox_targets.items()
+                    if target == rid and selected in (None, code)
+                ),
+                None,
+            )
+
+    def access_ref(self, code, module, rid):
+        group = self.token_sets.get(code)
+        if group is None:
+            return self.credentials[code]
+        return group.refs[device_key(module, rid)]
 
     @model_validator(mode="after")
     def validate_references(self):
+        occupied = {device_key("server", rid) for rid in self.proxmox_targets.values()}
+        used = set(self.credentials.values())
+        for code, group in self.token_sets.items():
+            if (
+                code not in self.technical_accounts
+                or code in self.proxmox_targets
+                or code not in self.credentials
+                or (group.refs and self.credentials[code] not in group.refs.values())
+            ):
+                raise ValueError("Compte multi-jetons invalide")
+            for rid, ref in group.refs.items():
+                key = rid
+                if key in occupied or (ref in used and ref != self.credentials[code]):
+                    raise ValueError("Jeton déjà associé")
+                occupied.add(key)
+                used.add(ref)
         if (
-            self.technical_accounts.keys() - self.credentials.keys()
+            self.proxmox_targets.keys() - self.technical_accounts.keys()
+            or len(set(self.proxmox_targets.values())) != len(self.proxmox_targets)
+            or not all(self.proxmox_targets.values())
+            or self.technical_accounts.keys() - self.credentials.keys()
             or len(set(self.technical_accounts.values()))
             != len(self.technical_accounts)
             or not all(self.technical_accounts.values())
@@ -332,6 +547,12 @@ class Configuration(Contract):
             {b.code for b in self.bindings}
         ) != len(self.bindings):
             raise ValueError
+        variants = [
+            (p.parent_code, p.switch_family) for p in self.profiles if p.switch_family
+        ]
+        if len(set(variants)) != len(variants):
+            raise ValueError("Une seule extension par modèle")
+        profiles = {code: self.resolved_profile(code) for code in profiles}
         seen = set()
         for rule in self.os_rules:
             key = rule.target
@@ -366,7 +587,9 @@ class Configuration(Contract):
                 or self.effective(b)[0].credential_id not in self.credentials
             ):
                 raise ValueError
-            if b.mappings.keys() - {m.key for m in profiles[b.profile_id].metrics}:
+            if b.mappings.keys() - {
+                m.key for m in profiles[b.profile_id].metrics if not m._family
+            }:
                 raise ValueError
             if len(set(b.mappings.values())) != len(b.mappings):
                 raise ValueError
@@ -435,7 +658,7 @@ class Collector:
         self.secrets = _secrets_store(
             vault=vault, legacy=False, vault_directory=default_secrets_directory()
         )
-        self.driver = driver
+        self.drivers = {"snmp": driver, "proxmox": proxmox}
         self.write = write
         self.device_reader = device_reader
         self.inflight = {}
@@ -450,6 +673,10 @@ class Collector:
         self.manual_requests = {}
         self._cached_snapshot = None
         self._projection = None
+
+    @property
+    def driver(self):
+        return self.drivers["snmp"]
 
     def is_admin(self, subject):
         return subject.lower() == "sa" or self.logs.subject_has_auth_role(
@@ -501,8 +728,9 @@ class Collector:
     def validate_binding(self, b, cfg):
         if not b.enabled:
             return
-        b, _ = cfg.effective(b)
-        access = self._stored_access(cfg, b.credential_id)
+        b, profile = cfg.effective(b)
+        access = self._stored_access(cfg, b.credential_id, b.module, b.record_id)
+        access.require_protocol(profile)
         if access.approved_destination(b.approved_ip) != b.approved_ip:
             raise ValueError
         targets = {b.mappings[k] for k, mode in b.modes.items() if mode != "dynamic"}
@@ -558,6 +786,26 @@ class Collector:
             default=None,
         )
 
+    def token_candidates(self, cfg, devices):
+        """Use the same precedence, address approval and exceptions as projection."""
+        result = {}
+        occupied = {
+            key: code for code, group in cfg.token_sets.items() for key in group.refs
+        }
+        projected = self.project(cfg, devices, include_pending=True)
+        for binding in projected.bindings:
+            if (
+                not isinstance(binding, AppliedBinding)
+                or not binding.enabled
+                or cfg.excluded(binding)
+            ):
+                continue
+            code = binding.credential_id
+            key = device_key(binding.module, binding.record_id)
+            if code in cfg.token_sets and occupied.get(key, code) == code:
+                result.setdefault(code, []).append(key)
+        return result
+
     def runtime_snapshot(self, *, refresh=False):
         cfg, revision = self.snapshot()
         if not any(r.owner for r in cfg.os_rules):
@@ -570,8 +818,9 @@ class Collector:
         self._projection = (cfg, projected)
         return projected, revision
 
-    def project(self, cfg, devices):
+    def project(self, cfg, devices, *, include_pending=False):
         bindings = []
+        api_profiles = {p.code for p in cfg.profiles if p.protocol in TOKEN_PROTOCOLS}
         manual = set()
         inherited = {}
         for b in cfg.bindings:
@@ -617,6 +866,16 @@ class Collector:
                 if rule.scope == "os"
                 else {k: getattr(rule, k) for k in Overrides.model_fields}
             )
+            if rule.profile_id in api_profiles:
+                if rule.credential_id in cfg.token_sets:
+                    token = rule.credential_id
+                    if not include_pending and not cfg.token_for(module, rid, token):
+                        continue
+                else:
+                    token = cfg.token_for(module, rid)
+                    if not token or not proxmox_server(module, row):
+                        continue
+                overrides["credential_id"] = token
             bindings.append(
                 AppliedBinding(
                     source="device",
@@ -635,14 +894,99 @@ class Collector:
             )
         return cfg.model_copy(update={"bindings": bindings})
 
-    def assignment_catalog(self, actor):
+    def assignment_catalog(self, actor, *, scripts=False):
         if not self.is_admin(actor) or not self.permits_source(
             actor, "device", "", "read"
         ):
             raise PermissionError
-        return dict(
+        catalog = dict(
             types=self.store.device_types(), devices=self.store.device_inventory()
         )
+        if scripts:
+            cfg, revision = self.snapshot()
+            catalog.update(
+                revision=revision,
+                proxmox_targets=cfg.proxmox_targets,
+                token_sets={k: list(group.refs) for k, group in cfg.token_sets.items()},
+                token_candidates=self.token_candidates(cfg, catalog["devices"]),
+                token_protocols=list(TOKEN_PROTOCOLS),
+                hypervisors=[
+                    d["id"]
+                    for d in catalog["devices"]
+                    if proxmox_server(d["module"], d)
+                ],
+                agent_scripts=self.agent_targets(cfg, catalog["devices"]),
+            )
+        return catalog
+
+    def agent_targets(self, cfg, devices):
+        from monitoring.services.snmp_agent import agent_system, supports_agent
+
+        targets = {}
+        accounts = {}
+        servers = {str(d["id"]): d for d in devices if d["module"] == "server"}
+
+        def add(key, source, systems, credential):
+            if (
+                source.module != "server"
+                or not source.enabled
+                or len(systems) != 1
+                or None in systems
+            ):
+                return
+            if credential not in cfg.technical_accounts:
+                return
+            profile = cfg.resolved_profile(source.profile_id)
+            if (
+                source.port or profile.port or cfg.defaults.port
+            ) != 161 or not supports_agent(profile):
+                return
+            if credential not in accounts:
+                try:
+                    accounts[credential] = (
+                        self._stored_access(cfg, credential).version == "v3"
+                    )
+                except KeyError:
+                    accounts[credential] = False
+            if accounts[credential]:
+                targets[key] = dict(
+                    system=next(iter(systems)), credential_id=credential
+                )
+
+        for i, rule in enumerate(cfg.os_rules):
+            if rule.module != "server":
+                continue
+            systems = (
+                {agent_system(rule.os_name)}
+                if rule.scope == "os"
+                else {
+                    agent_system(d["type"])
+                    for ident, d in servers.items()
+                    if rule.matches("server", d)
+                    and (not rule.owner or rule.include_future or ident in rule.members)
+                }
+            )
+            add(
+                "rule" + str(i),
+                rule,
+                systems,
+                rule.credential_id or cfg.defaults.credential_id,
+            )
+        for binding in cfg.bindings:
+            if (
+                binding.source == "device"
+                and binding.module == "server"
+                and binding.record_id in servers
+                and not cfg.excluded(binding)
+            ):
+                effective, _ = cfg.effective(binding)
+                add(
+                    "binding" + binding.code,
+                    effective,
+                    {agent_system(servers[binding.record_id]["type"])},
+                    effective.credential_id,
+                )
+        return targets
 
     def _assignment(self, cfg, data, actor, remove):
         if (
@@ -691,9 +1035,18 @@ class Collector:
                     raise Conflict
                 cfg.bindings = [b for b in cfg.bindings if b not in affected]
             return
-        if not rule.credential_id:
-            raise ValueError
-        access = self._stored_access(cfg, rule.credential_id)
+        profile = cfg.resolved_profile(rule.profile_id)
+        access = None
+        if profile.protocol in TOKEN_PROTOCOLS:
+            if rule.credential_id:
+                if rule.credential_id not in cfg.token_sets:
+                    raise ValueError("Compte multi-jetons requis")
+                self._stored_access(cfg, rule.credential_id).require_protocol(profile)
+        else:
+            if not rule.credential_id:
+                raise ValueError
+            access = self._stored_access(cfg, rule.credential_id)
+            access.require_protocol(profile)
         catalog = self.assignment_catalog(actor)
         dtype = next(
             (item for item in catalog["types"] if item["code"] == rule.module), None
@@ -719,7 +1072,8 @@ class Collector:
             if rule.scope == "device":
                 if not rule.members:
                     raise ValueError
-                access.approved_destination(rule.members[rule.record_id])
+                if access:
+                    access.approved_destination(rule.members[rule.record_id])
         for b in cfg.bindings:
             if b.source != "device" or b.module != rule.module:
                 continue
@@ -757,9 +1111,13 @@ class Collector:
                 self.active_reads -= 1
                 self.slot_condition.notify_all()
 
-    async def _read_metrics(self, ip, settings, metrics):
+    async def _read_metrics(self, ip, settings, metrics, protocol="snmp"):
+        if (settings.get("version") in {"proxmox", "api_token"}) != (
+            protocol in TOKEN_PROTOCOLS
+        ):
+            raise ValueError
         try:
-            return await self.driver(ip, settings, metrics)
+            return await self.drivers[protocol](ip, settings, metrics)
         except Exception as exc:
             quality = "timeout" if isinstance(exc, TimeoutError) else "unavailable"
             return [dict(metric=m.key, quality=quality) for m in metrics]
@@ -772,13 +1130,20 @@ class Collector:
         cfg, revision = self.snapshot()
         if data["revision"] != revision:
             raise Conflict
-        code = data["credential_id"]
+        if "assignment" in data:
+            catalog = self.assignment_catalog(actor)
+            target = self.agent_targets(cfg, catalog["devices"]).get(data["assignment"])
+            if not target:
+                raise Conflict
+        else:
+            target = data
+        code = target["credential_id"]
         self.technical_record(cfg.technical_accounts[code])
         access = self._stored_access(cfg, code)
         if access.version != "v3":
             return {"error": "Sélectionnez un compte technique SNMPv3."}
         return generate_script(
-            data["system"], data["source_ip"], access.username, access.auth_protocol
+            target["system"], data["source_ip"], access.username, access.auth_protocol
         )
 
     async def probe_assignment(self, data, actor):
@@ -794,48 +1159,137 @@ class Collector:
                 ),
                 None,
             )
-            cfg, _ = self.snapshot()
+            cfg, revision = self.snapshot()
             if (
                 not row
                 or row["ip"] != data["ip"]
                 or row["id"] in cfg.disabled_devices.get(row["module"], [])
             ):
                 raise Conflict
-            if data["credential_id"] in cfg.technical_accounts:
-                self.technical_record(cfg.technical_accounts[data["credential_id"]])
-            access = self._stored_access(cfg, data["credential_id"])
+            credential = data.get("credential_id")
+            if cfg.resolved_profile(data["profile_id"]).protocol in TOKEN_PROTOCOLS:
+                credential = cfg.token_for(
+                    row["module"],
+                    row["id"],
+                    credential,
+                )
+                if credential in cfg.token_sets:
+                    allowed = self.token_candidates(cfg, [row]).get(credential, [])
+                    if device_key(row["module"], row["id"]) not in allowed:
+                        raise Conflict
+                elif not credential or not proxmox_server(row["module"], row):
+                    raise ValueError("Jeton Proxmox manquant")
+            if credential in cfg.technical_accounts:
+                self.technical_record(cfg.technical_accounts[credential])
+            access = self._stored_access(cfg, credential, row["module"], row["id"])
             ip = access.approved_destination(row["ip"])
-            profile = next(
-                (p for p in cfg.profiles if p.code == data["profile_id"]), None
-            )
-            if not profile:
-                raise ValueError
-            return ip, dict(
-                access.model_dump(),
-                port=profile.port or cfg.defaults.port,
-                timeout_s=profile.timeout_s or cfg.defaults.timeout_s,
-                retries=0,
+            profile = cfg.resolved_profile(data["profile_id"])
+            access.require_protocol(profile)
+            return (
+                ip,
+                profile,
+                revision,
+                dict(
+                    access.model_dump(),
+                    trusted_certificate=cfg.trusted_certificate(
+                        row["module"], row["id"], ip
+                    )
+                    if profile.protocol == "proxmox"
+                    else None,
+                    port=profile.port or cfg.defaults.port,
+                    timeout_s=profile.timeout_s or cfg.defaults.timeout_s,
+                    retries=0,
+                ),
             )
 
         async with self.read_slot():
-            ip, settings = await asyncio.to_thread(prepare)
-            rows = await self._read_metrics(
-                ip,
-                settings,
-                [Metric(key="uptime", label="Uptime", oid="1.3.6.1.2.1.1.3.0")],
-            )
-        return {"quality": rows[0]["quality"] if rows else "unavailable"}
+            ip, profile, revision, settings = await asyncio.to_thread(prepare)
+            approval = data.get("approve_certificate")
+            if approval is not None:
+                if profile.protocol != "proxmox" or data.get("revision") != revision:
+                    raise Conflict
+                pem = await collector_tls.inspect_certificate(ip, settings["timeout_s"])
+                if approval != collector_tls.fingerprint(pem):
+                    raise Conflict
+                collector_tls.describe(pem)
+                latest_ip, _, latest, _ = await asyncio.to_thread(prepare)
+                if latest_ip != ip or latest != revision:
+                    raise Conflict
+                trust = collector_tls.TrustedCertificate(
+                    module=data["module"],
+                    record_id=data["record_id"],
+                    ip=ip,
+                    pem=pem,
+                    approved_by=actor,
+                    approved_at=time.time(),
+                )
+                revision = await asyncio.to_thread(
+                    self.change, "certificate", trust, revision, actor=actor
+                )
+                settings["trusted_certificate"] = pem
+            if profile.detect_switch:
+                metrics = [m for m in profile.metrics if m.key in IDENTITY]
+            elif profile.protocol == "snmp":
+                metrics = [
+                    Metric(key="uptime", label="Uptime", oid="1.3.6.1.2.1.1.3.0")
+                ]
+            else:
+                metrics = [next(m for m in profile.metrics if m.enabled)]
+            rows = await self._read_metrics(ip, settings, metrics, profile.protocol)
+            if (
+                not approval
+                and profile.protocol == "proxmox"
+                and rows
+                and rows[0]["quality"]
+                in {"tls_identity", "tls_untrusted", "tls_changed"}
+            ):
+                try:
+                    pem = await collector_tls.inspect_certificate(
+                        ip, settings["timeout_s"]
+                    )
+                    info = collector_tls.describe(pem)
+                except (OSError, ValueError, TimeoutError):
+                    return {"quality": rows[0]["quality"]}
+                previous = settings["trusted_certificate"]
+                if previous == pem:
+                    return {"quality": "tls_invalid"}
+                return dict(
+                    quality=rows[0]["quality"],
+                    certificate=info,
+                    revision=revision,
+                    previous=collector_tls.fingerprint(previous) if previous else None,
+                )
+        result = {"quality": rows[0]["quality"] if rows else "unavailable"}
+        if any(row["quality"] == "ok" for row in rows):
+            result["quality"] = "ok"
+        if profile.detect_switch:
+            result["model"] = next((r["model"] for r in rows if r.get("model")), None)
+        if approval:
+            result["revision"] = revision
+        return result
 
-    def _stored_access(self, cfg, code):
+    def _stored_access(self, cfg, code, module=None, rid=None):
         try:
-            access = Access.model_validate(
-                read_credential_fields(self.secrets, cfg.credentials[code])
+            model = (
+                TokenHeader
+                if module is None
+                and code in cfg.token_sets
+                and not cfg.token_sets[code].refs
+                else Access
+            )
+            access = model.model_validate(
+                read_credential_fields(
+                    self.secrets,
+                    cfg.access_ref(code, module, rid)
+                    if module is not None
+                    else cfg.credentials[code],
+                )
             )
             if access.code == code:
                 return access
         except (KeyError, ValueError):
             pass
-        raise KeyError("Accès SNMP indisponible")
+        raise KeyError("Accès de collecte indisponible")
 
     def technical_record(self, record_id):
         rows = self.logs.list_custom_service_records(
@@ -855,13 +1309,23 @@ class Collector:
             return dict(version="standard", revision=revision)
         access = self._stored_access(cfg, code)
         return dict(
-            version=access.version,
+            version="api_token" if code in cfg.token_sets else access.version,
             revision=revision,
             code=code,
             username=access.username,
             auth_protocol=access.auth_protocol or "sha256",
             restricted=bool(access.networks),
-            in_use=any(
+            multi_token=code in cfg.token_sets,
+            device_ids=list(cfg.token_sets[code].refs)
+            if code in cfg.token_sets
+            else [],
+            device_key=device_key("server", cfg.proxmox_targets[code])
+            if code in cfg.proxmox_targets
+            else "",
+            device_id=cfg.proxmox_targets.get(code, ""),
+            in_use=code in cfg.token_sets
+            or code in cfg.proxmox_targets
+            or any(
                 level.credential_id == code
                 for level in [cfg.defaults, *cfg.os_rules, *cfg.profiles, *cfg.bindings]
             ),
@@ -934,13 +1398,58 @@ class Collector:
             )
         if not isinstance(data, dict):
             raise ValueError
+        data = dict(data)
+        if data.get("multi_token") is True:
+            if data.get("version") not in {"api_token", "proxmox"} or set(data) - {
+                "multi_token",
+                "version",
+                "username",
+                "tokens",
+                "remove_ids",
+            }:
+                raise ValueError
+            catalog = self.assignment_catalog(actor)["devices"]
+            allowed = set(self.token_candidates(cfg, catalog).get(existing, []))
+            return self._save_device_tokens(
+                cfg, revision, record_id, existing, label, data, allowed
+            )
+        if existing in cfg.token_sets:
+            if data != {"version": "standard", "detach": True}:
+                raise Conflict
+            if any(
+                level.credential_id == existing
+                for level in [cfg.defaults, *cfg.os_rules, *cfg.bindings]
+            ):
+                raise ValueError("Retirez les associations du compte")
+            return self.change(
+                "credentials",
+                existing,
+                revision,
+                True,
+                actor,
+                account=record_id,
+                detach_set=True,
+            )
+        if existing in cfg.proxmox_targets and data.get("version") != "proxmox":
+            if data.pop("detach", None) is not True:
+                raise Conflict
         if data == {"version": "standard"}:
             if not existing:
                 return current
             return self.change(
                 "credentials", existing, revision, True, actor, account=record_id
             )
-        if data.get("version") not in ("v2c", "v3") or set(data) - {
+        target = None
+        if data.get("version") == "proxmox":
+            target = data.pop("device_id", cfg.proxmox_targets.get(existing))
+            if not target or not any(
+                row["id"] == target and proxmox_server(row["module"], row)
+                for row in self.assignment_catalog(actor)["devices"]
+            ):
+                raise ValueError("Hyperviseur Proxmox requis")
+            if cfg.token_for("server", target) not in (None, existing):
+                raise Conflict
+        if data.get("version") not in ("v2c", "v3", "proxmox") or set(data) - {
             "version",
             "auth_protocol",
             "username",
@@ -953,7 +1462,11 @@ class Collector:
             previous = self._stored_access(cfg, existing)
             if data.get("version") == previous.version:
                 for key in (
-                    ("auth", "privacy") if previous.version == "v3" else ("community",)
+                    ("auth", "privacy")
+                    if previous.version == "v3"
+                    else ("auth",)
+                    if previous.version == "proxmox"
+                    else ("community",)
                 ):
                     data.setdefault(key, getattr(previous, key))
         code = existing or "account_" + uuid.uuid4().hex
@@ -963,26 +1476,134 @@ class Collector:
             revision,
             actor=actor,
             account=record_id,
+            target=target,
         )
+
+    def _save_device_tokens(
+        self, snapshot, revision, record_id, existing, label, data, allowed
+    ):
+        """Apply a partial update. Omitted devices keep their exact vault reference."""
+        updates = data.get("tokens", {})
+        removed = data.get("remove_ids", [])
+        if (
+            not isinstance(updates, dict)
+            or not isinstance(removed, list)
+            or not all(isinstance(r, str) for r in removed)
+        ):
+            raise ValueError
+        code = existing or "account_" + uuid.uuid4().hex
+        cfg = snapshot.model_copy(deep=True)
+        group = cfg.token_sets.get(code)
+        refs = dict(group.refs) if group else {}
+        previous = None
+        if existing:
+            previous = self._stored_access(cfg, code)
+            if previous.version not in {"api_token", "proxmox"}:
+                raise ValueError
+            if not group:
+                rid = cfg.proxmox_targets.pop(code, None)
+                if not rid:
+                    raise ValueError
+                refs[device_key("server", rid)] = cfg.credentials[code]
+        if (
+            set(removed) - refs.keys()
+            or set(removed) & updates.keys()
+            or updates.keys() - allowed
+        ):
+            raise ValueError
+        old = set(refs.values())
+        if existing:
+            old.add(cfg.credentials[code])
+        for rid in removed:
+            del refs[rid]
+        username = data["username"]
+        if previous and username != previous.username and refs.keys() - updates.keys():
+            raise ValueError("Remplacez les jetons pour modifier l’identifiant commun")
+        pending = {}
+        profiles = {p.code: p for p in cfg.profiles}
+        protocols = {}
+        for rule in cfg.os_rules:
+            if rule.credential_id == code:
+                profile = profiles[rule.profile_id]
+                protocols[profile.protocol] = profile
+        for profile in protocols.values():
+            require_token_protocol(profile, username)
+        for rid, secret in updates.items():
+            access = Access(
+                code=code,
+                version="api_token",
+                username=username,
+                auth=secret,
+                networks=previous.networks if previous else [],
+            )
+            ref = "collector-" + uuid.uuid4().hex
+            for profile in protocols.values():
+                access.require_protocol(profile)
+            refs[rid] = ref
+            pending[ref] = access
+        cfg.technical_accounts[code] = record_id
+        cfg.token_sets[code] = DeviceTokens(refs=refs)
+        if refs:
+            cfg.credentials[code] = next(iter(refs.values()))
+        else:
+            ref = "collector-" + uuid.uuid4().hex
+            pending[ref] = TokenHeader(
+                code=code,
+                version="api_token",
+                username=username,
+                networks=previous.networks if previous else [],
+            )
+            cfg.credentials[code] = ref
+        CollectorStore.set_access_label(
+            cfg.credentials, cfg.credential_labels, code, label, creating=True
+        )
+        cfg = Configuration.model_validate(cfg.model_dump())
+        written = []
+        try:
+            with self.store.transaction() as cur:
+                _, current = self.store.config(cur, True)
+                if revision != current:
+                    raise Conflict
+                for ref, access in pending.items():
+                    written.append(ref)
+                    store_credential_fields(self.secrets, ref, access.model_dump())
+                self.store.save(cur, cfg.model_dump())
+        except Exception:
+            for ref in written:
+                self.secrets.delete_password(ref)
+            raise
+        for ref in old - set(refs.values()) - {cfg.credentials[code]}:
+            if ref.startswith("collector-"):
+                self.secrets.delete_password(ref)
+        return revision + 1
 
     def account_inventory(self):
         cfg, _ = self.snapshot()
         result = []
+        systems = {}
+        snmp_profiles = {p.code for p in cfg.profiles if p.protocol == "snmp"}
+        for rule in cfg.os_rules:
+            if (
+                rule.scope == "os"
+                and rule.enabled
+                and (
+                    rule.profile_id in snmp_profiles
+                    or rule.credential_id in cfg.token_sets
+                )
+            ):
+                systems.setdefault(
+                    rule.credential_id or cfg.defaults.credential_id, set()
+                ).add(rule.os_name)
         for code in cfg.credentials:
-            os_names = sorted(
-                {
-                    rule.os_name
-                    for rule in cfg.os_rules
-                    if rule.scope == "os"
-                    and rule.enabled
-                    and (rule.credential_id or cfg.defaults.credential_id) == code
-                }
-            )
+            os_names = sorted(systems.get(code, ()))
             item = dict(
                 id=code,
                 record_id=cfg.technical_accounts.get(code),
                 label=cfg.credential_labels.get(code, code),
-                systems=", ".join(os_names),
+                multi_token=code in cfg.token_sets,
+                systems="ProxmoxVE"
+                if code in cfg.proxmox_targets
+                else ", ".join(os_names),
             )
             try:
                 access = self._stored_access(cfg, code)
@@ -992,7 +1613,11 @@ class Collector:
                 item.update(
                     version=access.version,
                     username=access.username,
-                    protocol="SNMPv2c"
+                    protocol=f"API · {len(cfg.token_sets[code].refs)} jeton(s)"
+                    if code in cfg.token_sets
+                    else "API Proxmox VE"
+                    if access.version == "proxmox"
+                    else "SNMPv2c"
                     if access.version == "v2c"
                     else "SNMPv3 · "
                     + ("SHA-1" if access.auth_protocol == "sha1" else "SHA-256")
@@ -1003,10 +1628,19 @@ class Collector:
 
     def account_secret(self, code, field):
         cfg, _ = self.snapshot()
+        group = cfg.token_sets.get(code)
+        if group:
+            if not field.startswith("token-"):
+                raise KeyError
+            self.technical_record(cfg.technical_accounts[code])
+            module, _, rid = field[6:].partition(":")
+            return self._stored_access(cfg, code, module, rid).auth
         access = self._stored_access(cfg, code)
         secrets = (
             {"auth": access.auth, "privacy": access.privacy}
             if access.version == "v3"
+            else {"auth": access.auth}
+            if access.version == "proxmox"
             else {"community": access.community}
         )
         return secrets[field]
@@ -1066,6 +1700,7 @@ class Collector:
                 )
             result[b.code] = dict(
                 label=profile.label,
+                protocol=profile.protocol,
                 metrics={
                     m.key: m.model_dump(
                         include={
@@ -1215,7 +1850,18 @@ class Collector:
         self.authorize(actor, binding)
         self.validate_binding(binding, cfg)
 
-    def change(self, section, data, revision, remove=False, actor="", *, account=None):
+    def change(
+        self,
+        section,
+        data,
+        revision,
+        remove=False,
+        actor="",
+        *,
+        account=None,
+        target=None,
+        detach_set=False,
+    ):
         if type(revision) is not int or type(remove) is not bool:
             raise ValueError
         if section == "assignments" and (
@@ -1244,13 +1890,25 @@ class Collector:
             binding = Binding.model_validate(data)
             self.authorize(actor, binding)
             self.validate_binding(binding, self.snapshot()[0])
+        obsolete_set = set()
         obsolete = ref = None
         with self.store.transaction() as cur:
             raw, current = self.store.config(cur, True)
             if revision != current:
                 raise Conflict
             cfg = Configuration.load(raw)
-            if section == "device_mode":
+            if section == "certificate":
+                if not isinstance(
+                    data, collector_tls.TrustedCertificate
+                ) or not self.is_admin(actor):
+                    raise PermissionError
+                cfg.trusted_certificates = [
+                    t
+                    for t in cfg.trusted_certificates
+                    if (t.module, t.record_id) != (data.module, data.record_id)
+                ]
+                cfg.trusted_certificates.append(data)
+            elif section == "device_mode":
                 self._device_mode(cfg, DeviceMode.model_validate(data), actor)
             elif section == "assignments":
                 self._assignment(cfg, data, actor, remove)
@@ -1284,12 +1942,22 @@ class Collector:
                 code = data if remove else data.get("code")
                 if not isinstance(code, str):
                     raise ValueError
+                if code in cfg.token_sets:
+                    if not (
+                        remove
+                        and detach_set
+                        and account
+                        and cfg.technical_accounts.get(code) == account
+                    ):
+                        raise PermissionError
+                    obsolete_set = set(cfg.token_sets.pop(code).refs.values())
                 if cfg.technical_accounts.get(code) not in (None, account):
                     raise PermissionError
                 if account:
                     if remove:
                         if cfg.technical_accounts.get(code) != account:
                             raise Conflict
+                        cfg.proxmox_targets.pop(code, None)
                         cfg.technical_accounts.pop(code)
                     else:
                         cfg.technical_accounts[code] = account
@@ -1310,6 +1978,17 @@ class Collector:
                         previous_access = self._stored_access(cfg, data["code"])
                         data["networks"] = previous_access.networks
                     access = Access.model_validate(data)
+                    if account:
+                        cfg.proxmox_targets.pop(access.code, None)
+                        if access.version == "proxmox" and target:
+                            cfg.proxmox_targets[access.code] = target
+                            for rule in cfg.os_rules:
+                                if (
+                                    rule.credential_id == access.code
+                                    and cfg.resolved_profile(rule.profile_id).protocol
+                                    == "proxmox"
+                                ):
+                                    rule.credential_id = None
                     if label is not None:
                         CollectorStore.set_access_label(
                             cfg.credentials,
@@ -1323,6 +2002,9 @@ class Collector:
                             binding.enabled
                             and cfg.effective(binding)[0].credential_id == access.code
                         ):
+                            access.require_protocol(
+                                cfg.resolved_profile(binding.profile_id)
+                            )
                             access.approved_destination(binding.approved_ip)
                     obsolete = cfg.credentials.get(access.code)
                     ref = "collector-" + uuid.uuid4().hex
@@ -1342,18 +2024,40 @@ class Collector:
                 elif not previous:
                     raise KeyError
             cfg = Configuration.model_validate(cfg.model_dump())
+            if section in ("profiles", "settings", "os_rules", "credentials"):
+                for rule in cfg.os_rules:
+                    if (
+                        not rule.credential_id
+                        and cfg.resolved_profile(rule.profile_id).protocol
+                        in TOKEN_PROTOCOLS
+                    ):
+                        continue
+                    credential = rule.credential_id or cfg.defaults.credential_id
+                    if not credential or (
+                        section == "credentials"
+                        and (not ref or credential != access.code)
+                    ):
+                        continue
+                    linked = access if ref else self._stored_access(cfg, credential)
+                    linked.require_protocol(cfg.resolved_profile(rule.profile_id))
             if section in ("profiles", "settings", "os_rules"):
                 for item in cfg.bindings:
                     if item.enabled:
-                        effective, _ = cfg.effective(item)
-                        access = self._stored_access(cfg, effective.credential_id)
+                        effective, profile = cfg.effective(item)
+                        access = self._stored_access(
+                            cfg, effective.credential_id, item.module, item.record_id
+                        )
+                        access.require_protocol(profile)
                         access.approved_destination(item.approved_ip)
             if ref:
                 # A rejected configuration must never leave a new secret in the vault.
                 store_credential_fields(self.secrets, ref, access.model_dump())
             self.store.save(cur, cfg.model_dump())
-        if obsolete and obsolete.startswith("collector-"):
-            self.secrets.delete_password(obsolete)
+        if obsolete:
+            obsolete_set.add(obsolete)
+        for ref in obsolete_set:
+            if ref.startswith("collector-"):
+                self.secrets.delete_password(ref)
         return current + 1
 
     def resolve(self, code, preview=False, actor=None, capture=None):
@@ -1376,10 +2080,11 @@ class Collector:
         if not preview and (cfg.paused or not b.enabled):
             raise Conflict
         b, profile = cfg.effective(b)
-        ref = cfg.credentials[b.credential_id]
+        ref = cfg.access_ref(b.credential_id, b.module, b.record_id)
         if b.credential_id in cfg.technical_accounts:
             self.technical_record(cfg.technical_accounts[b.credential_id])
-        access = self._stored_access(cfg, b.credential_id)
+        access = self._stored_access(cfg, b.credential_id, b.module, b.record_id)
+        access.require_protocol(profile)
         if b.source == "custom":
             records = self.logs.list_custom_service_records(
                 service_code=b.module, record_id=b.record_id
@@ -1395,6 +2100,12 @@ class Collector:
                 row = next((r for r in records if r["id"] == b.record_id), {})
             if capture is not None:
                 capture.update(row)
+            if (
+                profile.protocol == "proxmox"
+                and b.credential_id not in cfg.token_sets
+                and not proxmox_server(b.module, row)
+            ):
+                raise Conflict
             if isinstance(b, AppliedBinding):
                 winning = self.winning_rule(cfg, b.module, {**row, "id": b.record_id})
                 if (
@@ -1468,7 +2179,14 @@ class Collector:
                 exclude={
                     **dict.fromkeys(
                         set(Overrides.model_fields)
-                        | {"manufacturer", "device_type", "description"},
+                        | {
+                            "manufacturer",
+                            "device_type",
+                            "description",
+                            "parent_code",
+                            "switch_family",
+                            "detect_switch",
+                        },
                         True,
                     ),
                     "metrics": {
@@ -1484,9 +2202,17 @@ class Collector:
             )
             + ref
         )
+        if profile.detect_switch:
+            signature += ":switch:" + json.dumps(
+                [(m.key, m._family) for m in profile.metrics]
+            )
         if b.port != 161:
             signature += f":{b.port}"
         key = (code, b.record_id, hashlib.sha256(signature.encode()).hexdigest())
+        if profile.protocol == "proxmox" and b.source == "device":
+            access._trusted_certificate = cfg.trusted_certificate(
+                b.module, b.record_id, ip
+            )
         return b, profile, access, ip, key, rev
 
     def batch_plan(self, targets, actor):
@@ -1696,6 +2422,10 @@ class Collector:
             )
             metrics = [m for m in profile.metrics if m.key in missing]
         due = {m.key for m in metrics}
+        if profile.detect_switch and (
+            any(m._family for m in metrics) or due.intersection(IDENTITY)
+        ):
+            due.update(m.key for m in profile.metrics if m._family or m.key in IDENTITY)
         for m in profile.metrics:
             if m.key in due:
                 due.update(m.conversion.dependencies())
@@ -1710,6 +2440,8 @@ class Collector:
             b.timeout_s,
             b.retries,
             rev,
+            access._trusted_certificate,
+            (b.module, b.record_id) if profile.protocol in TOKEN_PROTOCOLS else None,
             tuple(m.key for m in metrics),
         )
 
@@ -1738,11 +2470,13 @@ class Collector:
                         ip,
                         dict(
                             access.model_dump(),
+                            trusted_certificate=access._trusted_certificate,
                             port=b.port,
                             timeout_s=b.timeout_s,
                             retries=b.retries,
                         ),
                         metrics,
+                        profile.protocol,
                     )
                 finally:
                     await asyncio.to_thread(self.store.release, scope, token)
@@ -1785,7 +2519,7 @@ class Collector:
             threshold = thresholds[item["metric"]]
             if item["quality"] == "ok":
                 item["last_success"] = now
-                if threshold:
+                if threshold and not item.get("skipped"):
                     item["alert"] = threshold_transition(
                         old.get("alert", {}), item["value"], **threshold.model_dump()
                     )

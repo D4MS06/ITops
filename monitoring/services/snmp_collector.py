@@ -1,170 +1,36 @@
 """Read-only SNMP collection. No inventory or HTTP dependencies."""
 
 import asyncio
-import ipaddress
-import re
-from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from monitoring.services.collector_protocols import (
+    IDENTITY,
+    SWITCH_MODELS,
+    recognize_switch,
+)
 
-
-class Contract(BaseModel):
-    model_config = ConfigDict(extra="forbid", strict=True)
-
-
-class Conversion(Contract):
-    kind: Literal["identity", "ratio", "enum", "scale", "complement", "used_percent"] = "identity"
-    capacity: str = ""
-    choices: dict[str, str] = Field(default_factory=dict, max_length=256)
-    factor: float = Field(default=1, allow_inf_nan=False)
-
-    def dependencies(self):
-        if self.kind == "used_percent":
-            return [key.strip() for key in self.capacity.split(",")]
-        return [self.capacity] if self.kind == "ratio" else []
-
-
-class Threshold(Contract):
-    below: float = Field(allow_inf_nan=False)
-    recovery: float = Field(allow_inf_nan=False)
-    consecutive: int = Field(default=2, ge=1, le=100)
-
-
-class Metric(Contract):
-    key: str = Field(pattern=r"^[a-z][a-z0-9_]{0,63}$")
-    label: str = Field(min_length=1, max_length=128)
-    oid: str = Field(pattern=r"^[0-2](\.[0-9]+)+$", max_length=512)
-    kind: Literal["scalar", "table"] = "scalar"
-    type: Literal["text", "integer", "counter64", "boolean"] = "text"
-    enabled: bool = True
-    policy: Literal["inherit","inventory","monitoring","performance"] = "inherit"
-    interval_s: int | None = Field(default=None, ge=30, le=86400)
-    unit: str = Field(default="", max_length=32)
-    conversion: Conversion = Field(default_factory=Conversion)
-    threshold: Threshold | None = None
-    category: str = Field(default="", max_length=48)
-    display_order: int = Field(default=0, ge=0, le=999)
-    highlight: bool | None = None
-
-    @model_validator(mode="after")
-    def valid(self):
-        if self.threshold and (self.type != "integer" or self.threshold.recovery <= self.threshold.below):
-            raise ValueError("Seuil ou rétablissement invalide")
-        parts = tuple(map(int, self.oid.split(".")))
-        if (
-            len(parts) > 128
-            or max(parts) >= 2**32
-            or (parts[0] < 2 and parts[1] > 39)
-            or self.oid != ".".join(map(str, parts))
-        ):
-            raise ValueError("OID invalide")
-        return self
-
-    def convert(self, raw):
-        if self.conversion.kind == "enum":
-            if str(raw) not in self.conversion.choices:
-                raise ValueError
-            return self.conversion.choices[str(raw)]
-        if self.type == "text":
-            return str(raw)[:4096]
-        if not re.fullmatch(r"-?\d{1,20}", str(raw)):
-            raise ValueError
-        number = int(raw)
-        if self.type == "counter64":
-            if not 0 <= number < 2**64:
-                raise ValueError
-            return str(number)
-        if self.type == "boolean":
-            if number not in (0, 1):
-                raise ValueError
-            return bool(number)
-        if self.conversion.kind == "complement":
-            if not 0 <= number <= 100:
-                raise ValueError
-            number = 100 - number
-        if self.conversion.kind == "scale":
-            number *= self.conversion.factor
-        if abs(number) >= 2**53 or (
-            self.unit == "%"
-            and self.conversion.kind not in ("ratio", "used_percent")
-            and not 0 <= number <= 100
-        ):
-            raise ValueError
-        return number
-
-
-class Overrides(Contract):
-    credential_id: str | None = Field(default=None, pattern=r"^[a-zA-Z0-9_-]{1,64}$")
-    interval_s: int | None = Field(default=None, ge=30, le=86400)
-    port: int | None = Field(default=None, ge=1, le=65535)
-    timeout_s: int | None = Field(default=None, ge=1, le=10)
-    retries: int | None = Field(default=None, ge=0, le=3)
-    history: bool | None = None
-
-
-class Profile(Overrides):
-    manufacturer: str = Field(default="", max_length=100)
-    device_type: str = Field(default="", max_length=100)
-    description: str = Field(default="", max_length=500)
-    schema_version: Literal[1] = 1
-    code: str = Field(pattern=r"^[a-z][a-z0-9_]{0,63}$")
-    label: str = Field(min_length=1, max_length=128)
-    protocol: Literal["snmp"] = "snmp"
-    metrics: list[Metric] = Field(min_length=1, max_length=128)
-
-    @model_validator(mode="after")
-    def unique(self):
-        if not any(m.enabled for m in self.metrics) or len({m.key for m in self.metrics}) != len(
-            self.metrics
-        ):
-            raise ValueError("Clé de métrique dupliquée")
-        for m in self.metrics:
-            refs = m.conversion.dependencies()
-            if len(set(refs)) != len(refs):
-                raise ValueError("Référence dupliquée")
-            for ref in refs:
-                if m.type != "integer" or not any(
-                    c.key == ref
-                    and (not m.enabled or c.enabled)
-                    and c.kind == m.kind
-                    and c.type == "integer"
-                    and c.conversion.kind == "identity"
-                    and c.interval_s == m.interval_s
-                    for c in self.metrics
-                ):
-                    raise ValueError("Capacité incompatible")
-            if m.conversion.kind in ("scale", "complement") and m.type != "integer":
-                raise ValueError
-            if m.conversion.kind == "enum" and m.type != "text":
-                raise ValueError
-        return self
-
-
-def destination(address, networks):
-    ip = ipaddress.ip_address(address)
-    ip = getattr(ip, "ipv4_mapped", None) or ip
-    if (
-        ip.is_loopback
-        or ip.is_multicast
-        or ip.is_link_local
-        or ip.is_unspecified
-        or ip.is_reserved
-        or "%" in str(ip)
-    ):
-        raise ValueError("Destination interdite")
-    for item in networks:
-        net = ipaddress.ip_network(item)
-        if ip in net and (
-            ip.version == 6 or net.prefixlen >= 31 or ip not in (net.network_address, net.broadcast_address)
-        ):
-            return str(ip)
-    raise ValueError("Destination hors périmètre")
+# Preserve the original import paths used by integrations.
+from monitoring.services.collector_models import (
+    Contract as Contract,
+    Conversion as Conversion,
+    Threshold as Threshold,
+    Metric as Metric,
+    Overrides as Overrides,
+    Profile as Profile,
+    destination as destination,
+)
 
 
 async def collect(metrics, read):
     values = []
     remaining = 1024 * 1024
-    for m in metrics:
+    family = None
+    identity = {}
+    for m in sorted(metrics, key=lambda m: m.key not in IDENTITY):
+        if m._family and m._family != family:
+            values.append(
+                dict(metric=m.key, instance="", quality="ok", value=None, skipped=True)
+            )
+            continue
         root = tuple(map(int, m.oid.split(".")))
         cursor = root
         start = len(values)
@@ -186,29 +52,59 @@ async def collect(metrics, read):
                     value = m.convert(raw)
                 except (TypeError, ValueError):
                     quality = "invalid"
+            if quality == "ok" and IDENTITY.get(m.key) == m.oid:
+                identity[m.key] = value
+                family = recognize_switch(
+                    identity.get("sys_descr"), identity.get("sys_object_id", "")
+                )
             remaining -= len(str(value).encode()) + len(instance) + 128
             if remaining < 0:
-                return normalize(metrics, values + [dict(metric=m.key, quality="truncated")])
-            values.append(dict(metric=m.key, instance=instance, quality=quality, value=value, unit=m.unit))
+                return normalize(
+                    metrics, values + [dict(metric=m.key, quality="truncated")]
+                )
+            values.append(
+                dict(
+                    metric=m.key,
+                    instance=instance,
+                    quality=quality,
+                    value=value,
+                    unit=m.unit,
+                )
+            )
             if (quality != "ok" and not instance) or m.kind == "scalar":
                 break
             cursor = oid
         else:
             values.append(dict(metric=m.key, quality="truncated"))
+    if identity and IDENTITY.keys() <= {m.key for m in metrics}:
+        for row in values:
+            if row["metric"] in IDENTITY and row["quality"] == "ok":
+                row["model"] = SWITCH_MODELS.get(family, "Switch générique")
     return normalize(metrics, values)
 
 
 def normalize(metrics, values):
     seen = {v["metric"] for v in values}
-    values.extend(dict(metric=m.key, quality="truncated") for m in metrics if m.key not in seen)
+    values.extend(
+        dict(metric=m.key, quality="truncated") for m in metrics if m.key not in seen
+    )
     ratios = {m.key: m.conversion for m in metrics if m.conversion.dependencies()}
-    index = {(r["metric"], r["instance"]): r["value"] for r in values if r["quality"] == "ok"}
+    index = {
+        (r["metric"], r["instance"]): r["value"] for r in values if r["quality"] == "ok"
+    }
     for row in values:
         conversion = ratios.get(row["metric"])
-        if not conversion or row["quality"] != "ok":
+        if not conversion or row["quality"] != "ok" or row.get("skipped"):
             continue
-        total, *parts = [index.get((key, row["instance"])) for key in conversion.dependencies()]
-        if not total or total < 0 or any(v is None or v < 0 for v in parts) or row["value"] < 0:
+        total, *parts = [
+            index.get((key, row["instance"])) for key in conversion.dependencies()
+        ]
+        if (
+            not total
+            or total < 0
+            or any(v is None or v < 0 for v in parts)
+            or row["value"] < 0
+        ):
             row.update(quality="invalid", value=None)
             continue
         amount = row["value"] + sum(parts)
@@ -278,7 +174,14 @@ async def poll(ip, access, metrics):
                 if status or not bindings:
                     return "unavailable", (), None
                 name, value = bindings[0]
-                if isinstance(value, (rfc1905.NoSuchInstance, rfc1905.NoSuchObject, rfc1905.EndOfMibView)):
+                if isinstance(
+                    value,
+                    (
+                        rfc1905.NoSuchInstance,
+                        rfc1905.NoSuchObject,
+                        rfc1905.EndOfMibView,
+                    ),
+                ):
                     return "unsupported", (), None
                 return "ok", tuple(name), value.prettyPrint()
 

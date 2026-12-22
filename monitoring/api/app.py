@@ -8515,7 +8515,7 @@ def _register_admin_routes(app: FastAPI, get_services, require_session) -> None:
         except PermissionError:
             raise HTTPException(403, "Accès refusé.") from None
         except (ValueError, KeyError, TypeError):
-            raise HTTPException(422, "Vérifiez les identifiants. Pour revenir en Standard, retirez les associations SNMP du compte.") from None
+            raise HTTPException(422, "Vérifiez les identifiants et les équipements associés. Pour revenir en Standard, retirez les associations de collecte du compte.") from None
 
     @app.get("/collectors/accounts")
     def list_snmp_accounts(request: Request, session=Depends(require_snmp_accounts)):
@@ -8528,7 +8528,7 @@ def _register_admin_routes(app: FastAPI, get_services, require_session) -> None:
         try:
             password = request.app.state.collector.account_secret(code, field)
         except KeyError:
-            raise HTTPException(status_code=404, detail="Identifiant SNMP indisponible.") from None
+            raise HTTPException(status_code=404, detail="Identifiant de collecte indisponible.") from None
         return JSONResponse({"device_password": password}, headers={"Cache-Control": "no-store"})
 
     register_collectors(app, require_role_manager_role, require_snmp_config, require_session)

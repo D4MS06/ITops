@@ -1,10 +1,45 @@
-# Collecteur universel et SNMP
+# Collecte multiprotocole · SNMP et API Proxmox VE
 
 ## Etat
 
 Implémentation en cours sur `feature/collecteur-snmp`, désactivée par défaut.
 Le diagnostic ponctuel SNMPv2c historique reste indépendant. Consulter le
 [journal de recette](collecteur/livraison.md) avant toute activation.
+
+## Collecte multiprotocole
+
+Le modèle de départ fixe le protocole. Les deux connecteurs partagent la planification, les comptes techniques, les affectations, les permissions, les relevés et les historiques. Les profils antérieurs sans protocole explicite utilisent SNMP. Le nom interne de permission `snmp` reste inchangé. Aucun changement de cible ou d’identifiant n’est appliqué automatiquement.
+
+### Switchs
+
+1. Dans **Synchronisation → Collecte → Profils → Créer un profil**, enregistrer **Switch · Détection automatique**. Garder les mesures système et identifiant matériel actives.
+2. Dans **Affectations**, choisir le type Switch, le profil et le compte SNMP de lecture. Utiliser une règle plus spécifique pour les appareils qui ont besoin d’un autre compte.
+3. Tester la connexion sur une fiche autorisée. Le test lit sysDescr et sysObjectID. L'identification apparaît aussi dans les détails de collecte. Aucun balayage du réseau ni modification des fiches.
+4. Si nécessaire, créer un autre profil en sélectionnant **Hériter de…** puis choisir une famille dans **Application automatique**. Ajouter ses seules métriques supplémentaires avec des clés distinctes. L’affectation du profil parent suffit. Un modèle inconnu conserve les mesures communes.
+
+La détection couvre les descriptions HP 1920, 2530, A5120, HPE 5130, OfficeConnect 1820, Aruba CX 6000, Instant On 1930 et 1960 et D-Link DGS-3120-24PC. Les références génériques ou ambiguës comme « 193 » restent sans classement. Les correspondances exactes proviennent de [ARUBAWIRED-NETWORKING-OID](https://mibs.librenms.org/mib/arubaos-cx/ARUBAWIRED-NETWORKING-OID/) (270 à 280) et de la [MIB D-Link](https://oidref.com/1.3.6.1.4.1.171.10.117.1.2). Les autres correspondances utilisent le texte produit. Qualification sur le parc encore nécessaire.
+
+Un profil manuel hérite des mesures, de la fréquence, de l’historisation et des paramètres de connexion du parent. Une clé locale remplace la mesure homonyme. La configuration refuse les cycles, les parents absents, les protocoles différents et plus de huit niveaux. Une extension automatique ajoute des mesures au parent selon le modèle détecté. Ses réglages de connexion sont ceux du parent lors de cette lecture. Une seule extension est possible par parent et par famille. Les mesures conditionnelles restent en consultation. Les changements de mesures peuvent créer une nouvelle série historique.
+
+### Proxmox VE par HTTPS
+
+1. Dans **Comptes techniques**, créer un compte local, par exemple **Proxmox-API**. Choisir **Jeton API · multi-jetons**, saisir l’identifiant commun (exemple `itops@pve!monitoring`) et enregistrer sans secret. Pour convertir une fiche individuelle, cocher **Multi-jetons** dans **API Proxmox VE**. Le jeton initial conserve sa référence au coffre.
+2. Choisir le modèle **Proxmox VE · API REST**. Sur un profil existant, utiliser **Ajouter les mesures Proxmox manquantes** puis enregistrer.
+3. Dans **Synchronisation → Collecte → Affectations**, sélectionner le profil et le compte partagé. Exemple de cible pour des hôtes indépendants, **OS → Serveur → ProxmoxVE**. Le mode automatique reste réservé aux anciens comptes individuels.
+4. Rouvrir le compte et cliquer sur **+ Ajouter un jeton**. Choisir un équipement, saisir son secret en lecture seule et cliquer sur **Valider**. Répéter puis **Enregistrer** la fiche. Le tableau contient uniquement les jetons renseignés. Les actions de ligne permettent de consulter, remplacer ou retirer un jeton. Le dernier peut être retiré sans supprimer la fiche. Pour revenir en Standard, retirer les affectations avant de confirmer la suppression des secrets.
+5. Tester chaque serveur depuis l’affectation et vérifier son certificat. Les cibles sans jeton sont ignorées.
+
+### Fonctionnement commun des jetons par équipement
+
+La liste suit les affectations actives du compte, leur priorité (équipement, OS, type), leurs adresses approuvées et les exceptions. Elle exclut les jetons déjà attribués. Un changement de périmètre conserve un ancien jeton hors affectation sans l’utiliser. Sa suppression reste explicite. Le serveur vérifie de nouveau le périmètre lors de l’enregistrement. La liste ne contient aucun secret.
+
+Le contrat `DeviceTokens` conserve des références au coffre indexées par module et identifiant de fiche. Les anciennes références à module unique sont qualifiées à la lecture. Le formulaire partagé et la projection des affectations sont communs aux connecteurs déclarés dans `TOKEN_PROTOCOLS`. Seul Proxmox VE dispose actuellement d’un pilote API. Un autre connecteur doit déclarer sa validation et fournir son pilote.
+
+### Transport Proxmox VE
+
+Lecture seule par GET HTTPS 8006, sans redirection. Le pilote lit les ressources puis, selon les mesures demandées, le statut, les disques, les compteurs réseau et les tâches de chaque nœud visible. Une rubrique secondaire indisponible ne supprime pas les mesures déjà reçues. Chaque liste secondaire est limitée à 128 lignes avec signalement de la troncature. Aucun script SNMP requis. Pour un certificat interne non reconnu ou une IP absente du certificat, **Tester la connexion** propose une vérification par empreinte. Comparer le SHA-256 affiché avec celui du certificat actif obtenu indépendamment sur la console du nœud. Pour le certificat natif, utiliser `openssl x509 -in /etc/pve/local/pve-ssl.pem -noout -fingerprint -sha256`. Si un certificat personnalisé est installé, vérifier le certificat utilisé par pveproxy.
+
+**Approuver et tester** mémorise immédiatement le certificat public pour cette fiche et son IP, avec l’administrateur et la date. La décision est indépendante de la sauvegarde de l’affectation. Le test et les collectes vérifient ensuite le certificat exact et sa validité. La découverte seule n’envoie pas de jeton. Si le certificat change, contrôler la nouvelle empreinte avant **Remplacer et tester**. En cas de doute, annuler. Cette approbation ne change ni les autorités système ni la confiance SSH.
 
 ## Dossier de développement
 
@@ -27,7 +62,7 @@ réseaux autorisés réels restent à confirmer avant la recette terrain.
 
 ### Démarrage en laboratoire
 
-**Synchronisation → SNMP** ouvre directement la liste des profils enregistrés
+**Synchronisation → Collecte** ouvre directement la liste des profils enregistrés
 dans la colonne de droite. Rechercher un nom ou un code et filtrer par
 affectation ou présence de tables. Les administrateurs peuvent créer un
 profil, le modifier ou le supprimer après retrait de ses affectations.
@@ -38,7 +73,7 @@ Elle ouvre la planification et les anciens accès. **Affectations** regroupe les
 
 ### Piloter la collecte automatique
 
-Dans **Synchronisation → SNMP → Profils → ⚙️**, cocher **Activer la collecte automatique** puis choisir la fréquence par défaut et la plage quotidienne. **Toute la journée** conserve le comportement antérieur. Les heures de début et de fin sont exprimées dans le fuseau du serveur. Le début est inclus et la fin exclue. Une plage de 22 h à 6 h traverse minuit. Les lectures déjà lancées peuvent se terminer après la fermeture. Cliquer sur **Enregistrer la planification**.
+Dans **Synchronisation → Collecte → Profils → ⚙️**, cocher **Activer la collecte automatique** puis choisir la fréquence par défaut et la plage quotidienne. **Toute la journée** conserve le comportement antérieur. Les heures de début et de fin sont exprimées dans le fuseau du serveur. Le début est inclus et la fin exclue. Une plage de 22 h à 6 h traverse minuit. Les lectures déjà lancées peuvent se terminer après la fermeture. Cliquer sur **Enregistrer la planification**.
 
 Les fréquences proposées vont d’une minute à 24 heures. **Personnalisée** accepte de 0,5 à 1 440 minutes avec arrondi à la seconde. Les réglages existants restent en secondes dans l’API. Le tableau du profil indique la fréquence et l’historisation par mesure avant les éventuelles dérogations d’affectation. Un changement du moteur s’applique aux valeurs héritées.
 
@@ -65,7 +100,7 @@ Dans la fiche du compte technique, ajouter **Tester la connexion**. Saisir une I
 
 ### Affecter un profil aux équipements
 
-1. Créer le compte local SNMP dans **Comptes techniques**. Dans **Synchronisation → SNMP → Profils**, choisir ou préparer un profil.
+1. Créer le compte local SNMP dans **Comptes techniques**. Dans **Synchronisation → Collecte → Profils**, choisir ou préparer un profil.
 2. Dans **Affectations**, ajouter une règle ou modifier celle de la cible. Choisir un type entier, un OS de ce type ou un équipement précis. Sélectionner le profil et le compte technique.
 3. Choisir une cible de l’inventaire et **Tester la connexion**. Le serveur lit sysUpTime sans enregistrer de mesure. Ce contrôle ne garantit pas la disponibilité de tous les OID du profil.
 4. Vérifier le nombre de correspondances hors exclusions et le choix **Inclure les futurs équipements**, puis confirmer. Les règles plus spécifiques peuvent réduire le nombre effectivement couvert. Une activation ou désactivation seule conserve le périmètre.
@@ -89,11 +124,11 @@ Dans **Comptes techniques → Modifier → Identifiants**, choisir le type. **St
 
 Le coffre conserve les secrets séparément des données AD et des exports de fiches. Le passage au SNMP préserve les valeurs standard. Le retour en Standard supprime les identifiants SNMP après confirmation et exige de retirer leurs associations au préalable. Un accès SNMP rattaché se modifie uniquement depuis le compte technique. La fiche et le coffre sont enregistrés successivement. Si le coffre refuse l’écriture, rouvrir la fiche après le message d’erreur et vérifier les valeurs.
 
-Le compte se sélectionne dans **Synchronisation → SNMP → Affectations**. Le profil porte les OID et les fréquences.
+Le compte se sélectionne dans **Synchronisation → Collecte → Affectations**. Le profil porte les OID et les fréquences.
 
 ### Fiche Détails SNMP
 
-Dans Équipements, Monitoring et les inventaires personnalisés, l’icône graphique de la colonne Actions ouvre les mesures de la fiche en lecture seule. Pour une ancienne règle OS en attente d’approbation, l’icône grisée permet de rejoindre **Synchronisation → SNMP → Affectations**. Les droits de lecture et les exclusions individuelles sont vérifiés même lorsque la planification est suspendue.
+Dans Équipements, Monitoring et les inventaires personnalisés, l’icône graphique de la colonne Actions ouvre les mesures de la fiche en lecture seule. Pour une ancienne règle OS en attente d’approbation, l’icône grisée permet de rejoindre **Synchronisation → Collecte → Affectations**. Les droits de lecture et les exclusions individuelles sont vérifiés même lorsque la planification est suspendue.
 
 Le volet affiche immédiatement les valeurs enregistrées. Si l’utilisateur peut configurer SNMP, l’ouverture vérifie les mesures manquantes ou anciennes et actualise celles qui le nécessitent en arrière-plan. **Actualiser** force une lecture complète, y compris si la planification est suspendue. La consultation ne modifie ni l’inventaire ni l’historique. En lecture seule, seules les mesures enregistrées sont affichées.
 
@@ -120,7 +155,7 @@ ponctuelle sans publication, choisir **Tester sans enregistrer**.
 
 #### Générer le script pour une première installation
 
-Dans **Synchronisation → SNMP → Affectations → Générer le script de configuration**, un administrateur choisit Linux (Debian ou Ubuntu) ou Proxmox VE, un compte technique SNMPv3 et l’IPv4 source du collecteur telle que la voit l’hôte (après NAT le cas échéant). Le fichier contient le nom d’utilisateur, le protocole et l’adresse source. Aucun mot de passe n’est téléchargé.
+Dans **Synchronisation → Collecte → Affectations**, enregistrer une affectation Linux ou Proxmox VE avec un profil SNMP compatible et un compte technique SNMPv3. Dans les actions de la ligne, cliquer sur l’icône de téléchargement **Générer le script de configuration SNMPv3**. Seule l’IPv4 source du collecteur vue par l’hôte reste à saisir. Le système et le compte proviennent de l’affectation. L’icône est absente pour l’API Proxmox, DSM, les switchs, les règles désactivées, les types hétérogènes et les profils hors du périmètre du script (UDP 161 et branches Net-SNMP prises en charge). Le fichier contient le nom d’utilisateur, le protocole et l’adresse source. Aucun mot de passe n’est téléchargé.
 
 Sur un premier hôte de test sans agent configuré, relire le fichier puis lancer `sudo bash itops-snmp.sh` (ou `bash itops-snmp.sh` en root). Saisir les deux secrets du compte dans l’ordre authentification puis chiffrement. Le script accepte 8 à 255 caractères ASCII visibles sans espace, guillemets, apostrophe, antislash ni dièse. Il requiert systemd, iproute2 et des dépôts APT accessibles. Il refuse une configuration existante, y compris celle d’un paquet déjà configuré.
 
@@ -132,7 +167,7 @@ Le test local vérifie le compte avant et après redémarrage du service. Il ne 
 
 1. Sur chaque hôte, vérifier que Net-SNMP expose en lecture les branches système et interfaces, HOST-RESOURCES-MIB et UCD-SNMP-MIB. Le collecteur doit pouvoir joindre l’agent sur son port UDP configuré.
 2. Dans **Comptes techniques**, sélectionner ou créer un compte SNMPv3 correspondant aux réglages de l’agent.
-3. Dans **Synchronisation → SNMP → Créer un profil**, choisir **Linux** ou **Proxmox VE** comme **Modèle de départ**, puis enregistrer. Répéter pour le second modèle si nécessaire.
+3. Dans **Synchronisation → Collecte → Créer un profil**, choisir **Linux** ou **Proxmox VE · SNMP** comme **Modèle de départ**, puis enregistrer. Répéter pour le second modèle si nécessaire.
 4. Dans **Affectations**, associer chaque OS au profil et au compte correspondant. Si les hôtes Proxmox sont classés Linux, utiliser une affectation par équipement ou un OS distinct pour les différencier.
 5. Dans **Supervision**, tester un hôte de chaque famille et vérifier les mesures avant de lancer la planification.
 
@@ -140,7 +175,7 @@ Les deux modèles suivent l’hôte (système, processeurs, mémoire, processus,
 
 ### Utiliser le profil Synology DSM
 
-1. Dans **Synchronisation → SNMP**, ouvrir **Synology DSM** avec **Modifier**.
+1. Dans **Synchronisation → Collecte**, ouvrir **Synology DSM** avec **Modifier**.
    Le moteur propose ce profil dès le premier chargement, sans remplacer un
    profil de même code. La première sauvegarde de configuration le persiste.
    Une suppression volontaire reste effective. **Créer un profil** permet
@@ -174,7 +209,7 @@ Cette procédure est destinée à la recette autorisée ultérieure. Aucun
 équipement du parc n'a été sollicité pour le développement.
 
 Les profils de collecte sont administres en dehors des modules, dans
-**Synchronisation → SNMP → Profils**. Un profil peut servir
+**Synchronisation → Collecte → Profils**. Un profil peut servir
 plusieurs modules. Un module peut utiliser plusieurs profils. Les modules
 systeme et personnalises passent par le meme contrat de collecte et la meme
 interface de configuration des affectations.

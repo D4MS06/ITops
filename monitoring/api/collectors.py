@@ -4,7 +4,8 @@ from fastapi import Depends, HTTPException, Request, WebSocket, WebSocketDisconn
 
 from monitoring.services.collector_service import Busy, Conflict
 from monitoring.services.collector_profiles import templates
-from monitoring.services.snmp_collector import Profile
+from monitoring.services.collector_protocols import SWITCH_MODELS
+from monitoring.services.collector_models import Profile
 
 
 def unique_fields(pairs):
@@ -123,7 +124,7 @@ def register_collectors(app, admin, configure=None, authenticated=None):
     @app.get("/collectors/catalog")
     def catalog(request: Request, engine=Depends(service)):
         try:
-            return engine.assignment_catalog(request.state.collector_actor)
+            return engine.assignment_catalog(request.state.collector_actor, scripts=True)
         except PermissionError:
             raise HTTPException(403, "Accès refusé.") from None
 
@@ -182,6 +183,12 @@ def register_collectors(app, admin, configure=None, authenticated=None):
             paused=cfg.paused,
             profiles=cfg.profiles,
             templates=templates(),
+            switch_models=SWITCH_MODELS,
+            inherited={
+                p.code: cfg.resolved_profile(p.parent_code, automatic=False).metrics
+                for p in cfg.profiles
+                if p.parent_code
+            },
             disabled_devices=cfg.disabled_devices if privileged else {},
             os_rules=[r.model_dump(exclude={"members"}) for r in cfg.os_rules]
             if privileged

@@ -1,6 +1,7 @@
 """Inactive templates, copied into the normal profile editor before use."""
 
-from monitoring.services.snmp_collector import Conversion, Metric, Profile
+from monitoring.services.collector_protocols import NODE_FIELDS, IDENTITY, PVE_FIELDS
+from monitoring.services.collector_models import Conversion, Metric, Profile
 
 
 def table(key, label, oid, kind="integer"):
@@ -13,7 +14,12 @@ def templates():
             code="generic_snmp",
             label="Système et interfaces",
             metrics=[
-                Metric(key="name", label="Nom système", oid="1.3.6.1.2.1.1.5.0", interval_s=86400),
+                Metric(
+                    key="name",
+                    label="Nom système",
+                    oid="1.3.6.1.2.1.1.5.0",
+                    interval_s=86400,
+                ),
                 Metric(
                     key="uptime",
                     label="Durée de fonctionnement",
@@ -28,6 +34,84 @@ def templates():
         synology(),
         _host(),
         _host(proxmox=True),
+        Profile(
+            code="proxmox_api",
+            label="Proxmox VE",
+            protocol="proxmox",
+            port=8006,
+            history=True,
+            device_type="Hyperviseur",
+            manufacturer="Proxmox",
+            description="Supervision des hyperviseurs Proxmox VE",
+            metrics=[
+                Metric(
+                    key=k,
+                    label=label,
+                    unit=unit,
+                    kind="table",
+                    type="integer" if unit else "text",
+                    category=PVE_FIELDS[k][0] if k in PVE_FIELDS else "Nœuds",
+                    policy="inventory"
+                    if k
+                    in {
+                        "processor",
+                        "threads",
+                        "version",
+                        "total_ram",
+                        "kernel",
+                        "drive_model",
+                        "drive_size",
+                    }
+                    else "performance"
+                    if unit in ("%", "Mio", "Gio") or k == "uptime"
+                    else "monitoring",
+                )
+                for k, (label, unit) in NODE_FIELDS.items()
+            ],
+        ),
+        Profile(
+            code="switch_auto",
+            label="Switch · Détection automatique",
+            device_type="Switch",
+            detect_switch=True,
+            history=True,
+            description="Détection par sysObjectID et sysDescr. Profil générique en cas de doute.",
+            metrics=[
+                Metric(
+                    key="sys_descr",
+                    label="Système",
+                    oid=IDENTITY["sys_descr"],
+                    highlight=True,
+                    policy="inventory",
+                ),
+                Metric(
+                    key="sys_object_id",
+                    label="Identifiant matériel",
+                    oid=IDENTITY["sys_object_id"],
+                    policy="inventory",
+                ),
+                Metric(
+                    key="name",
+                    label="Nom",
+                    oid="1.3.6.1.2.1.1.5.0",
+                    policy="inventory",
+                    highlight=True,
+                ),
+                Metric(
+                    key="port_count",
+                    label="Interfaces",
+                    oid="1.3.6.1.2.1.2.1.0",
+                    type="integer",
+                    highlight=True,
+                ),
+                table("interface", "Interface", "1.3.6.1.2.1.2.2.1.2", "text"),
+                table(
+                    "link",
+                    "État opérationnel (1 actif, 2 inactif)",
+                    "1.3.6.1.2.1.2.2.1.8",
+                ),
+            ],
+        ),
         Profile(
             code="generic_printer",
             label="Impression",
@@ -67,7 +151,9 @@ def _resources():
             type="integer",
             unit="%",
             highlight=True,
-            conversion=Conversion(kind="used_percent", capacity="ram_total,ram_buffers,ram_cached"),
+            conversion=Conversion(
+                kind="used_percent", capacity="ram_total,ram_buffers,ram_cached"
+            ),
         ),
         Metric(
             key="cores",
@@ -99,18 +185,36 @@ def _resources():
 def _host(*, proxmox=False):
     storage = "1.3.6.1.2.1.25.2.3.1."
     metrics = [
-        Metric(key="name", label="Nom système", oid="1.3.6.1.2.1.1.5.0", highlight=True),
+        Metric(
+            key="name", label="Nom système", oid="1.3.6.1.2.1.1.5.0", highlight=True
+        ),
         Metric(key="kernel", label="Description du système", oid="1.3.6.1.2.1.1.1.0"),
-        Metric(key="host_uptime", label="Depuis le démarrage de l’hôte",
-               oid="1.3.6.1.2.1.25.1.1.0", type="integer", unit="cs"),
+        Metric(
+            key="host_uptime",
+            label="Depuis le démarrage de l’hôte",
+            oid="1.3.6.1.2.1.25.1.1.0",
+            type="integer",
+            unit="cs",
+        ),
         *_resources(),
-        Metric(key="processes", label="Processus", oid="1.3.6.1.2.1.25.1.6.0",
-               type="integer", highlight=True),
+        Metric(
+            key="processes",
+            label="Processus",
+            oid="1.3.6.1.2.1.25.1.6.0",
+            type="integer",
+            highlight=True,
+        ),
         table("pool", "Ressource", storage + "3", "text"),
         table("blocks", "Capacité en unités d’allocation", storage + "5"),
-        Metric(key="occupation", label="Occupation", oid=storage + "6",
-               kind="table", type="integer", unit="%",
-               conversion=Conversion(kind="ratio", capacity="blocks")),
+        Metric(
+            key="occupation",
+            label="Occupation",
+            oid=storage + "6",
+            kind="table",
+            type="integer",
+            unit="%",
+            conversion=Conversion(kind="ratio", capacity="blocks"),
+        ),
         table("interface", "Interface", "1.3.6.1.2.1.2.2.1.2", "text"),
         table("link", "État opérationnel (1 actif, 2 inactif)", "1.3.6.1.2.1.2.2.1.8"),
     ]
@@ -128,7 +232,7 @@ def _host(*, proxmox=False):
             metric.policy = "monitoring"
     return Profile(
         code="proxmox_ve" if proxmox else "linux",
-        label="Proxmox VE" if proxmox else "Linux",
+        label="Proxmox VE · SNMP" if proxmox else "Linux",
         device_type="Hyperviseur" if proxmox else "Serveur",
         description="Hôte Net-SNMP, CPU, mémoire, processus, stockage et interfaces."
         + (" Hors VM, conteneurs et cluster." if proxmox else ""),
@@ -185,14 +289,30 @@ def synology():
     )
 
     for m in profile.metrics:
-        if m.key in {"model","serial","dsm","disk","disk_model","raid","ram_total"}:
-            m.policy="inventory"
-        elif m.key in {"temperature","cpu","memory","cores","disk_temp","raid_free","raid_total"}:
-            m.policy="performance"
+        if m.key in {
+            "model",
+            "serial",
+            "dsm",
+            "disk",
+            "disk_model",
+            "raid",
+            "ram_total",
+        }:
+            m.policy = "inventory"
+        elif m.key in {
+            "temperature",
+            "cpu",
+            "memory",
+            "cores",
+            "disk_temp",
+            "raid_free",
+            "raid_total",
+        }:
+            m.policy = "performance"
         else:
-            m.policy="monitoring"
-        if m.key=="state":
-            m.interval_s=900
-        if m.key in {"raid_free","raid_total"}:
-            m.interval_s=3600
+            m.policy = "monitoring"
+        if m.key == "state":
+            m.interval_s = 900
+        if m.key in {"raid_free", "raid_total"}:
+            m.interval_s = 3600
     return profile

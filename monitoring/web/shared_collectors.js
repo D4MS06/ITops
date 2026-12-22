@@ -56,7 +56,7 @@
 
     function renderResults(host, title, columns, rows, summary = "", actions = {}, layout = {}) {
         const tree = window.NMPSharedUi.treeView;
-        const prefix = host.hasAttribute("data-results") ? "snmp-detail" : host.hasAttribute("data-metrics") ? "metric" : "snmp";
+        const prefix = host.hasAttribute("data-token-list")?"device-token":host.hasAttribute("data-results") ? "snmp-detail" : host.hasAttribute("data-metrics") ? "metric" : "snmp";
         const escape = window.NMPSharedApi.escapeHtml;
         window.NMPSharedUi.shell.replaceContent(host,summary+tree.buildSectionMarkup({
             title,searchId:prefix+"-search",headId:prefix+"-head",bodyId:prefix+"-body",
@@ -93,7 +93,7 @@
             if(!anchor) return;
             form.querySelector('[data-shared-field="snmp_mode"]')?.remove();
             anchor.closest("[data-shared-field]").insertAdjacentHTML("afterend",window.NMPSharedUi.createFieldMarkup({
-                key:"snmp_mode",label:"Collecte SNMP",...spec
+                key:"snmp_mode",label:"Collecte",...spec
             }));
             return form.elements.snmp_mode;
         }
@@ -112,8 +112,8 @@
             const rule=cfg.os_rules?.find(r=>r.module===module && r.scope==="device" && r.record_id===id)
                 ||osRule(cfg,module,os())||cfg.os_rules?.find(r=>r.module===module && r.scope==="type");
             const info=b ? [profileName(cfg,b.profile_id),scopeNames[originOf(b)],b.enabled?"":"Collecte désactivée"] :
-                rule?[profileName(cfg,rule.profile_id),rule.enabled?"Vérifier dans Synchronisation → SNMP → Affectations":"Collecte désactivée"]:
-                ["Aucune affectation · Synchronisation → SNMP"];
+                rule?[profileName(cfg,rule.profile_id),rule.enabled?"Vérifier dans Synchronisation → Collecte → Affectations":"Collecte désactivée"]:
+                ["Aucune affectation · Synchronisation → Collecte"];
             return {help:[...info,cfg.paused?"Planification suspendue":""].filter(Boolean).join(" · ")};
         }
         function render(){
@@ -143,6 +143,10 @@
     }
 
     function snmpFields(version,field,secret,stored={}) {
+        if(version==="api_token")return [field({key:"username",label:"Identifiant commun",value:stored.username||"",required:true,maxLength:128})];
+        if(version==="proxmox") return [
+            field({key:"username",label:"Identifiant du jeton",value:stored.username||"",required:true,placeholder:"itops@pve!monitoring"}),
+            secret("auth","Secret du jeton","Jeton Proxmox en lecture seule")];
         if(version==="v2c") return [secret("community","Communauté SNMP","SNMPv2c transmet la communauté sans chiffrement.")];
         return [
             field({key:"username",label:"Nom d’utilisateur",value:stored.username||"",required:true,maxLength:32}),
@@ -153,7 +157,84 @@
         ];
     }
 
+    // The connector supplies eligible devices. Shared controls handle secret updates and removal.
+    const deviceKey=d=>d.module+":"+d.id;
+
+    function deviceTokenFields(host,slot,catalog,stored){
+        const {shell,formControls:ui,dialogs}=window.NMPSharedUi;
+        const eligible=new Set(catalog.token_candidates?.[stored.code]||[]);
+        const devices=new Map(catalog.devices.map(d=>[deviceKey(d),d]));
+        const saved=new Set(stored.device_ids||[]);
+        if(stored.device_key)saved.add(stored.device_key);
+        const active=new Set(saved),updates=new Map();
+        let tree;
+        shell.replaceContent(slot,'<div data-token-list></div><div class="modal-form" data-token-editor></div>');
+        const list=slot.querySelector("[data-token-list]"),editor=slot.querySelector("[data-token-editor]");
+        const label=id=>devices.get(id)?.name||id;
+        const remaining=()=>[...eligible].filter(id=>!active.has(id)&&devices.has(id));
+        function edit(id){
+            const choices=id?[id]:remaining();
+            if(!choices.length)return;
+            shell.replaceContent(editor,ui.createFormSectionMarkup({title:id?"Remplacer le jeton":"Ajouter un jeton",columns:1,fields:[
+                ui.createFieldMarkup({key:"token_target",label:"Équipement",disabled:!!id,value:choices[0],
+                    options:choices.map(value=>({value,label:[label(value),devices.get(value)?.ip].filter(Boolean).join(" · ")}))}),
+                ui.createFieldMarkup({key:"token_secret",label:"Jeton",inputType:"password",autocomplete:"new-password",maxLength:255})
+            ]})+'<p role="alert"></p>'+ui.createModalActionsMarkup({buttons:[
+                {type:"button",name:"cancel_token",label:"Annuler"},{type:"button",name:"confirm_token",label:"Valider",className:"primary-btn"}
+            ]}));
+            const secret=editor.querySelector("[name=token_secret]");
+            editor.querySelector("[name=cancel_token]").onclick=()=>shell.replaceContent(editor,"");
+            const confirm=editor.querySelector("[name=confirm_token]");
+            confirm.onclick=()=>{
+                const key=id||editor.querySelector("[name=token_target]").value;
+                if(!choices.includes(key)||!secret.value.trim()){
+                    editor.querySelector("[role=alert]").textContent="Sélectionnez un équipement et saisissez son jeton.";
+                    return;
+                }
+                updates.set(key,secret.value);
+                active.add(key);
+                draw();
+            };
+            secret.onkeydown=e=>{if(e.key==="Enter"){e.preventDefault();confirm.click();}};
+            editor.querySelector(id?"[name=token_secret]":"[name=token_target]").focus();
+        }
+        function draw(){
+            tree?.destroy?.();
+            shell.replaceContent(editor,"");
+            const rows=[...active].map(id=>({id,name:label(id),ip:devices.get(id)?.ip||"—",
+                status:updates.has(id)?"À enregistrer":eligible.has(id)?"Enregistré":"Hors affectation"}));
+            const hint=!stored.code?"Enregistrez le compte puis sélectionnez-le dans une affectation de collecte.":
+                !eligible.size?"Aucune cible active. Vérifiez les affectations de ce compte.":
+                remaining().length?"Les modifications seront appliquées à l’enregistrement de la fiche.":"Tous les équipements affectés ont un jeton.";
+            tree=renderResults(list,"Jetons par équipement",{name:"Équipement",ip:"Adresse IP",status:"État"},rows,"",{
+                rowActions:([row])=>[
+                    ...(saved.has(row.id)&&!updates.has(row.id)?[{id:"reveal",label:"Consulter le jeton",icon:"key"}]:[]),
+                    ...(eligible.has(row.id)?[{id:"edit",label:"Remplacer le jeton",icon:"edit"}]:[]),
+                    {id:"delete",label:"Retirer le jeton",icon:"delete",danger:true}],
+                onTreeAction:async({actionId,rows:[row]})=>{
+                    if(actionId==="reveal")return revealSnmpSecret(stored.code,stored.multi_token?"token-"+row.id:"auth",host);
+                    if(editor.childElementCount)return;
+                    if(actionId==="edit")return edit(row.id);
+                    if(actionId==="delete" && await dialogs.showConfirm({title:"Retirer le jeton",message:"Retirer le jeton de "+row.name+" à l’enregistrement de la fiche ?",confirmLabel:"Retirer",danger:true})){
+                        active.delete(row.id);updates.delete(row.id);draw();
+                    }
+                }
+            },{description:hint,inventoryActions:{create:remaining().length?{name:"add_token",icon:"plus",label:"Ajouter un jeton"}:undefined}});
+            const add=list.querySelector("[name=add_token]");
+            if(add)add.onclick=()=>{if(!editor.childElementCount)edit();};
+        }
+        draw();
+        host.disposeTokens=()=>{tree?.destroy?.();updates.clear();};
+        return ()=>{
+            if(editor.childElementCount)throw Error("Validez ou annulez le jeton en cours.");
+            if(host.querySelector("[name=snmp_username]").value!==stored.username && [...active].some(id=>!updates.has(id)))
+                throw Error("Pour changer l’identifiant commun, remplacez les jetons conservés.");
+            return {multi_token:true,tokens:Object.fromEntries(updates),remove_ids:[...saved].filter(id=>!active.has(id))};
+        };
+    }
+
     class TechnicalIdentity extends HTMLElement {
+        disconnectedCallback(){this.disposeTokens?.();}
         connectedCallback(){
             this.ready=this.load();
         }
@@ -170,7 +251,7 @@
                 this.stored=stored;
                 const field=ui.createFieldMarkup;
                 ui.shell.replaceContent(this,field({key:"credential_type",label:"Type d’identifiant",value:stored.version,
-                    disabled:!canEdit,options:[{value:"standard",label:"Standard"},{value:"v2c",label:"SNMPv2c"},{value:"v3",label:"SNMPv3"}]})+
+                    disabled:!canEdit,options:[{value:"standard",label:"Standard"},{value:"v2c",label:"SNMPv2c"},{value:"v3",label:"SNMPv3"},{value:"api_token",label:"Jeton API · multi-jetons"},{value:"proxmox",label:"API Proxmox VE"}]})+
                     '<div class="modal-settings-grid" data-account-fields></div>');
                 const selector=this.querySelector("select");
                 const container=this.querySelector("[data-account-fields]");
@@ -178,6 +259,9 @@
                     const version=selector.value;
                     const existing=version===stored.version;
                     this.version=version;
+                    this.readTokens=null;
+                    this.disposeTokens?.();
+                    this.tokenList?.remove();
                     standard.hidden=version!=="standard";
                     for(const input of standard.querySelectorAll("input,button")){
                         if(!input.hasAttribute("data-original-disabled")) input.dataset.originalDisabled=String(input.disabled);
@@ -193,6 +277,46 @@
                         })+'</div>';
                     };
                     ui.shell.replaceContent(container,snmpFields(version,control,secret,existing?stored:{}).join(""));
+                    if(["api_token","proxmox"].includes(version) && canEdit){
+                        const list=document.createElement("div");
+                        list.className="modal-form";
+                        container.after(list);
+                        this.tokenList=list;
+                        list.textContent="Chargement des affectations…";
+                        this.targets=requestJson("/collectors/catalog",{showGlobalLoading:false,errorPresentation:"inline"}).then(catalog=>{
+                            if(!list.isConnected)return;
+                            if(version==="api_token"){
+                                this.readTokens=deviceTokenFields(this,list,catalog,stored);
+                                return;
+                            }
+                            const multi=field({key:"multi_token",inputType:"checkbox",label:"Multi-jetons · un jeton par équipement",uncheckedValue:null});
+                            container.insertAdjacentHTML("afterbegin",multi);
+                            const slot=document.createElement("div");
+                            container.prepend(slot);
+                            const available=new Set(catalog.hypervisors);
+                            for(const id of Object.values(catalog.proxmox_targets||{}))if(id!==stored.device_id)available.delete(id);
+                            const assigned=new Set(Object.values(catalog.token_sets||{}).flat());
+                            const devices=catalog.devices.filter(d=>d.module==="server" && available.has(d.id)&&!assigned.has(deviceKey(d)));
+                            const mode=container.querySelector('[name="multi_token"]');
+                            const input=container.querySelector('[name="snmp_auth"]');
+                            const single=input.closest(".password-reveal-field")||input.closest("[data-shared-field]")||input.parentElement;
+                            const update=()=>{
+                                single.hidden=mode.checked;
+                                input.disabled=mode.checked;
+                                slot.hidden=mode.checked;
+                                list.hidden=!mode.checked;
+                                this.disposeTokens?.();
+                                this.readTokens=null;
+                                ui.shell.replaceContent(list,"");
+                                ui.shell.replaceContent(slot,"");
+                                if(mode.checked)this.readTokens=deviceTokenFields(this,list,catalog,stored);
+                                else ui.shell.replaceContent(slot,control({key:"device_id",label:"Hyperviseur",required:true,value:stored.device_id||"",
+                                    options:[{value:"",label:"Choisir un hyperviseur"},...devices.map(d=>({value:d.id,label:d.name+" · "+d.ip}))]}));
+                            };
+                            mode.onchange=update;
+                            update();
+                        }).catch(()=>{list.hidden=false;list.textContent="Affectations indisponibles. Rouvrez la fiche.";});
+                    }
                     for(const btn of container.querySelectorAll("[data-snmp-reveal]")){
                         btn.onclick=()=>revealSnmpSecret(stored.code,btn.dataset.snmpReveal,this);
                     }
@@ -208,20 +332,40 @@
             if(!this.stored || !this.isConnected) throw Error("Rouvrez la fiche pour vérifier les identifiants.");
             if(this.dataset.edit!=="true") return null;
             const version=this.version,stored=this.stored;
+            if(version==="api_token"){
+                await this.targets;
+                if(!this.readTokens)throw Error("Affectations indisponibles. Rouvrez la fiche.");
+            }
+            if(version==="proxmox"){
+                await this.targets;
+                if(!this.readTokens && !this.querySelector("[name=snmp_device_id]")?.value)throw Error("Sélectionnez un hyperviseur Proxmox disponible.");
+            }
             const value={version};
             for(const input of this.querySelectorAll("[name^=snmp_]:enabled")){
                 if(input.type==="password" && !input.value) continue;
                 value[input.name.slice(5)]=input.value;
+            }
+            if(version!==this.version || !this.isConnected)throw Error("Vérifiez le type d’identifiant sélectionné.");
+            if(this.readTokens){
+                const patch=this.readTokens();
+                if(stored.multi_token && !Object.keys(patch.tokens).length && !patch.remove_ids.length && value.username===stored.username)return null;
+                Object.assign(value,patch);
             }
             if(version===stored.version && Object.entries(value).every(([k,v])=>v===stored[k])) return null;
             if(version!==stored.version && ((version==="v2c" && !value.community) || (version==="v3" && (!value.auth || !value.privacy))))
                 throw Error("Complétez les identifiants SNMP.");
             if(version==="v3" && (!value.username.trim() || [value.auth,value.privacy].some(v=>v!==undefined && v.length<8)))
                 throw Error("Vérifiez le nom d’utilisateur et les mots de passe SNMPv3 (8 caractères minimum).");
-            if(version==="standard" && stored.in_use) throw Error("Ce compte est utilisé. Modifiez d’abord les associations SNMP.");
+            if(stored.multi_token && !["standard","api_token"].includes(version))throw Error("Retirez les associations et repassez ce compte en Standard avant de changer de protocole.");
+            if((stored.device_id||stored.multi_token) && !["proxmox","api_token"].includes(version))value.detach=true;
+            if(version==="standard" && stored.in_use && !value.detach) throw Error("Ce compte est utilisé. Modifiez d’abord les associations de collecte.");
             if(stored.code && !await window.NMPSharedUi.dialogs.showConfirm({
                 title:"Modifier le compte technique",
-                message:version==="standard"?"Supprimer les identifiants SNMP de ce compte ? Retirez d’abord les associations.":"Appliquer la modification à tous les équipements utilisant ce compte ?",
+                message:value.multi_token?(value.remove_ids.length?"Retirer "+value.remove_ids.length+" jeton(s) et appliquer les autres modifications ?":"Enregistrer les jetons par équipement en conservant les secrets non modifiés ?"):
+                    stored.multi_token && value.detach?"Supprimer tous les jetons de ce compte et interrompre les collectes associées ?":
+                    value.detach?"Retirer le jeton de l’hyperviseur et interrompre sa collecte Proxmox ?":
+                    stored.device_id && stored.device_id!==value.device_id?"Déplacer ce jeton vers le nouvel hyperviseur et interrompre la collecte du précédent ?":
+                    version==="standard"?"Supprimer les identifiants de collecte de ce compte ? Retirez d’abord les associations.":"Appliquer la modification à tous les équipements utilisant ce compte ?",
                 confirmLabel:"Confirmer",cancelLabel:"Annuler"})) return false;
             return async(id=this.dataset.record)=>{
                 if(!id) throw Error("Compte technique introuvable.");
@@ -244,7 +388,8 @@
     }
 
     function secretActions(identity) {
-        const labels=identity.version==="v3"?{auth:"Mot de passe d’authentification",privacy:"Mot de passe de chiffrement"}:
+        if(identity.multi_token)return [];
+        const labels=identity.version==="proxmox"?{auth:"Secret du jeton"}:identity.version==="v3"?{auth:"Mot de passe d’authentification",privacy:"Mot de passe de chiffrement"}:
             identity.version==="v2c"?{community:"Communauté SNMP"}:{};
         return Object.entries(labels).map(([field,label])=>({
             id:"credential:"+field,icon:field==="privacy"?"shield":"key",title:"Consulter · "+label
@@ -261,6 +406,10 @@
     function assignmentPanel({state,catalog,host,requestJson,valid,reload,openLegacy}){
         const {shell,formControls:ui,notifications,dialogs}=window.NMPSharedUi;
         const {types,devices}=catalog;
+        const isApi=id=>(catalog.token_protocols||[]).includes(state.profiles.find(p=>p.code===id)?.protocol);
+        const tokens=new Map(Object.entries(catalog.proxmox_targets||{}).map(([code,id])=>["server:"+id,code]));
+        const groups=catalog.token_sets||{};
+        const tokenFor=(d,selected)=>d && (selected?(groups[selected]?.includes(deviceKey(d))?selected:null):tokens.get(deviceKey(d)));
         const deviceName=d=>[d.name,d.ip].filter(Boolean).join(" · ");
         const typeName=m=>types.find(t=>t.code===m)?.label||m;
         const matches=(r,d)=>r.module===d.module && (scopeOf(r)==="type" ||
@@ -272,7 +421,7 @@
                 originOf(b)===scopeOf(r) && (scopeOf(r)==="os"?!!osRule({os_rules:[r]},r.module,b.os_name):
                     scopeOf(r)==="type" || (b.origin && b.record_id===r.record_id)));
             return {id:"rule"+i,rule:r,scope:scopeNames[scopeOf(r)],target:describe(r),
-                profile:profileName(state,r.profile_id),account:accessName(state,r.credential_id||state.defaults?.credential_id)||"À renseigner",
+                profile:profileName(state,r.profile_id),account:isApi(r.profile_id)?(accessName(state,r.credential_id)||"Par hyperviseur"):accessName(state,r.credential_id||state.defaults?.credential_id)||"À renseigner",
                 count:applied.length,status:!r.enabled?"Désactivée":!r.owner?"À confirmer":r.include_future?"Actuelle et future":"Cibles enregistrées"};
         });
         for(const b of state.bindings.filter(b=>!b.origin && (!b.os_name||b.mappings && Object.keys(b.mappings).length||b.group||b.condition||b.credential_id))){
@@ -286,7 +435,8 @@
             const message=toggle?(value.enabled?"Activer":"Désactiver")+" la règle "+describe(value)+" sans modifier son périmètre ?":describe(value)+" · "+affected.length+" équipement(s) correspondant à la cible, hors exceptions désactivées. "+
                 (remove?"La règle moins spécifique éventuelle reprendra effet.":(value.enabled?"Les règles plus spécifiques restent prioritaires.":"Cette règle bloque la collecte sur ses cibles.")+
                 (value.include_future?" Les futurs équipements et changements d’adresse seront inclus.":" Les adresses actuelles sont retenues."));
-            if(!await dialogs.showConfirm({title:remove?"Supprimer l’affectation":"Confirmer l’affectation",message,
+            if(!await dialogs.showConfirm({title:remove?"Supprimer l’affectation":"Confirmer l’affectation",
+                message:message+(isApi(value.profile_id)&&!remove?" "+affected.filter(d=>!tokenFor(d,value.credential_id)).length+" sans jeton seront ignorés.":""),
                 confirmLabel:remove?"Supprimer":"Confirmer",danger:remove})||!valid()) return false;
             const {module,scope,os_name,record_id,enabled}=value;
             await post("assignments",{revision:state.revision,value:toggle?{module,scope,os_name,record_id,enabled}:value,remove});
@@ -305,12 +455,12 @@
             if(rule && !rule.owner && !testing)value.include_future=true;
             const accounts=state.credentials.filter(k=>state.account_codes?.includes(k)||k===rule?.credential_id);
             let unregister;
-            const modal=shell.createChildModal({onClose:()=>unregister?.(),title:testing?"Tester la connexion SNMP":rule?"Modifier l’affectation":"Nouvelle affectation",
+            const modal=shell.createChildModal({onClose:()=>unregister?.(),title:testing?"Tester la connexion":rule?"Modifier l’affectation":"Nouvelle affectation",
                 bodyMarkup:'<form class="modal-form"><div data-target></div>'+
                 ui.createFormSectionMarkup({title:"Collecte",columns:2,fields:[
                     select("profile_id","Profil de collecte",value.profile_id||"",options(state.profiles.map(p=>({value:p.code,label:p.label})),"Choisir un profil"),testing),
                     select("credential_id","Compte technique",value.credential_id||state.defaults?.credential_id||"",
-                        options(accounts.map(k=>({value:k,label:accessName(state,k)})),accounts.length?"Choisir un compte":"Créer un compte SNMP dans Comptes techniques"),testing),
+                        options(accounts.map(k=>({value:k,label:accessName(state,k)})),accounts.length?"Choisir un compte":"Créer un compte dans Comptes techniques"),testing),
                     ...(testing?[]:[check("enabled","Activer la collecte",value.enabled)])]})+
                 '<div data-probe></div><p role="status"></p>'+
                 ui.createModalActionsMarkup({buttons:[{name:"cancel",type:"button",label:"Fermer"},
@@ -320,14 +470,34 @@
             unregister=shell.registerViewDisposer(host,()=>modal.close("navigation"));
             const close=()=>{unregister?.();modal.close("saved");};
             const get=k=>form.elements.namedItem(k);
-            const read=()=>({...value,profile_id:get("profile_id").value,credential_id:get("credential_id").value,
+            const read=()=>({...value,profile_id:get("profile_id").value,credential_id:get("credential_id").value||null,
                 enabled:get("enabled")?.checked??value.enabled,include_future:get("include_future")?.checked??false});
+            function syncToken(){
+                const api=isApi(get("profile_id").value), account=get("credential_id");
+                account.disabled=testing;
+                account.required=!api;
+                for(const option of account.options){
+                    const shared=Object.hasOwn(groups,option.value);
+                    option.hidden=option.disabled=!!option.value && (api?!shared:shared||Object.hasOwn(catalog.proxmox_targets||{},option.value));
+                }
+                if(account.selectedOptions[0]?.disabled)account.value="";
+                account.options[0].text=api?"Automatique par équipement":"Choisir un compte";
+                if(api){
+                    const d=devices.find(d=>d.module===value.module && d.id===get("probe_id").value);
+                    const code=tokenFor(d,account.value);
+                    feedback.textContent=code?"Jeton de "+accessName(state,code):"Jeton absent pour cette cible · Comptes techniques";
+                }
+            }
+            get("profile_id").addEventListener("change",syncToken);
+            get("credential_id").addEventListener("change",syncToken);
             function probeChoices(){
                 const targets=devices.filter(d=>matches(value,d) && d.ip && !state.disabled_devices?.[d.module]?.includes(d.id));
                 shell.replaceContent(form.querySelector("[data-probe]"),field({key:"probe_id",label:"Cible du test ponctuel",
                     options:targets.length?targets.map(d=>({value:d.id,label:deviceName(d)})):[{value:"",label:"Aucune adresse disponible"}]}));
-                get("probe").disabled=!targets.length;
+                get("probe_id").onchange=syncToken;
                 feedback.textContent="";
+                syncToken();
+                get("probe").disabled=!targets.length;
             }
             function draw(){
                 const type=types.find(t=>t.code===value.module);
@@ -354,12 +524,34 @@
             get("probe").onclick=async()=>{
                 const d=devices.find(d=>d.module===value.module && d.id===get("probe_id").value);
                 const v=read();
-                if(!d||!v.credential_id||!v.profile_id){feedback.textContent="Sélectionnez un profil, un compte et une cible.";return;}
+                if(isApi(v.profile_id) && !tokenFor(d,v.credential_id)){feedback.textContent="Associez le jeton à cet hyperviseur dans Comptes techniques.";return;}
+                if(!d||(!v.credential_id&&!isApi(v.profile_id))||!v.profile_id){feedback.textContent="Sélectionnez un profil, un compte et une cible.";return;}
                 get("probe").disabled=true;
                 feedback.textContent="Test de "+d.ip+" en cours…";
                 try{
-                    const result=await post("probe",{module:d.module,record_id:d.id,ip:d.ip,credential_id:v.credential_id,profile_id:v.profile_id});
-                    feedback.textContent=d.ip+" · "+(result.quality==="ok"?"Connexion réussie":qualityName(result.quality));
+                    const target={module:d.module,record_id:d.id,ip:d.ip,credential_id:v.credential_id,profile_id:v.profile_id};
+                    let result=await post("probe",target);
+                    if(!form.isConnected)return;
+                    if(result.certificate){
+                        if(result.revision!==state.revision)throw Error("Configuration modifiée. Rouvrez les affectations.");
+                        const cert=result.certificate;
+                        const changed=!!result.previous;
+                        feedback.textContent=qualityName(result.quality);
+                        const accepted=await dialogs.showConfirm({
+                            title:changed?"Le certificat Proxmox a changé":"Approuver le certificat Proxmox ?",
+                            message:"Vérifiez l’empreinte sur la console Proxmox avant d’approuver. La confiance sera enregistrée pour cet équipement et cette IP, même si vous annulez ensuite l’affectation.",
+                            details:[deviceName(d)+" · HTTPS 8006",qualityName(result.quality),
+                                "Nom présenté : "+(cert.name||"—")+" · Expiration : "+cert.expires,
+                                changed?"Ancienne empreinte : "+result.previous:"",
+                                "Empreinte présentée (SHA-256) : "+cert.fingerprint],
+                            confirmLabel:changed?"Remplacer et tester":"Approuver et tester",cancelLabel:"Annuler",danger:changed
+                        });
+                        if(!accepted||!form.isConnected)return;
+                        feedback.textContent="Vérification du certificat et test de connexion…";
+                        result=await post("probe",{...target,revision:result.revision,approve_certificate:cert.fingerprint});
+                        if(result.revision)state.revision=result.revision;
+                    }
+                    feedback.textContent=d.ip+" · "+(result.quality==="ok"?"Connexion réussie"+(result.model?" · "+result.model:""):qualityName(result.quality));
                 }catch(e){feedback.textContent=e.message;}
                 finally{get("probe").disabled=false;}
             };
@@ -377,13 +569,17 @@
                 });
             };
         }
+        const scripts=catalog.revision===state.revision?catalog.agent_scripts||{}:{};
         renderResults(host,"Affectations",{scope:"Priorité",target:"Cible",profile:"Profil",account:"Compte technique",count:"Équipements",status:"État"} ,rows,"",{
-            rowActions:([row])=>row.binding?[{id:"legacy",label:"Modifier",icon:"edit"}]:[
+            rowActions:([row])=>[
+                ...(scripts[row.id]?[{id:"agentScript",label:"Générer le script de configuration SNMPv3",icon:"download"}]:[]),
+                ...(row.binding?[{id:"legacy",label:"Modifier",icon:"edit"}]:[
                 {id:"probe",label:"Tester la connexion",icon:"bolt"},{id:"edit",label:"Modifier",icon:"edit"},
                 {id:"toggle",label:row.rule.enabled?"Désactiver":"Activer",icon:row.rule.enabled?"ban":"play"},
-                {id:"delete",label:"Supprimer",icon:"trash",danger:true}],
+                {id:"delete",label:"Supprimer",icon:"trash",danger:true}])],
             onTreeAction:async({actionId,rows:[row]})=>{
                 if(!valid())return;
+                if(actionId==="agentScript")return agentScript(row);
                 if(row.binding)return openLegacy(row.binding.code);
                 if(["edit","probe"].includes(actionId))return edit(row.rule,actionId==="probe");
                 const v=assignmentValue(row.rule);
@@ -391,17 +587,14 @@
                 await save(v,actionId==="delete",actionId==="toggle");
             }
         },{description:"Priorité : équipement spécifique, puis OS, puis type. La désactivation sur la fiche reste prioritaire.",
-            inventoryActions:{create:{name:"add",label:"Ajouter une affectation"},
-                actions:[{name:"agentScript",label:"Générer le script de configuration"}]}});
-        host.querySelector("[name=agentScript]").onclick=()=>{
+            inventoryActions:{create:{name:"add",label:"Ajouter une affectation"}}});
+        function agentScript(row){
             let unregister;
-            const accounts=state.account_codes.map(value=>({value,label:accessName(state,value)}));
+            const target=scripts[row.id];
             const modal=shell.createChildModal({title:"Configurer un agent SNMPv3",onClose:()=>unregister?.(),
                 bodyMarkup:'<form class="modal-form">'+ui.createFormSectionMarkup({title:"Installation sur un nouvel hôte",columns:1,fields:[
-                    ui.createFieldMarkup({key:"system",label:"Système cible",required:true,options:[
-                        {value:"linux",label:"Linux (Debian ou Ubuntu)"},{value:"proxmox",label:"Proxmox VE"}]}),
-                    ui.createFieldMarkup({key:"credential_id",label:"Compte technique SNMPv3",required:true,
-                        options:[{value:"",label:accounts.length?"Choisir un compte":"Créer un compte dans Comptes techniques"},...accounts]}),
+                    ui.createFieldMarkup({key:"system",label:"Système cible",readOnly:true,value:target.system==="linux"?"Linux (Debian ou Ubuntu)":"Proxmox VE"}),
+                    ui.createFieldMarkup({key:"account",label:"Compte technique SNMPv3",readOnly:true,value:accessName(state,target.credential_id)}),
                     ui.createFieldMarkup({key:"source_ip",label:"IPv4 source du serveur ITops vue par l’hôte",required:true})
                 ]})+'<p>Exécutez le fichier avec sudo bash sur l’hôte. Les deux mots de passe y seront demandés. Le script installe Net-SNMP et filtre le port UDP 161 avec nftables. Il conserve les configurations personnalisées.</p><p role="status"></p>'+
                 ui.createModalActionsMarkup({buttons:[{type:"button",name:"cancel",label:"Fermer"},
@@ -415,7 +608,7 @@
                 submit.disabled=true;
                 feedback.textContent="";
                 try{
-                    const data=await post("agent_script",{...Object.fromEntries(new FormData(form)),revision:state.revision});
+                    const data=await post("agent_script",{assignment:row.id,source_ip:form.elements.source_ip.value,revision:state.revision});
                     if(!form.isConnected)return;
                     if(data.error){feedback.textContent=data.error;return;}
                     await window.NMPSharedDownload.saveBlob(new Blob([data.script],{type:"text/plain"}),"itops-snmp.sh");
@@ -465,19 +658,19 @@
             state = await requestJson("/collectors/status");
         } catch (error) {
             if (!host.isConnected) return;
-            host.textContent = "Impossible de charger la configuration SNMP.";
+            host.textContent = "Impossible de charger la configuration de collecte.";
             throw error;
         }
         if (!host.isConnected) return;
         const shared = window.NMPSharedUi;
         const titles = {
-            profiles:"Profils de collecte SNMP", paused:"Paramètres du moteur SNMP",
+            profiles:"Profils de collecte", paused:"Paramètres du moteur de collecte",
             credentials:"Identifiants", bindings:"Affectations", runs:"Tableau de bord et journal",
             preview:"Tester sans enregistrer", refresh:"Actualiser maintenant", latest:"Dernières valeurs",
             history:"Historique", events:"Alertes et rétablissements"
         };
         const inventories = {
-            profiles:{label:"Nom",manufacturer:"Constructeur",device_type:"Type",count:"Métriques",usage:"Affectations",active:"Actives"},
+            profiles:{label:"Nom",protocol:"Protocole",parent:"Héritage",manufacturer:"Constructeur",device_type:"Type",count:"Métriques",usage:"Affectations",active:"Actives"},
             credentials:{label:"Nom de l’accès",count:"Affectations"},
             bindings:{module:"Module",approved_ip:"Adresse IP",profile_id:"Profil",status:"État"}
         };
@@ -564,9 +757,13 @@
                     if (op === "credentials") return {id:item,code:item,label:accessName(state,item),count:state.bindings.filter(b=>(b.credential_id||(b.os_name && osRule(state,b.module,b.os_name)?.credential_id)||state.defaults?.credential_id)===item).length};
                     if (profiles) {
                         const links = state.bindings.filter(b=>b.profile_id===item.code);
-                        return {id:item.code,code:item.code,label:item.label,manufacturer:item.manufacturer,device_type:item.device_type,count:item.metrics.filter(m=>m.enabled!==false).length,
+                        const base=state.inherited?.[item.code]||[];
+                        const all=new Map([...base,...item.metrics].map(m=>[m.key,m]));
+                        return {id:item.code,code:item.code,label:item.label,
+                            protocol:item.protocol==="proxmox"?"API Proxmox":"SNMP",
+                            parent:item.parent_code?profileName(state,item.parent_code)+(item.switch_family?" · "+state.switch_models[item.switch_family]:""):item.detect_switch?"Détection automatique":"—",manufacturer:item.manufacturer,device_type:item.device_type,count:[...all.values()].filter(m=>m.enabled!==false).length,
                             usage:links.length,active:links.filter(b=>b.enabled).length,
-                            table:item.metrics.some(m=>m.kind==="table")};
+                            table:[...all.values()].some(m=>m.kind==="table")};
                     }
                     return {id:item.code,code:item.code,module:item.module,record_id:item.record_id,
                         approved_ip:item.approved_ip,profile_id:profileName(state,item.profile_id),status:item.source==="device" && state.disabled_devices?.[item.module]?.includes(item.record_id)?"Désactivée sur la fiche":item.enabled?"Active":"Inactive"};
@@ -592,7 +789,7 @@
                     getRows:()=>profiles ? rows.filter(row=>matches("usage",row.usage>0) && matches("type",row.table)) : rows,
                     onSearchChanged:query=>{if(profiles) filters.query=query;}
                 },{
-                    description:op==="credentials"?"Créez ou modifiez les identifiants dans la fiche du compte technique. Les anciens accès non rattachés restent modifiables ici.":profiles ? "Planification SNMP "+(state.paused?"suspendue":"active") : "",
+                    description:op==="credentials"?"Créez ou modifiez les identifiants dans la fiche du compte technique. Les anciens accès non rattachés restent modifiables ici.":profiles ? "Planification "+(state.paused?"suspendue":"active") : "",
                     inventoryActions:{
                         create:state.privileged && profiles ? {name:"add",label:profiles?"Créer un profil":"Ajouter"} : null,
                         actions:profiles ? [
@@ -637,7 +834,7 @@
             notifications.show({key:"collector",kind:"error",message:"Retirez les affectations de ce profil avant de le supprimer."});
             return;
         }
-        if (!await dialogs.showConfirm({title:"Suppression SNMP",message:"Supprimer « "+displayName(state,op,code)+" » ?",
+        if (!await dialogs.showConfirm({title:"Suppression",message:"Supprimer « "+displayName(state,op,code)+" » ?",
             danger:true,confirmLabel:"Supprimer"}) || !valid()) return;
         await requestJson("/collectors/"+op,{method:"POST",body:JSON.stringify({
             revision:state.revision,remove:true,value:code})});
@@ -713,14 +910,23 @@
 
             if (op === "profiles") {
                 const metrics = structuredClone(data.metrics);
+                const api=data.protocol==="proxmox";
+                const parent=state.profiles.find(p=>p.code===data.parent_code);
+                const inherited=parent?[...(state.inherited?.[parent.code]||[]),...parent.metrics]:[];
+                const base=new Map(inherited.map(m=>[m.key,m]));
+                const model=parent?.detect_switch?[input("switch_family","Application automatique",data.switch_family||"",
+                    [{value:"",label:"Affectation manuelle"},...Object.entries(state.switch_models).map(([value,label])=>({value,label}))])]:[];
                 fields.insertAdjacentHTML("beforeend",group("Informations générales",[
+                    input("protocol_display","Protocole",api?"API Proxmox VE · HTTPS 8006":"SNMP",null,{readOnly:true}),
+                    ...(parent?[input("parent_display","Profil parent",parent.label,null,{readOnly:true})]:[]),...model,
                     input("label","Nom",data.label,null,required),input("manufacturer","Constructeur",data.manufacturer),
                     input("device_type","Type d’appareil",data.device_type),input("description","Description",data.description)
-                ])+'<div data-metrics></div>'+fold("Fréquence et historisation",
+                ])+(parent?fold("Mesures héritées",group("Profil parent",[input("inherited","Informations héritées",Array.from(base.values(),m=>m.label).join(" · "),null,{readOnly:true})])):"")+'<div data-metrics></div>'+fold("Fréquence et historisation",
                     group("Réglages du profil",timing(data))));
                 const container = fields.querySelector("[data-metrics]");
                 for(const key of ["history","interval_s","interval_s_minutes"])form.elements.namedItem(key).addEventListener("change",draw);
                 function draw(){
+                    const extra=api?state.templates.find(t=>t.code==="proxmox_api")?.metrics.filter(t=>!metrics.some(m=>m.key===t.key)):[];
                     const current=Object.fromEntries(new FormData(form));
                     const interval=readDuration(current,"interval_s");
                     const archive=current.history===""?defaults.history:current.history==="true";
@@ -728,11 +934,11 @@
                         history:archive && ["inherit","performance"].includes(m.policy||"inherit")?"Oui":"Non",
                         enabled:m.enabled===false?"Non":"Oui",frequency:m.interval_s?durationLabel(m.interval_s):m.policy==="inventory"?"24 h":interval?durationLabel(interval):
                             ["monitoring","performance"].includes(m.policy)?"5 min":"Héritée · "+durationLabel(defaults.interval_s)}));
-                    renderResults(container,"Informations à collecter",{enabled:"Collecter",label:"Information",unit:"Unité",frequency:"Fréquence",history:"Historisation"},rows,"",{
+                    renderResults(container,parent?"Mesures spécifiques":"Informations à collecter",{enabled:"Collecter",label:"Information",unit:"Unité",frequency:"Fréquence",history:"Historisation"},rows,"",{
                         rowActions:([row])=>[
                             {id:"toggle",label:row.enabled==="Oui"?"Désactiver":"Activer",icon:row.enabled==="Oui"?"ban":"play"},
-                            {id:"edit",label:"Modifier",icon:"edit"},
-                            {id:"delete",label:"Retirer",icon:"delete",danger:true}],
+                            ...(api?[]:[{id:"edit",label:"Modifier",icon:"edit"},
+                            {id:"delete",label:"Retirer",icon:"delete",danger:true}])],
                         onTreeAction:async ({actionId,rows:[row]})=>{
                             const i=Number(row.id);
                             if(actionId==="edit") return metricEditor(i);
@@ -741,9 +947,11 @@
                                 title:"Retirer la métrique",message:"Retirer "+row.label+" du profil ?",confirmLabel:"Retirer"})) metrics.splice(i,1);
                             if(container.isConnected) draw();
                         }
-                    },{inventoryActions:{create:{id:"add-metric",label:"Ajouter une métrique"},
-                        actions:data.code==="synology_dsm" && state.templates.some(t=>t.code===data.code)?
+                    },{inventoryActions:{create:api?undefined:{id:"add-metric",label:"Ajouter une métrique"},
+                        actions:extra?.length?[{name:"extendPve",label:"Ajouter les mesures Proxmox manquantes"}]:data.code==="synology_dsm" && state.templates.some(t=>t.code===data.code)?
                             [{name:"applyTiming",label:"Appliquer les fréquences Synology"}]:[]}});
+                    const extend=container.querySelector("[name=extendPve]");
+                    if(extend)extend.onclick=()=>{metrics.push(...structuredClone(extra));draw();};
                     const apply=container.querySelector("[name=applyTiming]");
                     if(apply)apply.onclick=async()=>{
                         const template=state.templates.find(t=>t.code===data.code);
@@ -757,7 +965,7 @@
                         form.elements.history.value="true";
                         draw();
                     };
-                    container.querySelector("#add-metric").onclick=()=>metricEditor(metrics.length);
+                    if(!api)container.querySelector("#add-metric").onclick=()=>metricEditor(metrics.length);
                 }
                 function metricEditor(index){
                     const m=metrics[index]||{};
@@ -826,7 +1034,8 @@
                         let suffix=2;
                         while(state.profiles.some(p=>p.code===identifier)) identifier=generated.slice(0,59)+"_"+suffix++;
                     }
-                    return {interval_s:readDuration(v,"interval_s"),history:v.history===""?null:v.history==="true",port:data.port,timeout_s:data.timeout_s,retries:data.retries,code:identifier,label:v.label,manufacturer:v.manufacturer,
+                    if(v.switch_family && metrics.some(m=>base.has(m.key)))throw Error("Choisissez des clés distinctes des métriques héritées.");
+                    return {protocol:data.protocol||"snmp",detect_switch:!!data.detect_switch,parent_code:data.parent_code||null,switch_family:v.switch_family||null,interval_s:readDuration(v,"interval_s"),history:v.history===""?null:v.history==="true",port:data.port,timeout_s:data.timeout_s,retries:data.retries,code:identifier,label:v.label,manufacturer:v.manufacturer,
                         device_type:v.device_type,description:v.description,metrics};
                 };
             }
@@ -970,7 +1179,7 @@
                         confirmLabel:"Lancer"}) || !form.isConnected)return;
                     const key="snmp-cycle",notifications=window.NMPSharedUi.notifications;
                     launching=true;run.disabled=true;
-                    notifications.show({key,kind:"loading",message:"Collecte SNMP en cours…"});
+                    notifications.show({key,kind:"loading",message:"Collecte en cours…"});
                     try{
                         const result=await requestJson("/collectors/cycle",{method:"POST",body:JSON.stringify({revision:state.revision}),showGlobalLoading:false,errorPresentation:"inline"});
                         notifications.show({key,kind:result.error?"error":"success",message:result.ok+" réussies, "+result.error+" en erreur ou partielles, "+result.skipped+" ignorées."});
@@ -985,8 +1194,10 @@
             const template = op==="profiles" && !items.some(row=>row.code===code);
             if (template && imported) options.push({value:"",label:"Profil importé"});
             if (template) options.push(...state.templates.map(t => ({
-                value:"template:"+t.code, label:t.label
+                value:"template:"+t.code, label:t.protocol==="proxmox"?t.label+" · API REST":t.label
             })));
+            if(template)options.push(...state.profiles.filter(p=>!p.switch_family && p.protocol==="snmp")
+                .map(p=>({value:"inherit:"+p.code,label:"Hériter de "+p.label})));
             if (context) options.unshift({value:"",label:"Ajouter"});
             const chooser = !editing || context || template;
             fields.innerHTML = chooser ? field({key:"item",label:template?"Modèle de départ":editing?"Configuration":"Affectation",
@@ -1023,7 +1234,8 @@
                 sync();
                 fields.querySelectorAll("input[type=password]").forEach(input=>input.autocomplete="new-password");
             } else {
-                const value = items.find(row => row.code === code)
+                const parent=template && state.profiles.find(p=>"inherit:"+p.code===code);
+                const value = parent ? {parent_code:parent.code,protocol:"snmp",label:"",metrics:[],device_type:parent.device_type} : items.find(row => row.code === code)
                     || state.templates.find(t => "template:"+t.code === code) || examples[op];
                 definition = editDefinition(op, imported || value, !!imported);
             }
@@ -1138,14 +1350,14 @@
                             }));
                         });
                         if(lines.length && lines.every(r=>r.quality===qualityName("auth_error"))){
-                            error.textContent="Authentification refusée. Vérifiez le protocole et les deux mots de passe en SNMPv3.";
+                            error.textContent="Authentification refusée. Vérifiez les identifiants du compte et ses droits.";
                             window.NMPSharedUi.shell.replaceContent(output,"");
                             return false;
                         }
                         renderResults(output,"Mesures",{date:"Date",field:"Champ",instance:"Instance",
                             value:"Valeur",unit:"Unité",quality:"Qualité"},lines,op === "history" ? historySummary(result,Object.fromEntries(metrics.map(m=>[m.key,m]))) : "");
                     }
-                    notifications.show({key:"collector",kind:"success",message:"Opération SNMP terminée."});
+                    notifications.show({key:"collector",kind:"success",message:"Opération de collecte terminée."});
                 } catch (e) {
                     error.textContent = e instanceof SyntaxError ? "Définition JSON invalide." : e.message;
                 }
@@ -1154,6 +1366,11 @@
         if (op === "runs") form.requestSubmit();
     }
     const qualityName = quality=>({ok:"Disponible",auth_error:"Authentification refusée",timeout:"Délai dépassé",
+        tls_changed:"Certificat différent de celui approuvé. Connexion bloquée.",
+        tls_untrusted:"Autorité du certificat HTTPS non reconnue. Vérifiez la chaîne de confiance sur le serveur ITops.",
+        tls_identity:"Le certificat HTTPS ne couvre pas l’adresse IP de cet équipement.",
+        tls_expired:"Certificat HTTPS expiré ou pas encore valide.",
+        tls_invalid:"Certificat HTTPS invalide. Vérifiez le certificat de l’équipement.",
         unsupported:"Non pris en charge",invalid:"Valeur invalide",unavailable:"Indisponible",truncated:"Résultat incomplet"})[quality]||quality;
     function highlighted(metric) {
         return metric?.highlight ?? /^1\.3\.6\.1\.4\.1\.6574\.1\.(1|2|3|4\.1)\.0$/.test(metric?.oid||"");
@@ -1170,6 +1387,11 @@
     }
     function displayValue(row,metric) {
         if(row.value==null) return "—";
+        if(row.unit==="epoch")return new Date(row.value*1000).toLocaleString("fr-FR");
+        if(row.unit==="s" && ["uptime","guest_uptime"].includes(row.metric)){
+            const s=Number(row.value);
+            return s<60?s+" s":[Math.floor(s/86400)+" j",Math.floor(s/3600)%24+" h",Math.floor(s/60)%60+" min"].join(" ");
+        }
         const oid=metric?.oid||"";
         if(/^1\.3\.6\.1\.4\.1\.6574\.1\.(1|3|4\.1)\.0$/.test(oid) && [1,2].includes(row.value))
             return row.value===1?"Normal":"Défaillance";
@@ -1185,7 +1407,7 @@
     }
     function detailData(group) {
         const tabs=new Map([["Général",[]]]),summary=[],issues=[];
-        const rows=group.values.slice().sort((a,b)=>(group.metrics[a.metric]?.display_order||0)-(group.metrics[b.metric]?.display_order||0));
+        const rows=group.values.filter(r=>!r.skipped).sort((a,b)=>(group.metrics[a.metric]?.display_order||0)-(group.metrics[b.metric]?.display_order||0));
         for(const row of rows){
             const metric=group.metrics[row.metric];
             const label=metric?.label||row.field||row.metric;
@@ -1200,6 +1422,7 @@
             if(!tabs.has(name)) tabs.set(name,[]);
             tabs.get(name).push(item);
         }
+        if(group.protocol==="proxmox" && tabs.size>1 && !tabs.get("Général").length)tabs.delete("Général");
         return {summary,tabs,issues};
     }
     // Group table columns by SNMP index, independently of the labels and order in the profile.
@@ -1240,6 +1463,20 @@
                 esc(value)+'</strong><small>'+esc(description)+'</small></div>'+visual+link+'</article>';
         }
         const featured=new Set();
+        if(group.protocol==="proxmox"){
+            const first=key=>items.find(i=>i.row.metric===key);
+            for(const [key,label,image,tone,hint] of [
+                ["cpu","Processeur","telemetry","blue","processor"],["memory","Mémoire","server","violet","total_ram"],
+                ["storage","Partition racine","server","gold","version"],["uptime","En fonctionnement","telemetry","blue","kernel"]
+            ]){
+                const item=first(key);
+                if(item)kpis.push(tile(label,item.value,first(hint)?.value||item.row.instance,
+                    key==="uptime"?icon(image):ring(Number(item.row.value),image),tone,"Nœuds",[key]));
+            }
+            const guests=items.filter(i=>i.row.metric==="guest_status");
+            if(guests.length)kpis.push(tile("VM et LXC",guests.filter(i=>i.row.value==="running").length+" / "+guests.length,
+                "En fonctionnement",icon("server"),"blue","VM et LXC",["guest_status"]));
+        }
         for(const [key,label,image,tone,section,related] of [
             ["cpu","Processeur","telemetry","blue","Processeurs",["cores"]],
             ["memory","Mémoire RAM","server","violet","Mémoire",["ram_total","ram_cached","ram_buffers"]],
@@ -1318,7 +1555,7 @@
         const subject=state.sessionSubject;
         const explorer=Symbol("oids");
         let groups,index=0,selected="Général",tree,expanded=false;
-        const modal=shell.createChildModal({expandInContent:true,onClose:()=>tree?.destroy?.(),title:"Détails SNMP · "+(row.name||row.label||row.ip||row.id),
+        const modal=shell.createChildModal({expandInContent:true,onClose:()=>tree?.destroy?.(),title:"Détails de collecte · "+(row.name||row.label||row.ip||row.id),
             bodyMarkup:'<div class="snmp-details" aria-live="polite">Chargement des mesures…</div>'});
         const host=modal.body.querySelector(".snmp-details");
         const current=()=>host.isConnected && subject===state.sessionSubject;
@@ -1338,7 +1575,7 @@
             group.chartRequest=null;
             group.error="";
             draw();
-            if(!smart) notifications.show({key,kind:"loading",message:"Lecture SNMP en cours…"});
+            if(!smart) notifications.show({key,kind:"loading",message:"Lecture en cours…"});
             try{
                 const values=await read("preview",code,smart);
                 if(smart && !values.length)return;
@@ -1371,7 +1608,7 @@
             }catch(e){group.error=e.message||"Lecture impossible.";}
             finally{
                 group.loading=false;
-                if(!smart) notifications.show({key,kind:group.error?"error":"success",message:group.error||"Lecture SNMP terminée."});
+                if(!smart) notifications.show({key,kind:group.error?"error":"success",message:group.error||"Lecture terminée."});
                 if(current() && groups[index][1]===group) draw();
             }
         }
@@ -1404,16 +1641,23 @@
             const data=detailData(group);
             const {tabs,summary,issues}=data;
             const dashboard=expanded?deviceDashboard(group,data):null;
-            const names=[...tabs.keys(),explorer,null];
-            const highlights=summary.length?summary:[...tabs.values()].flat().filter(item=>!item.row.instance).slice(0,4);
-            const count=group.values.filter(r=>r.quality==="ok").length;
+            const names=[...tabs.keys(),...(group.protocol==="proxmox"?[]:[explorer]),null];
+            let highlights=summary;
+            if(!expanded && group.protocol==="proxmox"){
+                const items=[...tabs.values()].flat();
+                const main=items.filter(({row})=>["cpu","memory","storage","uptime","version","total_ram"].includes(row.metric));
+                highlights=(main.length?main:items).slice(0,8).map(item=>({...item,label:[item.row.instance,item.label].filter(Boolean).join(" · ")}));
+            }else if(!expanded && !summary.length){
+                highlights=[...tabs.values()].flat().filter(item=>!item.row.instance).slice(0,4);
+            }
+            const count=group.values.filter(r=>!r.skipped && r.quality==="ok").length;
             const status=group.loading?"Actualisation en cours…":group.error?
                 group.error+(count?" Dernières valeurs conservées.":""):!permitted()?"Consultation des mesures enregistrées.":"";
 
-            if(!names.includes(selected)) selected="Général";
+            if(!names.includes(selected)) selected=names[0];
             const date=group.previewAt||group.values.reduce((t,v)=>Math.max(t,v.attempt||v.last_success||0),0);
             const info=[row.ip,group.label,group.paused?"Planification suspendue":"",
-                date?new Date(date*1000).toLocaleString("fr-FR"):"",
+                group.values.find(r=>r.model && r.quality==="ok")?.model,date?new Date(date*1000).toLocaleString("fr-FR"):"",
                 group.values.length?count+" valeurs reçues":"Aucune mesure enregistrée",
                 group.previewAt?"Lecture sans enregistrement":""].filter(Boolean).join(" · ");
             const controls=ui.createModalActionsMarkup({buttons:[...(expanded?[]:[{name:"dismiss",label:"Fermer",type:"button"}]),
@@ -1431,7 +1675,7 @@
             const output=host.querySelector("[data-results]");
             if(expanded && permitted()){
                 const node=host.querySelector("[data-charts]");
-                if(selected==="Général")charts(code,group,node);
+                if(selected===names[0])charts(code,group,node);
                 else node.remove();
             }
             if(expanded && selected===null){
@@ -1444,6 +1688,7 @@
                 }
                 const values=Object.entries(group.metrics).flatMap(([key,metric])=>{
                     const matches=readings.get(key)||[];
+                    if(matches.some(r=>r.skipped))return [];
                     return (matches.length?matches:[{}]).map((r,i)=>({
                         id:key+"-"+i,label:metric.label||key,oid:metric.oid?metric.oid+(r.instance!=null && r.instance!==""?"."+r.instance:""):"—",
                         kind:metric.kind==="table"?"Table":"Scalaire",value:displayValue(r,metric),
@@ -1514,8 +1759,8 @@
             if(options.diagnostic){expanded=true;selected=null;modal.setExpanded(true);}
             if(groups.length) await openProfile();
             else host.textContent=!module && osRule(inheritance,row.device_type,row.device_subtype||row.type)
-                ?"Vérifiez la cible, le profil et le compte dans Synchronisation → SNMP → Affectations."
-                :"Aucune affectation SNMP accessible pour cette fiche.";
+                ?"Vérifiez la cible, le profil et le compte dans Synchronisation → Collecte → Affectations."
+                :"Aucune affectation de collecte accessible pour cette fiche.";
         }catch(e){if(current()) host.textContent=e.message;}
     }
     function measurementSections(code,group,admin,button,expanded) {
@@ -1543,8 +1788,8 @@
             buckets.get(part).push({html,instance:row.instance||""});
         }
         const controls=permitted() && !group.paused?[button("Actualiser maintenant",{op:"refresh",body:{code}})]:[];
-        const description=[group.paused?"Collecte suspendue":"",authFailed?"Authentification refusée. Vérifiez le protocole et les identifiants SNMP.":group.values.length?"":"Aucune mesure"].filter(Boolean).join(" · ");
-        const summary=ui.createFormSectionMarkup({title:"SNMP · "+group.label,description,columns:3,
+        const description=[group.paused?"Collecte suspendue":"",authFailed?"Authentification refusée. Vérifiez le protocole et les identifiants.":group.values.length?"":"Aucune mesure"].filter(Boolean).join(" · ");
+        const summary=ui.createFormSectionMarkup({title:"Collecte · "+group.label,description,columns:3,
             fields:[...(buckets.get("")||[]).map(r=>r.html),...controls]});
         buckets.delete("");
         return summary+Array.from(buckets,([part,items])=>{
@@ -1591,12 +1836,12 @@
                         node.disabled = true;
                         try {
                             if (action.op === "decision" && !await window.NMPSharedUi.dialogs.showConfirm({
-                                title:"Proposition SNMP",message:action.body.accept ?
+                                title:"Proposition de collecte",message:action.body.accept ?
                                     "Enregistrer cette valeur dans la fiche ?" : "Refuser cette valeur ?"
                             })) return;
                             await requestJson("/collectors/"+action.op,{method:"POST",body:JSON.stringify(action.body)});
                             if (current()) await this.load(generation,false);
-                            window.NMPSharedUi.notifications.show({key:"snmp-record",kind:"success",message:"Opération SNMP terminée."});
+                            window.NMPSharedUi.notifications.show({key:"snmp-record",kind:"success",message:"Opération de collecte terminée."});
                         } catch (e) {
                             window.NMPSharedUi.dialogs.reportActionError(e);
                         } finally {
@@ -1621,7 +1866,7 @@
                             const address_field=this.dataset.addressField||"ip";
                             const initialIp=this.closest("form")?.elements.namedItem("record_field_"+address_field)?.value||"";
                             editor({requestJson,state:config,op:"bindings",context:{...params,initialAddressField:address_field,initialIp},done,display:bodyMarkup => {
-                                modal = window.NMPSharedUi.shell.createChildModal({title:"Affectation SNMP",bodyMarkup});
+                                modal = window.NMPSharedUi.shell.createChildModal({title:"Affectation de collecte",bodyMarkup});
                                 return modal.body;
                             }});
                         } catch (e) { window.NMPSharedUi.dialogs.reportActionError(e); }
@@ -1710,15 +1955,15 @@
         if (!assigned(row,module)) {
             if (module || inheritance.disabled_devices?.[row.device_type]?.includes(String(row.id)) ||
                 !osRule(inheritance,row.device_type,row.device_subtype||row.type)) return [];
-            return [{id:"snmp:configure",label:"Configurer la collecte SNMP",icon:"telemetry",
-                title:"Ouvrir Synchronisation → SNMP → Affectations",
+            return [{id:"snmp:configure",label:"Configurer la collecte",icon:"telemetry",
+                title:"Ouvrir Synchronisation → Collecte → Affectations",
                 className:"inventory-action-btn is-muted"}];
         }
-        return [{id:"snmp:details",label:"Détails SNMP",title:"Détails SNMP",icon:"telemetry"}];
+        return [{id:"snmp:details",label:"Détails de collecte",title:"Détails de collecte",icon:"telemetry"}];
     }
     function actions(rows,module) {
         if(paused || !permitted() || owner!==state.sessionSubject || !rows.some(row=>assigned(row,module))) return [];
-        return [{id:"snmp:refresh",label:"Actualiser SNMP",title:"Actualiser SNMP",icon:"settings"}];
+        return [{id:"snmp:refresh",label:"Actualiser la collecte",title:"Actualiser la collecte",icon:"settings"}];
     }
     async function refresh(rows,module) {
         const targets = rows.map(row=>({source:module ? "custom" : "device",
@@ -1726,11 +1971,11 @@
         const key = "snmp-batch";
         const report = (message,kind) => window.NMPSharedUi.notifications.show({message,kind,key});
         if (targets.length>100) return report("Sélectionnez au maximum 100 fiches.","error");
-        report("Actualisation SNMP en cours…","loading");
+        report("Actualisation en cours…","loading");
         try {
             const result = await requestJson("/collectors/batch",{method:"POST",
                 body:JSON.stringify({targets}),errorPresentation:"inline"});
-            if (!result.length) return report("Aucune affectation SNMP active pour cette sélection.","info");
+            if (!result.length) return report("Aucune affectation de collecte active pour cette sélection.","info");
             const ok = result.filter(r=>r.quality==="ok").length;
             report(ok+" collecte(s) réussie(s) sur "+result.length,ok === result.length ? "success" : "error");
         } catch(e) { report(e.message,"error"); }

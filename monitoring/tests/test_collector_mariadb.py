@@ -185,7 +185,13 @@ def test_lifecycle(isolated_db, tmp_path, monkeypatch):
     response = client.get("/collectors/status")
     assert response.status_code == 200 and "sentinel" not in response.text
     assert {item["code"] for item in response.json()["templates"]} == {
-        "generic_snmp", "synology_dsm", "generic_printer", "linux", "proxmox_ve"
+        "generic_snmp",
+        "synology_dsm",
+        "generic_printer",
+        "linux",
+        "proxmox_ve",
+        "proxmox_api",
+        "switch_auto",
     }
     assert client.get("/collectors/targets").json() == [["device", "switch", "x"]]
     targets = [dict(source="device", module="switch", record_id="x")]
@@ -527,12 +533,32 @@ def test_lifecycle(isolated_db, tmp_path, monkeypatch):
     )
     identity = f"/collectors/accounts/{local_id}/identity"
     revision = client.get(identity).json()["revision"]
+    isolated_db.save_device_type(code="server",label="Serveur")
+    isolated_db.upsert_device(dtype="server",item=dict(id="pve",name="Node",ip="192.0.2.3",type="ProxmoxVE"))
+    token = {
+        "device_id":"pve",
+        "version": "proxmox",
+        "username": "itops@pve!read",
+        "auth": "fixture-proxmox",
+    }
+    assert (
+        client.put(identity, json={"revision": revision, "value": token}).status_code
+        == 200
+    )
+    info = client.get(identity)
+    assert info.json()["version"] == "proxmox" and "fixture-proxmox" not in info.text
+    assert "fixture-proxmox" not in client.get("/collectors/status").text
+    assert engine.account_secret(info.json()["code"], "auth") == "fixture-proxmox"
+    assert info.json()["device_id"]=="pve"
+    with pytest.raises(Conflict):
+        engine.set_technical_identity(local_id,{"version":"standard"},info.json()["revision"],"sa")
+    revision = info.json()["revision"]
     assert (
         client.put(
             identity,
             json={
                 "revision": revision,
-                "value": {"version": "v2c", "community": "fixture"},
+                "value": {"version": "v2c", "community": "fixture","detach":True},
             },
         ).status_code
         == 200
@@ -688,3 +714,304 @@ def test_central_assignments(isolated_db, tmp_path):
         assert asyncio.run(engine.collect_cycle())["skipped"] == 1
         snapshot.assert_called_once()
     assert client.post("/collectors/cycle", json={"revision": 11}).json()["ok"] == 1
+
+
+def test_proxmox_trust(isolated_db, tmp_path, monkeypatch):
+    from datetime import datetime, timedelta, timezone
+    import ssl
+    import httpx
+    from cryptography import x509
+    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.hazmat.primitives.asymmetric import ec
+    from monitoring.services import collector_tls
+    from monitoring.services.collector_profiles import templates
+
+    vault = ApplicationSecretsVault(tmp_path / "vault")
+    engine = Collector(isolated_db, vault)
+    isolated_db.save_device_type(code="server", label="Lab")
+    isolated_db.upsert_device(
+        dtype="server", item=dict(id="pve", name="Node", ip="192.0.2.3",type="ProxmoxVE")
+    )
+    monkeypatch.setattr(Collector,"technical_record",lambda self,rid: {})
+    profile = next(t for t in templates() if t.code == "proxmox_api")
+    engine.change("profiles", profile.model_dump(), 0)
+    engine.change(
+        "credentials",
+        dict(code="t", version="proxmox", username="test@pve!read", auth="test-token"),
+        1, account="test", target="pve",
+    )
+    target = dict(
+        module="server",
+        record_id="pve",
+        credential_id="t",
+        ip="192.0.2.3",
+        profile_id=profile.code,
+    )
+
+    def server_context():
+        key = ec.generate_private_key(ec.SECP256R1())
+        name = x509.Name([x509.NameAttribute(x509.NameOID.COMMON_NAME, "pve.test")])
+        now = datetime.now(timezone.utc)
+        cert = (
+            x509.CertificateBuilder()
+            .subject_name(name)
+            .issuer_name(name)
+            .public_key(key.public_key())
+            .serial_number(x509.random_serial_number())
+            .not_valid_before(now - timedelta(days=1))
+            .not_valid_after(now + timedelta(days=1))
+            .add_extension(
+                x509.BasicConstraints(ca=False, path_length=None), critical=True
+            )
+            .sign(key, hashes.SHA256())
+        )
+        path = tmp_path / "tls.pem"
+        path.write_bytes(
+            cert.public_bytes(serialization.Encoding.PEM)
+            + key.private_bytes(
+                serialization.Encoding.PEM,
+                serialization.PrivateFormat.PKCS8,
+                serialization.NoEncryption(),
+            )
+        )
+        ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        ctx.load_cert_chain(path)
+        return ctx
+
+    calls = []
+
+    async def api(reader, writer):
+        try:
+            request = await reader.readuntil(b"\r\n\r\n")
+            calls.append(b"PVEAPIToken=test@pve!read=test-token" in request)
+            body = b'{"data":[{"type":"node","node":"n1","status":"online","cpu":0.1}]}'
+            writer.write(b"HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n" + body)
+            await writer.drain()
+        except asyncio.IncompleteReadError:
+            pass
+        finally:
+            writer.close()
+
+    async def run():
+        original = asyncio.open_connection
+        stream = httpx.AsyncClient.stream
+
+        async def route(host, port, **kwargs):
+            assert host == "192.0.2.3" and port == 8006
+            return await original("127.0.0.1", local_port, **kwargs)
+
+        def local(client, method, url, **kwargs):
+            return stream(
+                client,
+                method,
+                url.replace("192.0.2.3:8006", f"127.0.0.1:{local_port}"),
+                **kwargs,
+            )
+
+        monkeypatch.setattr(collector_tls.asyncio, "open_connection", route)
+        monkeypatch.setattr(httpx.AsyncClient, "stream", local)
+        first = server_context()
+        async with await asyncio.start_server(api, "127.0.0.1", 0, ssl=first) as server:
+            local_port = server.sockets[0].getsockname()[1]
+            with pytest.raises(PermissionError):
+                await engine.probe_assignment(target, "nobody")
+            challenge = await engine.probe_assignment(target, "sa")
+            assert challenge["quality"] == "tls_untrusted" and calls == []
+            signed = dict(
+                target,
+                revision=challenge["revision"],
+                approve_certificate=challenge["certificate"]["fingerprint"],
+            )
+            with pytest.raises(Conflict):
+                await engine.probe_assignment(
+                    dict(signed, approve_certificate="fake"), "sa"
+                )
+            assert not calls
+            result = await engine.probe_assignment(signed, "sa")
+            assert result == dict(revision=3, quality="ok") and calls == [True]
+            saved = Collector(isolated_db, vault)
+            assert (await saved.probe_assignment(target, "sa"))["quality"] == "ok"
+            assert (
+                saved.snapshot()[0].trusted_certificate("server", "other", target["ip"])
+                is None
+            )
+            assert (
+                saved.snapshot()[0].trusted_certificate("server", "pve", "192.0.2.4")
+                is None
+            )
+        async with await asyncio.start_server(
+            api, "127.0.0.1", 0, ssl=server_context()
+        ) as server:
+            local_port = server.sockets[0].getsockname()[1]
+            changed = await saved.probe_assignment(target, "sa")
+            assert (
+                changed["quality"] == "tls_changed"
+                and changed["previous"] == signed["approve_certificate"]
+            )
+            assert calls == [True, True]
+            with pytest.raises(Conflict):
+                await saved.probe_assignment(signed, "sa")
+            assert (
+                await saved.probe_assignment(
+                    dict(
+                        target,
+                        revision=3,
+                        approve_certificate=changed["certificate"]["fingerprint"],
+                    ),
+                    "sa",
+                )
+            )["quality"] == "ok"
+            assert calls == [True, True, True]
+
+    asyncio.run(run())
+
+
+def test_device_tokens(isolated_db, tmp_path):
+    from monitoring.services.collector_profiles import templates
+
+    engine = Collector(isolated_db, ApplicationSecretsVault(tmp_path / "vault"))
+    isolated_db.save_device_type(code="server", label="Serveur")
+    for n in range(1, 4):
+        isolated_db.upsert_device(
+            dtype="server",
+            item=dict(id=f"p{n}", name=f"PVE{n}", ip=f"192.0.2.{n}", type="ProxmoxVE"),
+        )
+    account = isolated_db.save_custom_service_record(
+        service_code="technical_accounts", values={"account_name": "API"}, children=[]
+    )["id"]
+    common = dict(version="proxmox", username="test@pve!read")
+    rev = engine.set_technical_identity(
+        account, dict(common, device_id="p1", auth="first-fixture"), 0, "sa"
+    )
+    code = engine.technical_identity(account)["code"]
+    original = engine.snapshot()[0].credentials[code]
+    payload = dict(common, multi_token=True, tokens={"server:p2": "second-fixture"})
+    rev = engine.set_technical_identity(account, dict(payload, tokens={}), rev, "sa")
+    assert engine.snapshot()[0].token_sets[code].refs["server:p1"] == original
+    assert engine.account_secret(code, "token-server:p1") == "first-fixture"
+    profile = next(t for t in templates() if t.code == "proxmox_api")
+    rev = engine.change("profiles", profile.model_dump(), rev)
+    rev = engine.change(
+        "assignments",
+        dict(
+            scope="type",
+            module="server",
+            profile_id=profile.code,
+            credential_id=code,
+            enabled=True,
+            include_future=True,
+        ),
+        rev,
+        actor="sa",
+    )
+    rev = engine.set_technical_identity(account, payload, rev, "sa")
+    assert engine.account_secret(code, "token-server:p2") == "second-fixture"
+    assert "fixture" not in repr(engine.technical_identity(account))
+    assert "fixture" not in engine.snapshot()[0].model_dump_json()
+    for field in ("token-server:p3", "auth"):
+        with pytest.raises(KeyError):
+            engine.account_secret(code, field)
+    bindings = engine.runtime_snapshot(refresh=True)[0].bindings
+    assert {
+        b.record_id: engine.resolve(b.code, True, "sa")[2].auth for b in bindings
+    } == {"p1": "first-fixture", "p2": "second-fixture"}
+    with pytest.raises(ValueError):
+        engine.set_technical_identity(
+            account, dict(payload, tokens={"unknown": "bad-token"}), rev, "sa"
+        )
+    with pytest.raises(Conflict):
+        engine.set_technical_identity(account, payload, rev - 1, "sa")
+    rev = engine.set_technical_identity(
+        account, dict(payload, tokens={"server:p2": "new-fixture"}), rev, "sa"
+    )
+    assert engine.account_secret(code, "token-server:p2") == "new-fixture"
+    rev = engine.set_technical_identity(
+        account, dict(payload, tokens={}, remove_ids=["server:p2"]), rev, "sa"
+    )
+    assert engine.account_secret(code, "token-server:p1") == "first-fixture"
+    with pytest.raises(KeyError):
+        engine.account_secret(code, "token-server:p2")
+
+    second = isolated_db.save_custom_service_record(
+        service_code="technical_accounts", values={"account_name": "API2"}, children=[]
+    )["id"]
+    rev = engine.set_technical_identity(
+        second, dict(payload, version="api_token", tokens={}), rev, "sa"
+    )
+    assert engine.technical_identity(second)["device_ids"] == []
+    with pytest.raises(ValueError):
+        engine.set_technical_identity(second, payload, rev, "sa")
+    assert {b.record_id for b in engine.runtime_snapshot(refresh=True)[0].bindings} == {
+        "p1"
+    }
+    with pytest.raises(ValueError):
+        engine.set_technical_identity(
+            second, dict(payload, tokens={"server:p1": "forbidden-token"}), rev, "sa"
+        )
+    with pytest.raises(ValueError):
+        engine.set_technical_identity(
+            account, dict(version="standard", detach=True), rev, "sa"
+        )
+    rev = engine.set_technical_identity(
+        second, dict(version="standard", detach=True), rev, "sa"
+    )
+    assert engine.technical_identity(second)["version"] == "standard"
+    assert engine.account_secret(code, "token-server:p1") == "first-fixture"
+
+    isolated_db.save_device_type(code="other", label="Autre")
+    isolated_db.upsert_device(
+        dtype="other", item=dict(id="p4", name="Other", ip="192.0.2.10", type="Custom")
+    )
+    rev = engine.change(
+        "assignments",
+        dict(
+            scope="type",
+            module="other",
+            profile_id=profile.code,
+            credential_id=code,
+            enabled=True,
+            include_future=True,
+        ),
+        rev,
+        actor="sa",
+    )
+    catalog = engine.assignment_catalog("sa", scripts=True)
+    candidates = set(catalog["token_candidates"][code])
+    assert {"other:p4", "server:p1", "server:p2", "server:p3"} <= candidates
+    assert all(key.startswith(("other:", "server:")) for key in candidates)
+    snapshot = engine.snapshot()[0].model_copy(deep=True)
+    snapshot.disabled_devices["server"] = ["p1"]
+    # Device IDs are global in MariaDB. Verify namespace isolation separately.
+    duplicate = dict(module="other",id="p1",ip="192.0.2.10",type="Custom")
+    assert engine.token_candidates(snapshot,[duplicate])[code]==["other:p1"]
+    filtered = engine.token_candidates(snapshot, catalog["devices"])[code]
+    assert "server:p1" not in filtered and "other:p4" in filtered
+    for rule in snapshot.os_rules:
+        if rule.module == "other":
+            rule.enabled = False
+    assert "other:p4" not in engine.token_candidates(snapshot, catalog["devices"])[code]
+    rev = engine.set_technical_identity(
+        account,
+        dict(payload, version="api_token", tokens={"other:p4": "other-fixture"}),
+        rev,
+        "sa",
+    )
+    assert engine.account_secret(code, "token-other:p4") == "other-fixture"
+    assert engine.account_secret(code, "token-server:p1") == "first-fixture"
+    rev = engine.set_technical_identity(
+        account,
+        dict(
+            payload,
+            version="api_token",
+            tokens={},
+            remove_ids=["other:p4", "server:p1"],
+        ),
+        rev,
+        "sa",
+    )
+    assert not engine.runtime_snapshot(refresh=True)[0].bindings
+    assert engine.technical_identity(account)["device_ids"] == []
+    rev = engine.set_technical_identity(
+        account, dict(payload, version="api_token"), rev, "sa"
+    )
+    assert engine.account_secret(code, "token-server:p2") == "second-fixture"
