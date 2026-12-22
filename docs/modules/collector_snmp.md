@@ -23,10 +23,10 @@ Un profil manuel hérite des mesures, de la fréquence, de l’historisation et 
 
 ### Proxmox VE par HTTPS
 
-1. Dans **Comptes techniques**, créer un compte local, par exemple **Proxmox-API**. Choisir **Jeton API · multi-jetons**, saisir l’identifiant commun (exemple `itops@pve!monitoring`) et enregistrer sans secret. Pour convertir une fiche individuelle, cocher **Multi-jetons** dans **API Proxmox VE**. Le jeton initial conserve sa référence au coffre.
+1. Dans **Comptes techniques**, créer un compte local, par exemple **Proxmox-API**. Choisir **Jeton API**. Pour un seul serveur, sélectionner l’hyperviseur et saisir l’identifiant et le secret. Pour plusieurs équipements, cocher **Multi-jetons**, saisir l’identifiant commun (exemple `itops@pve!monitoring`) et cliquer sur **Ajouter**. Choisir le premier serveur Proxmox VE disponible, saisir le jeton, valider puis enregistrer. La préparation du jeton ne lance aucune collecte. La conversion d’une fiche individuelle conserve la référence du secret au coffre.
 2. Choisir le modèle **Proxmox VE · API REST**. Sur un profil existant, utiliser **Ajouter les mesures Proxmox manquantes** puis enregistrer.
-3. Dans **Synchronisation → Collecte → Affectations**, sélectionner le profil et le compte partagé. Exemple de cible pour des hôtes indépendants, **OS → Serveur → ProxmoxVE**. Le mode automatique reste réservé aux anciens comptes individuels.
-4. Rouvrir le compte et cliquer sur **+ Ajouter un jeton**. Choisir un équipement, saisir son secret en lecture seule et cliquer sur **Valider**. Répéter puis **Enregistrer** la fiche. Le tableau contient uniquement les jetons renseignés. Les actions de ligne permettent de consulter, remplacer ou retirer un jeton. Le dernier peut être retiré sans supprimer la fiche. Pour revenir en Standard, retirer les affectations avant de confirmer la suppression des secrets.
+3. Dans **Synchronisation → Collecte → Affectations**, sélectionner le profil et le compte partagé. Exemple de cible pour des hôtes indépendants, **OS → Serveur → ProxmoxVE**. Le mode automatique reste réservé aux comptes individuels.
+4. Pour compléter un compte multi-jetons, rouvrir le compte et cliquer sur **Ajouter**. Choisir un équipement, saisir son secret en lecture seule et cliquer sur **Valider**. Répéter puis **Enregistrer** la fiche. Le tableau contient uniquement les jetons renseignés. Les actions de ligne permettent de consulter, remplacer ou retirer un jeton. Le dernier peut être retiré sans supprimer la fiche. Pour revenir en Standard, retirer les affectations avant de confirmer la suppression des secrets.
 5. Tester chaque serveur depuis l’affectation et vérifier son certificat. Les cibles sans jeton sont ignorées.
 
 ### Fonctionnement commun des jetons par équipement

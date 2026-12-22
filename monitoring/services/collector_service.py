@@ -53,9 +53,12 @@ def proxmox_server(module, row):
 # Connector capability -> accepted vault identity. Legacy individual accounts
 # retain their own selection policy, separate from shared assignment resolution.
 def validate_proxmox_token(username, secret=None):
-    if not re.fullmatch(
+    if not isinstance(username, str) or not re.fullmatch(
         r"[a-zA-Z0-9._-]+@[a-zA-Z0-9._-]+![a-zA-Z0-9._-]+", username
-    ) or (secret is not None and not re.fullmatch(r"[a-zA-Z0-9_-]{8,255}", secret)):
+    ) or (
+        secret is not None
+        and (not isinstance(secret, str) or not re.fullmatch(r"[a-zA-Z0-9_-]{8,255}", secret))
+    ):
         raise ValueError("Jeton Proxmox invalide")
 
 
@@ -786,6 +789,21 @@ class Collector:
             default=None,
         )
 
+    def unassigned_token_targets(self, cfg, devices):
+        """Storing a first token must not grant collection or override a rule."""
+        occupied = {device_key("server", rid) for rid in cfg.proxmox_targets.values()}
+        occupied.update(
+            device_key(b.module, b.record_id) for b in cfg.bindings if b.source == "device"
+        )
+        return [
+            device_key("server", row["id"])
+            for row in devices
+            if proxmox_server(row["module"], row)
+            and device_key("server", row["id"]) not in occupied
+            and row["id"] not in cfg.disabled_devices.get("server", [])
+            and not self.winning_rule(cfg, "server", row)
+        ]
+
     def token_candidates(self, cfg, devices):
         """Use the same precedence, address approval and exceptions as projection."""
         result = {}
@@ -909,6 +927,7 @@ class Collector:
                 proxmox_targets=cfg.proxmox_targets,
                 token_sets={k: list(group.refs) for k, group in cfg.token_sets.items()},
                 token_candidates=self.token_candidates(cfg, catalog["devices"]),
+                unassigned_targets=self.unassigned_token_targets(cfg, catalog["devices"]),
                 token_protocols=list(TOKEN_PROTOCOLS),
                 hypervisors=[
                     d["id"]
@@ -1410,6 +1429,24 @@ class Collector:
                 raise ValueError
             catalog = self.assignment_catalog(actor)["devices"]
             allowed = set(self.token_candidates(cfg, catalog).get(existing, []))
+            tokens = data.get("tokens", {})
+            if not isinstance(tokens, dict):
+                raise ValueError
+            pending = tokens.keys() - allowed
+            if pending:
+                reserved = {
+                    key
+                    for code, group in cfg.token_sets.items()
+                    if code != existing
+                    for key in group.refs
+                }
+                if pending & reserved or not pending.issubset(
+                    self.unassigned_token_targets(cfg, catalog)
+                ):
+                    raise ValueError("Équipement indisponible ou déjà affecté")
+                for key in pending:
+                    validate_proxmox_token(data.get("username") or "", tokens[key])
+                allowed.update(pending)
             return self._save_device_tokens(
                 cfg, revision, record_id, existing, label, data, allowed
             )

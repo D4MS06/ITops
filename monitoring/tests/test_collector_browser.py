@@ -436,7 +436,7 @@ def test_shared_forms(browser_loop):
             window.identityWrites=[];
             window.requestJson=async(path,options)=>options?.method==="PUT" ?
                 identityWrites.push(JSON.parse(options.body)) :
-                path.endsWith("/catalog")?{hypervisors:["host"],token_candidates:{shared:["server:host","lab:two"]},devices:[{module:"lab",id:"two",name:"Other",ip:"192.0.2.4"},{module:"server",type:"ProxmoxVE",id:"host",name:"PVE",ip:"192.0.2.3"}]}:
+                path.endsWith("/catalog")?{hypervisors:["host"],unassigned_targets:["server:host"],token_candidates:{shared:["server:host","lab:two"]},devices:[{module:"lab",id:"two",name:"Other",ip:"192.0.2.4"},{module:"server",type:"ProxmoxVE",id:"host",name:"PVE",ip:"192.0.2.3"}]}:
                 {revision:3,version:"v3",code:"v",username:"fixture",auth_protocol:"sha1"};
             window.revealSnmpSecret=(code,field)=>window.lastReveal=[code,field];
             root.innerHTML='<form><itops-technical-identity data-record="id" data-edit="true"></itops-technical-identity>'+
@@ -451,15 +451,19 @@ def test_shared_forms(browser_loop):
         assert page.evaluate("identity.prepare()") is None
         page.locator("[data-snmp-reveal=privacy]").click(timeout=3000)
         assert page.evaluate("lastReveal") == ["v", "privacy"]
-        page.select_option("[name=credential_type]", "proxmox")
+        assert page.locator("[name=credential_type] option").count() == 4
+        page.select_option("[name=credential_type]", "api_token")
         page.select_option("[name=snmp_device_id]", "host",timeout=3000)
         page.check("[name=multi_token]",timeout=3000)
         page.fill("[name=snmp_username]","test@pve!read")
-        assert not page.locator("[name=add_token]").count()
+        page.click("[name=add_token]", timeout=3000)
+        assert page.input_value("[name=token_target]") == "server:host"
+        page.fill("[name=token_secret]", "first-fixture")
+        page.click("[name=confirm_token]")
         page.evaluate("()=>{identity.prepare().then(save=>save())}")
         page.click("[data-itops-confirm-ok]",timeout=3000)
         page.wait_for_function("identityWrites.length===1",timeout=3000)
-        assert page.evaluate("identityWrites.pop().value")=={"version":"proxmox","username":"test@pve!read","multi_token":True,"tokens":{},"remove_ids":[]}
+        assert page.evaluate("identityWrites.pop().value")=={"version":"api_token","username":"test@pve!read","multi_token":True,"tokens":{"server:host":"first-fixture"},"remove_ids":[]}
         page.uncheck("[name=multi_token]")
         assert page.locator("[name=snmp_auth]").count()==1
         assert not page.locator("[name=snmp_privacy],[name=snmp_auth_protocol]").count()

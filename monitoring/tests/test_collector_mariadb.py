@@ -866,6 +866,35 @@ def test_proxmox_trust(isolated_db, tmp_path, monkeypatch):
     asyncio.run(run())
 
 
+def test_first_token_before_assignment(isolated_db, tmp_path):
+    engine = Collector(isolated_db, ApplicationSecretsVault(tmp_path / "vault"))
+    isolated_db.save_device_type(code="server", label="Serveur")
+    isolated_db.upsert_device(
+        dtype="server",
+        item=dict(id="p1", name="PVE", ip="192.0.2.1", type="ProxmoxVE"),
+    )
+    account = isolated_db.save_custom_service_record(
+        service_code="technical_accounts", values={"account_name": "API"}, children=[]
+    )["id"]
+    assert engine.assignment_catalog("sa", scripts=True)["unassigned_targets"] == ["server:p1"]
+    payload = dict(version="api_token", username="test@pve!read", multi_token=True)
+    with pytest.raises(ValueError):
+        engine.set_technical_identity(account, dict(payload, tokens={"server:p2": "unknown-fixture"}), 0, "sa")
+    engine.set_technical_identity(account, dict(payload, tokens={"server:p1": "first-fixture"}), 0, "sa")
+    code = engine.technical_identity(account)["code"]
+    assert engine.account_secret(code, "token-server:p1") == "first-fixture"
+    other = isolated_db.save_custom_service_record(
+        service_code="technical_accounts", values={"account_name": "Other"}, children=[]
+    )["id"]
+    update = dict(payload, tokens={"server:p1": "second-fixture"})
+    revision = engine.snapshot()[1]
+    with pytest.raises(ValueError):
+        engine.set_technical_identity(other, update, revision, "sa")
+    engine.set_technical_identity(account, update, revision, "sa")
+    assert engine.account_secret(code, "token-server:p1") == "second-fixture"
+    assert not engine.runtime_snapshot(refresh=True)[0].bindings
+
+
 def test_device_tokens(isolated_db, tmp_path):
     from monitoring.services.collector_profiles import templates
 

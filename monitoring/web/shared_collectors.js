@@ -143,7 +143,6 @@
     }
 
     function snmpFields(version,field,secret,stored={}) {
-        if(version==="api_token")return [field({key:"username",label:"Identifiant commun",value:stored.username||"",required:true,maxLength:128})];
         if(version==="proxmox") return [
             field({key:"username",label:"Identifiant du jeton",value:stored.username||"",required:true,placeholder:"itops@pve!monitoring"}),
             secret("auth","Secret du jeton","Jeton Proxmox en lecture seule")];
@@ -162,7 +161,10 @@
 
     function deviceTokenFields(host,slot,catalog,stored){
         const {shell,formControls:ui,dialogs}=window.NMPSharedUi;
-        const eligible=new Set(catalog.token_candidates?.[stored.code]||[]);
+        const assigned=new Set(catalog.token_candidates?.[stored.code]||[]);
+        const reserved=new Set(Object.entries(catalog.token_sets||{})
+            .filter(([code])=>code!==stored.code).flatMap(([,ids])=>ids));
+        const eligible=new Set([...assigned,...(catalog.unassigned_targets||[]).filter(id=>!reserved.has(id))]);
         const devices=new Map(catalog.devices.map(d=>[deviceKey(d),d]));
         const saved=new Set(stored.device_ids||[]);
         if(stored.device_key)saved.add(stored.device_key);
@@ -202,10 +204,9 @@
             tree?.destroy?.();
             shell.replaceContent(editor,"");
             const rows=[...active].map(id=>({id,name:label(id),ip:devices.get(id)?.ip||"—",
-                status:updates.has(id)?"À enregistrer":eligible.has(id)?"Enregistré":"Hors affectation"}));
-            const hint=!stored.code?"Enregistrez le compte puis sélectionnez-le dans une affectation de collecte.":
-                !eligible.size?"Aucune cible active. Vérifiez les affectations de ce compte.":
-                remaining().length?"Les modifications seront appliquées à l’enregistrement de la fiche.":"Tous les équipements affectés ont un jeton.";
+                status:updates.has(id)?"À enregistrer":assigned.has(id)?"Enregistré":"Hors affectation"}));
+            const hint=remaining().length?"Ajoutez un jeton par équipement. La collecte nécessite une affectation dans Synchronisation → Collecte → Affectations.":
+                active.size?"Aucun autre équipement disponible. Pour activer la collecte, vérifiez Synchronisation → Collecte → Affectations.":"Aucun équipement disponible. Vérifiez le type Proxmox VE dans l’inventaire et les affectations de collecte.";
             tree=renderResults(list,"Jetons par équipement",{name:"Équipement",ip:"Adresse IP",status:"État"},rows,"",{
                 rowActions:([row])=>[
                     ...(saved.has(row.id)&&!updates.has(row.id)?[{id:"reveal",label:"Consulter le jeton",icon:"key"}]:[]),
@@ -219,7 +220,7 @@
                         active.delete(row.id);updates.delete(row.id);draw();
                     }
                 }
-            },{description:hint,inventoryActions:{create:remaining().length?{name:"add_token",icon:"plus",label:"Ajouter un jeton"}:undefined}});
+            },{description:hint,inventoryActions:{create:remaining().length?{name:"add_token",icon:"plus",label:"Ajouter"}:undefined}});
             const add=list.querySelector("[name=add_token]");
             if(add)add.onclick=()=>{if(!editor.childElementCount)edit();};
         }
@@ -250,14 +251,14 @@
                 if(!this.isConnected) return;
                 this.stored=stored;
                 const field=ui.createFieldMarkup;
-                ui.shell.replaceContent(this,field({key:"credential_type",label:"Type d’identifiant",value:stored.version,
-                    disabled:!canEdit,options:[{value:"standard",label:"Standard"},{value:"v2c",label:"SNMPv2c"},{value:"v3",label:"SNMPv3"},{value:"api_token",label:"Jeton API · multi-jetons"},{value:"proxmox",label:"API Proxmox VE"}]})+
+                ui.shell.replaceContent(this,field({key:"credential_type",label:"Type d’identifiant",value:stored.version==="proxmox"?"api_token":stored.version,
+                    disabled:!canEdit,options:[{value:"standard",label:"Standard"},{value:"v2c",label:"SNMPv2c"},{value:"v3",label:"SNMPv3"},{value:"api_token",label:"Jeton API"}]})+
                     '<div class="modal-settings-grid" data-account-fields></div>');
                 const selector=this.querySelector("select");
                 const container=this.querySelector("[data-account-fields]");
                 const draw=()=>{
-                    const version=selector.value;
-                    const existing=version===stored.version;
+                    const version=selector.value==="api_token"?"proxmox":selector.value;
+                    const existing=version===stored.version || (version==="proxmox" && stored.multi_token);
                     this.version=version;
                     this.readTokens=null;
                     this.disposeTokens?.();
@@ -277,7 +278,7 @@
                         })+'</div>';
                     };
                     ui.shell.replaceContent(container,snmpFields(version,control,secret,existing?stored:{}).join(""));
-                    if(["api_token","proxmox"].includes(version) && canEdit){
+                    if(version==="proxmox" && canEdit){
                         const list=document.createElement("div");
                         list.className="modal-form";
                         container.after(list);
@@ -285,11 +286,7 @@
                         list.textContent="Chargement des affectations…";
                         this.targets=requestJson("/collectors/catalog",{showGlobalLoading:false,errorPresentation:"inline"}).then(catalog=>{
                             if(!list.isConnected)return;
-                            if(version==="api_token"){
-                                this.readTokens=deviceTokenFields(this,list,catalog,stored);
-                                return;
-                            }
-                            const multi=field({key:"multi_token",inputType:"checkbox",label:"Multi-jetons · un jeton par équipement",uncheckedValue:null});
+                            const multi=field({key:"multi_token",inputType:"checkbox",label:"Multi-jetons · un jeton par équipement",disabled:!!stored.multi_token,uncheckedValue:null});
                             container.insertAdjacentHTML("afterbegin",multi);
                             const slot=document.createElement("div");
                             container.prepend(slot);
@@ -301,18 +298,22 @@
                             const input=container.querySelector('[name="snmp_auth"]');
                             const single=input.closest(".password-reveal-field")||input.closest("[data-shared-field]")||input.parentElement;
                             const update=()=>{
+                                if(mode.checked)input.value="";
                                 single.hidden=mode.checked;
                                 input.disabled=mode.checked;
                                 slot.hidden=mode.checked;
                                 list.hidden=!mode.checked;
-                                this.disposeTokens?.();
-                                this.readTokens=null;
-                                ui.shell.replaceContent(list,"");
                                 ui.shell.replaceContent(slot,"");
                                 if(mode.checked)this.readTokens=deviceTokenFields(this,list,catalog,stored);
-                                else ui.shell.replaceContent(slot,control({key:"device_id",label:"Hyperviseur",required:true,value:stored.device_id||"",
+                                else if(this.readTokens){
+                                    this.disposeTokens?.();
+                                    this.readTokens=null;
+                                    ui.shell.replaceContent(list,"");
+                                }
+                                if(!mode.checked)ui.shell.replaceContent(slot,control({key:"device_id",label:"Hyperviseur",required:true,value:stored.device_id||"",
                                     options:[{value:"",label:"Choisir un hyperviseur"},...devices.map(d=>({value:d.id,label:d.name+" · "+d.ip}))]}));
                             };
+                            mode.checked=!!stored.multi_token;
                             mode.onchange=update;
                             update();
                         }).catch(()=>{list.hidden=false;list.textContent="Affectations indisponibles. Rouvrez la fiche.";});
@@ -332,10 +333,6 @@
             if(!this.stored || !this.isConnected) throw Error("Rouvrez la fiche pour vérifier les identifiants.");
             if(this.dataset.edit!=="true") return null;
             const version=this.version,stored=this.stored;
-            if(version==="api_token"){
-                await this.targets;
-                if(!this.readTokens)throw Error("Affectations indisponibles. Rouvrez la fiche.");
-            }
             if(version==="proxmox"){
                 await this.targets;
                 if(!this.readTokens && !this.querySelector("[name=snmp_device_id]")?.value)throw Error("Sélectionnez un hyperviseur Proxmox disponible.");
@@ -349,14 +346,14 @@
             if(this.readTokens){
                 const patch=this.readTokens();
                 if(stored.multi_token && !Object.keys(patch.tokens).length && !patch.remove_ids.length && value.username===stored.username)return null;
-                Object.assign(value,patch);
+                Object.assign(value,patch,{version:"api_token"});
             }
             if(version===stored.version && Object.entries(value).every(([k,v])=>v===stored[k])) return null;
             if(version!==stored.version && ((version==="v2c" && !value.community) || (version==="v3" && (!value.auth || !value.privacy))))
                 throw Error("Complétez les identifiants SNMP.");
             if(version==="v3" && (!value.username.trim() || [value.auth,value.privacy].some(v=>v!==undefined && v.length<8)))
                 throw Error("Vérifiez le nom d’utilisateur et les mots de passe SNMPv3 (8 caractères minimum).");
-            if(stored.multi_token && !["standard","api_token"].includes(version))throw Error("Retirez les associations et repassez ce compte en Standard avant de changer de protocole.");
+            if(stored.multi_token && !["standard","api_token"].includes(value.version))throw Error("Retirez les associations et repassez ce compte en Standard avant de changer de protocole.");
             if((stored.device_id||stored.multi_token) && !["proxmox","api_token"].includes(version))value.detach=true;
             if(version==="standard" && stored.in_use && !value.detach) throw Error("Ce compte est utilisé. Modifiez d’abord les associations de collecte.");
             if(stored.code && !await window.NMPSharedUi.dialogs.showConfirm({
