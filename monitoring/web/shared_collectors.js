@@ -186,6 +186,17 @@
             })};
     }
 
+    function tokenInterfaceUrl(device){
+        const remote=window.NMPRemoteActions;
+        if(!remote||!device?.web_url?.trim())return "";
+        const target={...device,device_type:device.module};
+        try{
+            const url=new URL(remote.builtinActionUrl(target,"web"));
+            if(!["http:","https:"].includes(url.protocol)||url.username||url.password)return "";
+            return remote.shouldUseSwitchWebProxy(target)?remote.switchWebProxyUrl(target,state.token):url.href;
+        }catch{return "";}
+    }
+
     function deviceTokenFields(host,slot,inventory,stored){
         const {shell,formControls:ui,dialogs}=window.NMPSharedUi;
         const {devices,eligible}=inventory;
@@ -225,19 +236,32 @@
                 const options=choices.map(value=>({value,label:[label(value),devices.get(value)?.ip].filter(Boolean).join(" · ")}));
                 if(!id)options.unshift({value:"",label:choices.length?"Choisir un équipement":"Aucun équipement disponible"});
                 shell.replaceContent(fields,ui.createFormSectionMarkup({columns:1,fields:[
-                    ui.createFieldMarkup({key:"token_target",label:"Équipement",disabled:!!id||!choices.length,value:id||"",options}),
+                    '<div class="shared-field-with-action">'+
+                        ui.createFieldMarkup({key:"token_target",label:"Équipement",disabled:!!id||!choices.length,value:id||"",options})+
+                        ui.createActionButtonMarkup({name:"open_interface",type:"button",label:"Ouvrir l’interface",title:"Ouvrir dans un nouvel onglet"})+
+                    '</div>',
                     ui.createFieldMarkup({key:"token_secret",label:"Jeton",disabled:!choices.length,inputType:"password",autocomplete:"new-password",maxLength:255})
                 ]}));
                 error.textContent="";
                 confirm.disabled=!choices.length;
+                const target=form.elements.token_target;
+                const open=form.elements.open_interface;
+                const interfaceUrl=()=>tokenInterfaceUrl(devices.get(target.value));
+                const updateInterface=()=>{open.hidden=!interfaceUrl();};
+                target.onchange=updateInterface;
+                updateInterface();
+                open.onclick=()=>{
+                    const url=interfaceUrl();
+                    if(url)window.open(url,"_blank","noopener,noreferrer");
+                };
                 const secret=form.elements.token_secret;
                 secret.oninput=()=>{
                     for(const field of filters.querySelectorAll("select"))field.disabled=!!secret.value;
-                    form.elements.token_target.disabled=!!id||!!secret.value&&!!form.elements.token_target.value;
+                    target.disabled=!!id||!!secret.value&&!!target.value;
                 };
                 form.onsubmit=event=>{
                     event.preventDefault();
-                    const key=id||form.elements.token_target.value;
+                    const key=id||target.value;
                     if(!choices.includes(key)||!secret.value.trim()){
                         error.textContent="Sélectionnez un équipement et saisissez son jeton.";
                         return;

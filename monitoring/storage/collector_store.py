@@ -245,15 +245,28 @@ class CollectorStore:
             (json.dumps(config),),
         )
 
-    def device_inventory(self):
+    def device_inventory(self, *, include_web=False):
         with self.transaction() as cur:
-            cur.execute(
-                "SELECT dtype,id,name,ip,subtype FROM devices ORDER BY dtype,name,id"
-            )
-            return [
-                dict(module=t, id=str(i), name=n or "", ip=ip or "", type=subtype or "")
-                for t, i, n, ip, subtype in cur.fetchall()
-            ]
+            columns = "dtype,id,name,ip,subtype"
+            if include_web:
+                columns += (
+                    ",web_url,CASE WHEN dtype='switch' THEN "
+                    "JSON_VALUE(custom_data, '$.web_direct_no_proxy') END"
+                )
+            cur.execute(f"SELECT {columns} FROM devices ORDER BY dtype,name,id")
+            devices = []
+            for t, i, n, ip, subtype, *web in cur.fetchall():
+                device = dict(module=t, id=str(i), name=n or "", ip=ip or "", type=subtype or "")
+                if include_web:
+                    address, direct = web
+                    # Keep credentials and session parameters out of the token catalog.
+                    address = (address or "").partition("#")[0].partition("?")[0].strip()
+                    if address and "@" not in address:
+                        device["web_url"] = address
+                        if direct is not None:
+                            device["custom_data"] = {"web_direct_no_proxy": direct}
+                devices.append(device)
+            return devices
 
     def device_types(self):
         with self.transaction() as cur:

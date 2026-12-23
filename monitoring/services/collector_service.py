@@ -907,13 +907,14 @@ class Collector:
             )
         return cfg.model_copy(update={"bindings": bindings})
 
-    def _inventory_catalog(self, actor):
+    def _inventory_catalog(self, actor, *, include_web=False):
         if not self.is_admin(actor) or not self.permits_source(
             actor, "device", "", "read"
         ):
             raise PermissionError
         return dict(
-            types=self.store.device_types(), devices=self.store.device_inventory()
+            types=self.store.device_types(),
+            devices=self.store.device_inventory(include_web=include_web),
         )
 
     @staticmethod
@@ -927,7 +928,7 @@ class Collector:
         return owners
 
     def token_catalog(self, actor):
-        catalog = self._inventory_catalog(actor)
+        catalog = self._inventory_catalog(actor, include_web=True)
         cfg, _ = self.snapshot()
         catalog["owners"] = self._token_owners(cfg)
         # Existing individual Proxmox accounts retain their automatic selection.

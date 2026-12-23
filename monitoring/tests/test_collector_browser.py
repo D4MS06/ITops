@@ -47,6 +47,7 @@ def test_shared_forms(browser_loop):
             "shared_auth",
             "shared_ui",
             "shared_download",
+            "shared_remote_actions",
             "shared_collectors",
             "shared_device_editor",
             "shared_device_editor_controller",
@@ -436,7 +437,7 @@ def test_shared_forms(browser_loop):
             window.identityWrites=[];
             window.requestJson=async(path,options)=>options?.method==="PUT" ?
                 identityWrites.push(JSON.parse(options.body)) :
-                path.endsWith("/catalog")?{hypervisors:["host"],owners:{"lab:blocked":"other"},types:[{code:"server",label:"Serveur"}],devices:[{module:"lab",id:"blocked",name:"Reserved",type:"Linux"},{module:"lab",type:"Linux",id:"two",name:"Other",ip:"192.0.2.4"},{module:"server",type:"ProxmoxVE",id:"host",name:"PVE",ip:"192.0.2.3"}]}:
+                path.endsWith("/catalog")?{hypervisors:["host"],owners:{"lab:blocked":"other"},types:[{code:"server",label:"Serveur"}],devices:[{module:"lab",id:"blocked",name:"Reserved",type:"Linux"},{module:"lab",type:"Linux",id:"two",name:"Other",ip:"192.0.2.4"},{module:"server",type:"ProxmoxVE",id:"host",name:"PVE",ip:"192.0.2.3",web_url:"https://192.0.2.3:8006"}]}:
                 {revision:3,version:"v3",code:"v",username:"fixture",auth_protocol:"sha1"};
             window.revealSnmpSecret=(code,field)=>window.lastReveal=[code,field];
             root.innerHTML='<form><itops-technical-identity data-record="id" data-edit="true"></itops-technical-identity>'+
@@ -466,11 +467,20 @@ def test_shared_forms(browser_loop):
         assert page.input_value("[name=token_target]") == ""
         assert page.locator('[role="dialog"] [data-token-editor]').is_visible()
         assert page.locator("[name=token_target] option").count() == 3
+        assert page.is_hidden("[name=open_interface]")
+        page.select_option("[name=token_target]", "server:host")
+        assert page.is_visible("[name=open_interface]")
+        page.select_option("[name=token_target]", "lab:two")
+        assert page.is_hidden("[name=open_interface]")
         page.select_option("[name=token_type]", "server")
         page.select_option("[name=token_os]", "ProxmoxVE")
         assert page.locator("[name=token_target] option").count() == 2
         page.select_option("[name=token_target]", "server:host")
         page.fill("[name=token_secret]", "first-fixture")
+        page.evaluate("() => {window.open=(...args)=>window.opened=args;}")
+        page.click("[name=open_interface]")
+        assert page.evaluate("window.opened") == ["https://192.0.2.3:8006/", "_blank", "noopener,noreferrer"]
+        assert page.input_value("[name=token_secret]") == "first-fixture"
         page.click("[name=confirm_token]")
         assert not page.locator("[data-token-editor]").count()
         page.click("[name=add_token]")
@@ -479,6 +489,7 @@ def test_shared_forms(browser_loop):
         assert page.input_value("[name=token_os]") == ""
         page.select_option("[name=token_os]", "Linux")
         page.select_option("[name=token_target]", "lab:two")
+        assert page.is_hidden("[name=open_interface]")
         page.fill("[name=token_secret]", "token.with+symbols")
         page.click("[name=confirm_token]")
         assert not page.locator("[data-token-editor]").count()
@@ -519,6 +530,7 @@ def test_shared_forms(browser_loop):
         assert page.evaluate("lastReveal")==["shared","token-server:host"]
         page.click("[data-token-list] [data-tree-action=edit]",timeout=3000)
         assert page.is_disabled("[name=token_target]")
+        assert page.is_visible("[name=open_interface]")
         assert not page.locator("[name=token_type]").count()
         page.fill("[name=token_secret]", "replacement-fixture")
         page.click("[name=confirm_token]")

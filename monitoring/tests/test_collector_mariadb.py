@@ -871,18 +871,22 @@ def test_first_token_before_assignment(isolated_db, tmp_path):
     isolated_db.save_device_type(code="server", label="Serveur")
     isolated_db.upsert_device(
         dtype="server",
-        item=dict(id="p1", name="PVE", ip="192.0.2.1", type="ProxmoxVE"),
+        item=dict(id="p1", name="PVE", ip="192.0.2.1", type="ProxmoxVE",
+                  web_url="https://user@192.0.2.1"),
     )
     account = isolated_db.save_custom_service_record(
         service_code="technical_accounts", values={"account_name": "API"}, children=[]
     )["id"]
     isolated_db.upsert_device(
         dtype="server",
-        item=dict(id="vm", name="VM Proxmox", ip="192.0.2.2", type="Linux"),
+        item=dict(id="vm", name="VM Proxmox", ip="192.0.2.2", type="Linux", web_url="https://192.0.2.2:8006?session=fixture#fragment"),
     )
     with pytest.raises(PermissionError):
         engine.token_catalog("nobody")
     catalog = engine.token_catalog("sa")
+    assert all("web_url" not in d for d in engine.store.device_inventory())
+    assert "web_url" not in next(d for d in catalog["devices"] if d["id"] == "p1")
+    assert next(d for d in catalog["devices"] if d["id"] == "vm")["web_url"] == "https://192.0.2.2:8006"
     systems = {(d["module"], d["id"]): d["type"] for d in catalog["devices"]}
     assert systems["server", "vm"] == "Linux"
     assert systems["server", "p1"] == "ProxmoxVE"
