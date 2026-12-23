@@ -53,11 +53,18 @@ def proxmox_server(module, row):
 # Connector capability -> accepted vault identity. Legacy individual accounts
 # retain their own selection policy, separate from shared assignment resolution.
 def validate_proxmox_token(username, secret=None):
-    if not isinstance(username, str) or not re.fullmatch(
-        r"[a-zA-Z0-9._-]+@[a-zA-Z0-9._-]+![a-zA-Z0-9._-]+", username
-    ) or (
-        secret is not None
-        and (not isinstance(secret, str) or not re.fullmatch(r"[a-zA-Z0-9_-]{8,255}", secret))
+    if (
+        not isinstance(username, str)
+        or not re.fullmatch(
+            r"[a-zA-Z0-9._-]+@[a-zA-Z0-9._-]+![a-zA-Z0-9._-]+", username
+        )
+        or (
+            secret is not None
+            and (
+                not isinstance(secret, str)
+                or not re.fullmatch(r"[a-zA-Z0-9_-]{8,255}", secret)
+            )
+        )
     ):
         raise ValueError("Jeton Proxmox invalide")
 
@@ -284,6 +291,9 @@ class DeviceTokens(Contract):
     """One vault reference per equipment. Only references belong in configuration."""
 
     refs: dict[str, str] = Field(default_factory=dict, max_length=500)
+    single: bool = False
+    filter_type: str = Field(default="", max_length=128)
+    filter_os: str = Field(default="", max_length=255)
 
     @model_validator(mode="before")
     @classmethod
@@ -302,6 +312,8 @@ class DeviceTokens(Contract):
 
     @model_validator(mode="after")
     def check_refs(self):
+        if self.single and len(self.refs) != 1:
+            raise ValueError("Un seul équipement est requis")
         if (
             any(
                 not key.partition(":")[0] or not key.partition(":")[2]
@@ -789,27 +801,10 @@ class Collector:
             default=None,
         )
 
-    def unassigned_token_targets(self, cfg, devices):
-        """Storing a first token must not grant collection or override a rule."""
-        occupied = {device_key("server", rid) for rid in cfg.proxmox_targets.values()}
-        occupied.update(
-            device_key(b.module, b.record_id) for b in cfg.bindings if b.source == "device"
-        )
-        return [
-            device_key("server", row["id"])
-            for row in devices
-            if proxmox_server(row["module"], row)
-            and device_key("server", row["id"]) not in occupied
-            and row["id"] not in cfg.disabled_devices.get("server", [])
-            and not self.winning_rule(cfg, "server", row)
-        ]
-
     def token_candidates(self, cfg, devices):
         """Use the same precedence, address approval and exceptions as projection."""
         result = {}
-        occupied = {
-            key: code for code, group in cfg.token_sets.items() for key in group.refs
-        }
+        occupied = self._token_owners(cfg)
         projected = self.project(cfg, devices, include_pending=True)
         for binding in projected.bindings:
             if (
@@ -912,14 +907,37 @@ class Collector:
             )
         return cfg.model_copy(update={"bindings": bindings})
 
-    def assignment_catalog(self, actor, *, scripts=False):
+    def _inventory_catalog(self, actor):
         if not self.is_admin(actor) or not self.permits_source(
             actor, "device", "", "read"
         ):
             raise PermissionError
-        catalog = dict(
+        return dict(
             types=self.store.device_types(), devices=self.store.device_inventory()
         )
+
+    @staticmethod
+    def _token_owners(cfg):
+        owners = {
+            device_key("server", rid): code for code, rid in cfg.proxmox_targets.items()
+        }
+        owners.update(
+            {key: code for code, group in cfg.token_sets.items() for key in group.refs}
+        )
+        return owners
+
+    def token_catalog(self, actor):
+        catalog = self._inventory_catalog(actor)
+        cfg, _ = self.snapshot()
+        catalog["owners"] = self._token_owners(cfg)
+        # Existing individual Proxmox accounts retain their automatic selection.
+        catalog["hypervisors"] = [
+            d["id"] for d in catalog["devices"] if proxmox_server(d["module"], d)
+        ]
+        return catalog
+
+    def assignment_catalog(self, actor, *, scripts=False):
+        catalog = self._inventory_catalog(actor)
         if scripts:
             cfg, revision = self.snapshot()
             catalog.update(
@@ -927,7 +945,6 @@ class Collector:
                 proxmox_targets=cfg.proxmox_targets,
                 token_sets={k: list(group.refs) for k, group in cfg.token_sets.items()},
                 token_candidates=self.token_candidates(cfg, catalog["devices"]),
-                unassigned_targets=self.unassigned_token_targets(cfg, catalog["devices"]),
                 token_protocols=list(TOKEN_PROTOCOLS),
                 hypervisors=[
                     d["id"]
@@ -1060,7 +1077,9 @@ class Collector:
             if rule.credential_id:
                 if rule.credential_id not in cfg.token_sets:
                     raise ValueError("Compte multi-jetons requis")
-                self._stored_access(cfg, rule.credential_id).require_protocol(profile)
+                require_token_protocol(
+                    profile, self._stored_access(cfg, rule.credential_id).username
+                )
         else:
             if not rule.credential_id:
                 raise ValueError
@@ -1327,7 +1346,11 @@ class Collector:
         if not code:
             return dict(version="standard", revision=revision)
         access = self._stored_access(cfg, code)
+        group = cfg.token_sets.get(code)
         return dict(
+            single=bool(group and group.single),
+            filter_type=group.filter_type if group else "",
+            filter_os=group.filter_os if group else "",
             version="api_token" if code in cfg.token_sets else access.version,
             revision=revision,
             code=code,
@@ -1425,30 +1448,41 @@ class Collector:
                 "username",
                 "tokens",
                 "remove_ids",
+                "single",
+                "filter_type",
+                "filter_os",
             }:
                 raise ValueError
-            catalog = self.assignment_catalog(actor)["devices"]
-            allowed = set(self.token_candidates(cfg, catalog).get(existing, []))
-            tokens = data.get("tokens", {})
-            if not isinstance(tokens, dict):
+            updates = data.get("tokens", {})
+            if not isinstance(updates, dict):
                 raise ValueError
-            pending = tokens.keys() - allowed
-            if pending:
-                reserved = {
-                    key
-                    for code, group in cfg.token_sets.items()
-                    if code != existing
-                    for key in group.refs
-                }
-                if pending & reserved or not pending.issubset(
-                    self.unassigned_token_targets(cfg, catalog)
-                ):
-                    raise ValueError("Équipement indisponible ou déjà affecté")
-                for key in pending:
-                    validate_proxmox_token(data.get("username") or "", tokens[key])
-                allowed.update(pending)
+            owners = self._token_owners(cfg)
+            changed = {
+                device_key(row["module"], row["id"]): row
+                for row in self._inventory_catalog(actor)["devices"]
+                if device_key(row["module"], row["id"]) in updates
+            }
+            if updates.keys() - changed.keys() or any(
+                owners.get(key) not in (None, existing) for key in updates
+            ):
+                raise ValueError("Équipement indisponible")
+            if updates and existing in cfg.token_sets:
+                # A shared account can serve different connectors.
+                projected = self.project(cfg, changed.values(), include_pending=True)
+                profiles = {profile.code: profile for profile in cfg.profiles}
+                for binding in projected.bindings:
+                    if (
+                        isinstance(binding, AppliedBinding)
+                        and binding.enabled
+                        and binding.credential_id == existing
+                        and not cfg.excluded(binding)
+                    ):
+                        key = device_key(binding.module, binding.record_id)
+                        require_token_protocol(
+                            profiles[binding.profile_id], data["username"], updates[key]
+                        )
             return self._save_device_tokens(
-                cfg, revision, record_id, existing, label, data, allowed
+                cfg, revision, record_id, existing, label, data
             )
         if existing in cfg.token_sets:
             if data != {"version": "standard", "detach": True}:
@@ -1516,16 +1550,12 @@ class Collector:
             target=target,
         )
 
-    def _save_device_tokens(
-        self, snapshot, revision, record_id, existing, label, data, allowed
-    ):
+    def _save_device_tokens(self, snapshot, revision, record_id, existing, label, data):
         """Apply a partial update. Omitted devices keep their exact vault reference."""
         updates = data.get("tokens", {})
         removed = data.get("remove_ids", [])
-        if (
-            not isinstance(updates, dict)
-            or not isinstance(removed, list)
-            or not all(isinstance(r, str) for r in removed)
+        if not isinstance(removed, list) or not all(
+            isinstance(r, str) for r in removed
         ):
             raise ValueError
         code = existing or "account_" + uuid.uuid4().hex
@@ -1542,11 +1572,7 @@ class Collector:
                 if not rid:
                     raise ValueError
                 refs[device_key("server", rid)] = cfg.credentials[code]
-        if (
-            set(removed) - refs.keys()
-            or set(removed) & updates.keys()
-            or updates.keys() - allowed
-        ):
+        if set(removed) - refs.keys() or set(removed) & updates.keys():
             raise ValueError
         old = set(refs.values())
         if existing:
@@ -1554,17 +1580,11 @@ class Collector:
         for rid in removed:
             del refs[rid]
         username = data["username"]
+        if not isinstance(username, str) or not username.strip():
+            raise ValueError("Identifiant requis")
         if previous and username != previous.username and refs.keys() - updates.keys():
             raise ValueError("Remplacez les jetons pour modifier l’identifiant commun")
         pending = {}
-        profiles = {p.code: p for p in cfg.profiles}
-        protocols = {}
-        for rule in cfg.os_rules:
-            if rule.credential_id == code:
-                profile = profiles[rule.profile_id]
-                protocols[profile.protocol] = profile
-        for profile in protocols.values():
-            require_token_protocol(profile, username)
         for rid, secret in updates.items():
             access = Access(
                 code=code,
@@ -1574,12 +1594,15 @@ class Collector:
                 networks=previous.networks if previous else [],
             )
             ref = "collector-" + uuid.uuid4().hex
-            for profile in protocols.values():
-                access.require_protocol(profile)
             refs[rid] = ref
             pending[ref] = access
         cfg.technical_accounts[code] = record_id
-        cfg.token_sets[code] = DeviceTokens(refs=refs)
+        cfg.token_sets[code] = DeviceTokens(
+            refs=refs,
+            single=data.get("single", False),
+            filter_type=data.get("filter_type", group.filter_type if group else ""),
+            filter_os=data.get("filter_os", group.filter_os if group else ""),
+        )
         if refs:
             cfg.credentials[code] = next(iter(refs.values()))
         else:
@@ -1638,6 +1661,7 @@ class Collector:
                 record_id=cfg.technical_accounts.get(code),
                 label=cfg.credential_labels.get(code, code),
                 multi_token=code in cfg.token_sets,
+                single=code in cfg.token_sets and cfg.token_sets[code].single,
                 systems="ProxmoxVE"
                 if code in cfg.proxmox_targets
                 else ", ".join(os_names),
@@ -1667,6 +1691,8 @@ class Collector:
         cfg, _ = self.snapshot()
         group = cfg.token_sets.get(code)
         if group:
+            if group.single and field == "auth":
+                field = "token-" + next(iter(group.refs))
             if not field.startswith("token-"):
                 raise KeyError
             self.technical_record(cfg.technical_accounts[code])
@@ -2076,7 +2102,11 @@ class Collector:
                     ):
                         continue
                     linked = access if ref else self._stored_access(cfg, credential)
-                    linked.require_protocol(cfg.resolved_profile(rule.profile_id))
+                    profile = cfg.resolved_profile(rule.profile_id)
+                    if credential in cfg.token_sets:
+                        require_token_protocol(profile, linked.username)
+                    else:
+                        linked.require_protocol(profile)
             if section in ("profiles", "settings", "os_rules"):
                 for item in cfg.bindings:
                     if item.enabled:

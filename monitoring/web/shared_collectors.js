@@ -145,7 +145,7 @@
     function snmpFields(version,field,secret,stored={}) {
         if(version==="proxmox") return [
             field({key:"username",label:"Identifiant du jeton",value:stored.username||"",required:true,placeholder:"itops@pve!monitoring"}),
-            secret("auth","Secret du jeton","Jeton Proxmox en lecture seule")];
+            secret("auth","Secret du jeton","Utilisez un jeton limité aux droits nécessaires.")];
         if(version==="v2c") return [secret("community","Communauté SNMP","SNMPv2c transmet la communauté sans chiffrement.")];
         return [
             field({key:"username",label:"Nom d’utilisateur",value:stored.username||"",required:true,maxLength:32}),
@@ -159,54 +159,106 @@
     // The connector supplies eligible devices. Shared controls handle secret updates and removal.
     const deviceKey=d=>d.module+":"+d.id;
 
-    function deviceTokenFields(host,slot,catalog,stored){
-        const {shell,formControls:ui,dialogs}=window.NMPSharedUi;
-        const assigned=new Set(catalog.token_candidates?.[stored.code]||[]);
-        const reserved=new Set(Object.entries(catalog.token_sets||{})
-            .filter(([code])=>code!==stored.code).flatMap(([,ids])=>ids));
-        const eligible=new Set([...assigned,...(catalog.unassigned_targets||[]).filter(id=>!reserved.has(id))]);
+    function tokenInventory(catalog,stored){
         const devices=new Map(catalog.devices.map(d=>[deviceKey(d),d]));
+        const eligible=new Set([...devices.keys()].filter(key=>!catalog.owners[key]||catalog.owners[key]===stored.code));
+        const types=new Map(catalog.types.map(t=>[t.code,t.label]));
+        let type=stored.filter_type||"",os=stored.filter_os||"";
+        const matches=d=>!type||d.module===type;
+        const options=(values,all,label=v=>v)=>[{value:"",label:all},...[...new Set(values.filter(Boolean))]
+            .map(value=>({value,label:label(value)})).sort((a,b)=>a.label.localeCompare(b.label,"fr"))];
+        function filters(slot,refresh){
+            const {shell,formControls:ui}=window.NMPSharedUi;
+            const rows=[...devices.values()];
+            shell.replaceContent(slot,ui.createFormSectionMarkup({title:"Filtrer les équipements",columns:2,fields:[
+                ui.createFieldMarkup({key:"token_type",label:"Type d’équipement",value:type,
+                    options:options([type,...rows.map(d=>d.module)],"Tous les types",v=>types.get(v)||v)}),
+                ui.createFieldMarkup({key:"token_os",label:"OS",value:os,
+                    options:options([os,...rows.filter(matches).map(d=>d.type)],"Tous les OS")})
+            ]}));
+            slot.querySelector("[name=token_type]").onchange=e=>{type=e.target.value;os="";refresh();};
+            slot.querySelector("[name=token_os]").onchange=e=>{os=e.target.value;refresh();};
+        }
+        return {devices,eligible,filters,restore:values=>{type=values.filter_type;os=values.filter_os;},values:()=>({filter_type:type,filter_os:os}),
+            choices:()=>[...eligible].filter(key=>{
+                const d=devices.get(key);
+                return matches(d)&&(!os||d.type===os);
+            })};
+    }
+
+    function deviceTokenFields(host,slot,inventory,stored){
+        const {shell,formControls:ui,dialogs}=window.NMPSharedUi;
+        const {devices,eligible}=inventory;
         const saved=new Set(stored.device_ids||[]);
         if(stored.device_key)saved.add(stored.device_key);
         const active=new Set(saved),updates=new Map();
-        let tree;
-        shell.replaceContent(slot,'<div data-token-list></div><div class="modal-form" data-token-editor></div>');
-        const list=slot.querySelector("[data-token-list]"),editor=slot.querySelector("[data-token-editor]");
+        let tree,modal;
+        shell.replaceContent(slot,'<div data-token-list></div>');
+        const list=slot.querySelector("[data-token-list]");
         const label=id=>devices.get(id)?.name||id;
-        const remaining=()=>[...eligible].filter(id=>!active.has(id)&&devices.has(id));
         function edit(id){
-            const choices=id?[id]:remaining();
-            if(!choices.length)return;
-            shell.replaceContent(editor,ui.createFormSectionMarkup({title:id?"Remplacer le jeton":"Ajouter un jeton",columns:1,fields:[
-                ui.createFieldMarkup({key:"token_target",label:"Équipement",disabled:!!id,value:choices[0],
-                    options:choices.map(value=>({value,label:[label(value),devices.get(value)?.ip].filter(Boolean).join(" · ")}))}),
-                ui.createFieldMarkup({key:"token_secret",label:"Jeton",inputType:"password",autocomplete:"new-password",maxLength:255})
-            ]})+'<p role="alert"></p>'+ui.createModalActionsMarkup({buttons:[
-                {type:"button",name:"cancel_token",label:"Annuler"},{type:"button",name:"confirm_token",label:"Valider",className:"primary-btn"}
-            ]}));
-            const secret=editor.querySelector("[name=token_secret]");
-            editor.querySelector("[name=cancel_token]").onclick=()=>shell.replaceContent(editor,"");
-            const confirm=editor.querySelector("[name=confirm_token]");
-            confirm.onclick=()=>{
-                const key=id||editor.querySelector("[name=token_target]").value;
-                if(!choices.includes(key)||!secret.value.trim()){
-                    editor.querySelector("[role=alert]").textContent="Sélectionnez un équipement et saisissez son jeton.";
-                    return;
+            if(modal)return;
+            const initial=inventory.values();
+            modal=shell.createChildModal({
+                title:id?"Remplacer le jeton":"Ajouter un jeton",
+                presentation:"dialog",width:"min(480px, calc(100vw - 32px))",
+                bodyMarkup:'<form class="modal-form" data-token-editor><div data-token-filters></div><div data-token-fields></div>'+
+                    '<p role="alert"></p>'+ui.createModalActionsMarkup({buttons:[
+                        {type:"button",name:"cancel_token",label:"Annuler"},
+                        {type:"submit",name:"confirm_token",label:id?"Remplacer":"Ajouter",className:"primary-btn"}
+                    ]})+'</form>',
+                onClose:reason=>{
+                    if(reason!=="saved")inventory.restore(initial);
+                    modal=null;
                 }
-                updates.set(key,secret.value);
-                active.add(key);
-                draw();
-            };
-            secret.onkeydown=e=>{if(e.key==="Enter"){e.preventDefault();confirm.click();}};
-            editor.querySelector(id?"[name=token_secret]":"[name=token_target]").focus();
+            });
+            const form=modal.body.querySelector("form");
+            const filters=form.querySelector("[data-token-filters]");
+            const fields=form.querySelector("[data-token-fields]");
+            const error=form.querySelector("[role=alert]");
+            form.elements.cancel_token.onclick=()=>modal.close("cancel");
+            const confirm=form.elements.confirm_token;
+            filters.hidden=!!id;
+            function refresh(){
+                if(!id)inventory.filters(filters,refresh);
+                const choices=id?[id]:inventory.choices().filter(key=>!active.has(key));
+                const options=choices.map(value=>({value,label:[label(value),devices.get(value)?.ip].filter(Boolean).join(" · ")}));
+                if(!id)options.unshift({value:"",label:choices.length?"Choisir un équipement":"Aucun équipement disponible"});
+                shell.replaceContent(fields,ui.createFormSectionMarkup({columns:1,fields:[
+                    ui.createFieldMarkup({key:"token_target",label:"Équipement",disabled:!!id||!choices.length,value:id||"",options}),
+                    ui.createFieldMarkup({key:"token_secret",label:"Jeton",disabled:!choices.length,inputType:"password",autocomplete:"new-password",maxLength:255})
+                ]}));
+                error.textContent="";
+                confirm.disabled=!choices.length;
+                const secret=form.elements.token_secret;
+                secret.oninput=()=>{
+                    for(const field of filters.querySelectorAll("select"))field.disabled=!!secret.value;
+                    form.elements.token_target.disabled=!!id||!!secret.value&&!!form.elements.token_target.value;
+                };
+                form.onsubmit=event=>{
+                    event.preventDefault();
+                    const key=id||form.elements.token_target.value;
+                    if(!choices.includes(key)||!secret.value.trim()){
+                        error.textContent="Sélectionnez un équipement et saisissez son jeton.";
+                        return;
+                    }
+                    updates.set(key,secret.value);
+                    active.add(key);
+                    modal.close("saved");
+                    draw();
+                };
+                if(id)secret.focus();
+            }
+            refresh();
         }
         function draw(){
             tree?.destroy?.();
-            shell.replaceContent(editor,"");
             const rows=[...active].map(id=>({id,name:label(id),ip:devices.get(id)?.ip||"—",
-                status:updates.has(id)?"À enregistrer":assigned.has(id)?"Enregistré":"Hors affectation"}));
-            const hint=remaining().length?"Ajoutez un jeton par équipement. La collecte nécessite une affectation dans Synchronisation → Collecte → Affectations.":
-                active.size?"Aucun autre équipement disponible. Pour activer la collecte, vérifiez Synchronisation → Collecte → Affectations.":"Aucun équipement disponible. Vérifiez le type Proxmox VE dans l’inventaire et les affectations de collecte.";
+                status:updates.has(id)?"À enregistrer":devices.has(id)?"Enregistré":"Absent de l’inventaire"}));
+            const mode=host.querySelector("[name=multi_token]");
+            mode.disabled=!!stored.multi_token&&!stored.single||updates.size>0||saved.size!==active.size;
+            const canAdd=[...eligible].some(key=>!active.has(key));
+            const hint=canAdd?"Enregistrez la fiche pour appliquer les modifications.":"Aucun autre équipement disponible.";
             tree=renderResults(list,"Jetons par équipement",{name:"Équipement",ip:"Adresse IP",status:"État"},rows,"",{
                 rowActions:([row])=>[
                     ...(saved.has(row.id)&&!updates.has(row.id)?[{id:"reveal",label:"Consulter le jeton",icon:"key"}]:[]),
@@ -214,23 +266,24 @@
                     {id:"delete",label:"Retirer le jeton",icon:"delete",danger:true}],
                 onTreeAction:async({actionId,rows:[row]})=>{
                     if(actionId==="reveal")return revealSnmpSecret(stored.code,stored.multi_token?"token-"+row.id:"auth",host);
-                    if(editor.childElementCount)return;
+                    if(modal)return;
                     if(actionId==="edit")return edit(row.id);
                     if(actionId==="delete" && await dialogs.showConfirm({title:"Retirer le jeton",message:"Retirer le jeton de "+row.name+" à l’enregistrement de la fiche ?",confirmLabel:"Retirer",danger:true})){
                         active.delete(row.id);updates.delete(row.id);draw();
                     }
                 }
-            },{description:hint,inventoryActions:{create:remaining().length?{name:"add_token",icon:"plus",label:"Ajouter"}:undefined}});
+            },{description:hint,inventoryActions:{create:{name:"add_token",label:"Ajouter",icon:"plus"}}});
             const add=list.querySelector("[name=add_token]");
-            if(add)add.onclick=()=>{if(!editor.childElementCount)edit();};
+            add.disabled=!canAdd;
+            add.onclick=()=>edit();
         }
         draw();
-        host.disposeTokens=()=>{tree?.destroy?.();updates.clear();};
+        host.disposeTokens=()=>{modal?.close('parent-closed');tree?.destroy?.();updates.clear();};
         return ()=>{
-            if(editor.childElementCount)throw Error("Validez ou annulez le jeton en cours.");
+            if(modal)throw Error("Terminez ou annulez la saisie du jeton en cours.");
             if(host.querySelector("[name=snmp_username]").value!==stored.username && [...active].some(id=>!updates.has(id)))
                 throw Error("Pour changer l’identifiant commun, remplacez les jetons conservés.");
-            return {multi_token:true,tokens:Object.fromEntries(updates),remove_ids:[...saved].filter(id=>!active.has(id))};
+            return {...inventory.values(),multi_token:true,tokens:Object.fromEntries(updates),remove_ids:[...saved].filter(id=>!active.has(id))};
         };
     }
 
@@ -283,17 +336,33 @@
                         list.className="modal-form";
                         container.after(list);
                         this.tokenList=list;
-                        list.textContent="Chargement des affectations…";
-                        this.targets=requestJson("/collectors/catalog",{showGlobalLoading:false,errorPresentation:"inline"}).then(catalog=>{
+                        list.textContent="Chargement des équipements…";
+                        this.targets=requestJson("/collectors/tokens/catalog",{showGlobalLoading:false,errorPresentation:"inline"}).then(catalog=>{
                             if(!list.isConnected)return;
-                            const multi=field({key:"multi_token",inputType:"checkbox",label:"Multi-jetons · un jeton par équipement",disabled:!!stored.multi_token,uncheckedValue:null});
+                            const multi=field({key:"multi_token",inputType:"checkbox",label:"Multi-jetons · un jeton par équipement",disabled:!!stored.multi_token&&!stored.single,uncheckedValue:null});
                             container.insertAdjacentHTML("afterbegin",multi);
                             const slot=document.createElement("div");
                             container.prepend(slot);
-                            const available=new Set(catalog.hypervisors);
-                            for(const id of Object.values(catalog.proxmox_targets||{}))if(id!==stored.device_id)available.delete(id);
-                            const assigned=new Set(Object.values(catalog.token_sets||{}).flat());
-                            const devices=catalog.devices.filter(d=>d.module==="server" && available.has(d.id)&&!assigned.has(deviceKey(d)));
+                            const inventory=tokenInventory(catalog,stored);
+                            this.inventory=inventory;
+                            const legacy=stored.version==="proxmox";
+                            const hypervisors=new Set(catalog.hypervisors);
+                            function drawSingle(){
+                                ui.shell.replaceContent(slot,'<div data-token-filters></div><div data-token-device></div>');
+                                const current=legacy?stored.device_id:stored.device_ids?.[0];
+                                if(!legacy)inventory.filters(slot.querySelector("[data-token-filters]"),()=>{
+                                    input.value="";
+                                    drawSingle();
+                                });
+                                const options=inventory.choices().flatMap(key=>{
+                                    const d=inventory.devices.get(key);
+                                    if(legacy&&(d.module!=="server"||!hypervisors.has(d.id)))return [];
+                                    return [{value:legacy?d.id:key,label:[d.name,d.ip].filter(Boolean).join(" · ")}];
+                                });
+                                ui.shell.replaceContent(slot.querySelector("[data-token-device]"),control({
+                                    key:"device_id",label:"Équipement",required:true,value:current||"",
+                                    options:[{value:"",label:"Choisir un équipement"},...options]}));
+                            }
                             const mode=container.querySelector('[name="multi_token"]');
                             const input=container.querySelector('[name="snmp_auth"]');
                             const single=input.closest(".password-reveal-field")||input.closest("[data-shared-field]")||input.parentElement;
@@ -304,19 +373,18 @@
                                 slot.hidden=mode.checked;
                                 list.hidden=!mode.checked;
                                 ui.shell.replaceContent(slot,"");
-                                if(mode.checked)this.readTokens=deviceTokenFields(this,list,catalog,stored);
+                                if(mode.checked)this.readTokens=deviceTokenFields(this,list,inventory,stored);
                                 else if(this.readTokens){
                                     this.disposeTokens?.();
                                     this.readTokens=null;
                                     ui.shell.replaceContent(list,"");
                                 }
-                                if(!mode.checked)ui.shell.replaceContent(slot,control({key:"device_id",label:"Hyperviseur",required:true,value:stored.device_id||"",
-                                    options:[{value:"",label:"Choisir un hyperviseur"},...devices.map(d=>({value:d.id,label:d.name+" · "+d.ip}))]}));
+                                if(!mode.checked)drawSingle();
                             };
-                            mode.checked=!!stored.multi_token;
+                            mode.checked=!!stored.multi_token&&!stored.single;
                             mode.onchange=update;
                             update();
-                        }).catch(()=>{list.hidden=false;list.textContent="Affectations indisponibles. Rouvrez la fiche.";});
+                        }).catch(()=>{list.hidden=false;list.textContent="Inventaire indisponible. Rouvrez la fiche.";});
                     }
                     for(const btn of container.querySelectorAll("[data-snmp-reveal]")){
                         btn.onclick=()=>revealSnmpSecret(stored.code,btn.dataset.snmpReveal,this);
@@ -335,7 +403,7 @@
             const version=this.version,stored=this.stored;
             if(version==="proxmox"){
                 await this.targets;
-                if(!this.readTokens && !this.querySelector("[name=snmp_device_id]")?.value)throw Error("Sélectionnez un hyperviseur Proxmox disponible.");
+                if(!this.readTokens && !this.querySelector("[name=snmp_device_id]")?.value)throw Error("Sélectionnez un équipement disponible.");
             }
             const value={version};
             for(const input of this.querySelectorAll("[name^=snmp_]:enabled")){
@@ -345,8 +413,19 @@
             if(version!==this.version || !this.isConnected)throw Error("Vérifiez le type d’identifiant sélectionné.");
             if(this.readTokens){
                 const patch=this.readTokens();
-                if(stored.multi_token && !Object.keys(patch.tokens).length && !patch.remove_ids.length && value.username===stored.username)return null;
+                if(stored.multi_token && !stored.single && value.username===stored.username
+                    && patch.filter_type===(stored.filter_type||"") && patch.filter_os===(stored.filter_os||"")
+                    && !Object.keys(patch.tokens).length && !patch.remove_ids.length)return null;
                 Object.assign(value,patch,{version:"api_token"});
+            }else if(version==="proxmox" && stored.version!=="proxmox"){
+                const {device_id:key,auth}=value,old=stored.device_ids?.[0];
+                if(!auth && (key!==old||value.username!==stored.username))throw Error("Saisissez le jeton de cet équipement.");
+                const filters=this.inventory.values();
+                if(!auth && filters.filter_type===stored.filter_type && filters.filter_os===stored.filter_os)return null;
+                delete value.auth;
+                delete value.device_id;
+                Object.assign(value,filters,{version:"api_token",multi_token:true,single:true,
+                    tokens:auth?{[key]:auth}:{},remove_ids:old&&key!==old?[old]:[]});
             }
             if(version===stored.version && Object.entries(value).every(([k,v])=>v===stored[k])) return null;
             if(version!==stored.version && ((version==="v2c" && !value.community) || (version==="v3" && (!value.auth || !value.privacy))))
@@ -358,7 +437,8 @@
             if(version==="standard" && stored.in_use && !value.detach) throw Error("Ce compte est utilisé. Modifiez d’abord les associations de collecte.");
             if(stored.code && !await window.NMPSharedUi.dialogs.showConfirm({
                 title:"Modifier le compte technique",
-                message:value.multi_token?(value.remove_ids.length?"Retirer "+value.remove_ids.length+" jeton(s) et appliquer les autres modifications ?":"Enregistrer les jetons par équipement en conservant les secrets non modifiés ?"):
+                message:value.single&&value.remove_ids.length?"Déplacer le jeton vers le nouvel équipement et retirer l’ancien accès ?":
+                    value.multi_token?(value.remove_ids.length?"Retirer "+value.remove_ids.length+" jeton(s) et appliquer les autres modifications ?":"Enregistrer les jetons par équipement en conservant les secrets non modifiés ?"):
                     stored.multi_token && value.detach?"Supprimer tous les jetons de ce compte et interrompre les collectes associées ?":
                     value.detach?"Retirer le jeton de l’hyperviseur et interrompre sa collecte Proxmox ?":
                     stored.device_id && stored.device_id!==value.device_id?"Déplacer ce jeton vers le nouvel hyperviseur et interrompre la collecte du précédent ?":
@@ -385,8 +465,8 @@
     }
 
     function secretActions(identity) {
-        if(identity.multi_token)return [];
-        const labels=identity.version==="proxmox"?{auth:"Secret du jeton"}:identity.version==="v3"?{auth:"Mot de passe d’authentification",privacy:"Mot de passe de chiffrement"}:
+        if(identity.multi_token&&!identity.single)return [];
+        const labels=identity.single||identity.version==="proxmox"?{auth:"Secret du jeton"}:identity.version==="v3"?{auth:"Mot de passe d’authentification",privacy:"Mot de passe de chiffrement"}:
             identity.version==="v2c"?{community:"Communauté SNMP"}:{};
         return Object.entries(labels).map(([field,label])=>({
             id:"credential:"+field,icon:field==="privacy"?"shield":"key",title:"Consulter · "+label
@@ -521,7 +601,7 @@
             get("probe").onclick=async()=>{
                 const d=devices.find(d=>d.module===value.module && d.id===get("probe_id").value);
                 const v=read();
-                if(isApi(v.profile_id) && !tokenFor(d,v.credential_id)){feedback.textContent="Associez le jeton à cet hyperviseur dans Comptes techniques.";return;}
+                if(isApi(v.profile_id) && !tokenFor(d,v.credential_id)){feedback.textContent="Associez le jeton à cet équipement dans Comptes techniques.";return;}
                 if(!d||(!v.credential_id&&!isApi(v.profile_id))||!v.profile_id){feedback.textContent="Sélectionnez un profil, un compte et une cible.";return;}
                 get("probe").disabled=true;
                 feedback.textContent="Test de "+d.ip+" en cours…";

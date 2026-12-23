@@ -121,6 +121,13 @@ def register_collectors(app, admin, configure=None, authenticated=None):
             if b.enabled and not cfg.excluded(b)
         ]
 
+    @app.get("/collectors/tokens/catalog")
+    def token_catalog(request: Request, engine=Depends(service)):
+        try:
+            return engine.token_catalog(request.state.collector_actor)
+        except PermissionError:
+            raise HTTPException(403, "Accès refusé.") from None
+
     @app.get("/collectors/catalog")
     def catalog(request: Request, engine=Depends(service)):
         try:

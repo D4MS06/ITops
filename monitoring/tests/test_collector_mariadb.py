@@ -876,7 +876,17 @@ def test_first_token_before_assignment(isolated_db, tmp_path):
     account = isolated_db.save_custom_service_record(
         service_code="technical_accounts", values={"account_name": "API"}, children=[]
     )["id"]
-    assert engine.assignment_catalog("sa", scripts=True)["unassigned_targets"] == ["server:p1"]
+    isolated_db.upsert_device(
+        dtype="server",
+        item=dict(id="vm", name="VM Proxmox", ip="192.0.2.2", type="Linux"),
+    )
+    with pytest.raises(PermissionError):
+        engine.token_catalog("nobody")
+    catalog = engine.token_catalog("sa")
+    systems = {(d["module"], d["id"]): d["type"] for d in catalog["devices"]}
+    assert systems["server", "vm"] == "Linux"
+    assert systems["server", "p1"] == "ProxmoxVE"
+    assert not catalog["owners"]
     payload = dict(version="api_token", username="test@pve!read", multi_token=True)
     with pytest.raises(ValueError):
         engine.set_technical_identity(account, dict(payload, tokens={"server:p2": "unknown-fixture"}), 0, "sa")
@@ -892,6 +902,24 @@ def test_first_token_before_assignment(isolated_db, tmp_path):
         engine.set_technical_identity(other, update, revision, "sa")
     engine.set_technical_identity(account, update, revision, "sa")
     assert engine.account_secret(code, "token-server:p1") == "second-fixture"
+    revision = engine.snapshot()[1]
+    generic = dict(
+        version="api_token", username="reader", multi_token=True,
+        single=True, tokens={"server:vm": "fixture.with+symbols"},
+        filter_type="server", filter_os="Linux",
+    )
+    engine.set_technical_identity(other, generic, revision, "sa")
+    identity = engine.technical_identity(other)
+    assert identity["single"] and identity["filter_os"] == "Linux"
+    assert engine.account_secret(identity["code"], "auth") == "fixture.with+symbols"
+    catalog = engine.token_catalog("sa")
+    assert catalog["owners"]["server:vm"] == identity["code"]
+    assert "fixture.with+symbols" not in repr(catalog)
+    with pytest.raises(ValueError):
+        engine.set_technical_identity(
+            other, dict(generic, tokens={"server:vm": ""}), identity["revision"], "sa"
+        )
+    assert engine.account_secret(identity["code"], "auth") == "fixture.with+symbols"
     assert not engine.runtime_snapshot(refresh=True)[0].bindings
 
 
@@ -935,6 +963,12 @@ def test_device_tokens(isolated_db, tmp_path):
     )
     rev = engine.set_technical_identity(account, payload, rev, "sa")
     assert engine.account_secret(code, "token-server:p2") == "second-fixture"
+    with pytest.raises(ValueError):
+        engine.set_technical_identity(
+            account, dict(payload, tokens={"server:p2": "bad.secret"}), rev, "sa"
+        )
+    assert engine.snapshot()[1] == rev
+    assert engine.account_secret(code, "token-server:p2") == "second-fixture"
     assert "fixture" not in repr(engine.technical_identity(account))
     assert "fixture" not in engine.snapshot()[0].model_dump_json()
     for field in ("token-server:p3", "auth"):
@@ -968,8 +1002,9 @@ def test_device_tokens(isolated_db, tmp_path):
         second, dict(payload, version="api_token", tokens={}), rev, "sa"
     )
     assert engine.technical_identity(second)["device_ids"] == []
-    with pytest.raises(ValueError):
-        engine.set_technical_identity(second, payload, rev, "sa")
+    # An assignment without a token does not reserve the device for a vault account.
+    rev = engine.set_technical_identity(second, payload, rev, "sa")
+    assert engine.technical_identity(second)["device_ids"] == ["server:p2"]
     assert {b.record_id for b in engine.runtime_snapshot(refresh=True)[0].bindings} == {
         "p1"
     }

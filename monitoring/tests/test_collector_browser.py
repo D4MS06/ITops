@@ -436,7 +436,7 @@ def test_shared_forms(browser_loop):
             window.identityWrites=[];
             window.requestJson=async(path,options)=>options?.method==="PUT" ?
                 identityWrites.push(JSON.parse(options.body)) :
-                path.endsWith("/catalog")?{hypervisors:["host"],unassigned_targets:["server:host"],token_candidates:{shared:["server:host","lab:two"]},devices:[{module:"lab",id:"two",name:"Other",ip:"192.0.2.4"},{module:"server",type:"ProxmoxVE",id:"host",name:"PVE",ip:"192.0.2.3"}]}:
+                path.endsWith("/catalog")?{hypervisors:["host"],owners:{"lab:blocked":"other"},types:[{code:"server",label:"Serveur"}],devices:[{module:"lab",id:"blocked",name:"Reserved",type:"Linux"},{module:"lab",type:"Linux",id:"two",name:"Other",ip:"192.0.2.4"},{module:"server",type:"ProxmoxVE",id:"host",name:"PVE",ip:"192.0.2.3"}]}:
                 {revision:3,version:"v3",code:"v",username:"fixture",auth_protocol:"sha1"};
             window.revealSnmpSecret=(code,field)=>window.lastReveal=[code,field];
             root.innerHTML='<form><itops-technical-identity data-record="id" data-edit="true"></itops-technical-identity>'+
@@ -453,18 +453,44 @@ def test_shared_forms(browser_loop):
         assert page.evaluate("lastReveal") == ["v", "privacy"]
         assert page.locator("[name=credential_type] option").count() == 4
         page.select_option("[name=credential_type]", "api_token")
-        page.select_option("[name=snmp_device_id]", "host",timeout=3000)
+        page.select_option("[name=snmp_device_id]", "server:host",timeout=3000)
         page.check("[name=multi_token]",timeout=3000)
         page.fill("[name=snmp_username]","test@pve!read")
-        page.click("[name=add_token]", timeout=3000)
-        assert page.input_value("[name=token_target]") == "server:host"
+        assert not page.locator("[name=token_type],[name=token_os],[name=token_target],[name=token_secret]").count()
+        page.click("[data-token-list] [name=add_token]",timeout=3000)
+        page.select_option("[name=token_type]", "server")
+        page.click("[name=cancel_token]")
+        assert not page.locator("[data-token-editor]").count()
+        page.click("[name=add_token]")
+        assert page.input_value("[name=token_type]") == ""
+        assert page.input_value("[name=token_target]") == ""
+        assert page.locator('[role="dialog"] [data-token-editor]').is_visible()
+        assert page.locator("[name=token_target] option").count() == 3
+        page.select_option("[name=token_type]", "server")
+        page.select_option("[name=token_os]", "ProxmoxVE")
+        assert page.locator("[name=token_target] option").count() == 2
+        page.select_option("[name=token_target]", "server:host")
         page.fill("[name=token_secret]", "first-fixture")
         page.click("[name=confirm_token]")
+        assert not page.locator("[data-token-editor]").count()
+        page.click("[name=add_token]")
+        assert page.input_value("[name=token_secret]") == ""
+        page.select_option("[name=token_type]", "lab")
+        assert page.input_value("[name=token_os]") == ""
+        page.select_option("[name=token_os]", "Linux")
+        page.select_option("[name=token_target]", "lab:two")
+        page.fill("[name=token_secret]", "token.with+symbols")
+        page.click("[name=confirm_token]")
+        assert not page.locator("[data-token-editor]").count()
         page.evaluate("()=>{identity.prepare().then(save=>save())}")
         page.click("[data-itops-confirm-ok]",timeout=3000)
         page.wait_for_function("identityWrites.length===1",timeout=3000)
-        assert page.evaluate("identityWrites.pop().value")=={"version":"api_token","username":"test@pve!read","multi_token":True,"tokens":{"server:host":"first-fixture"},"remove_ids":[]}
-        page.uncheck("[name=multi_token]")
+        assert page.evaluate("identityWrites.pop().value") == {
+            "version":"api_token","username":"test@pve!read","multi_token":True,
+            "filter_type":"lab","filter_os":"Linux","remove_ids":[],
+            "tokens":{"server:host":"first-fixture","lab:two":"token.with+symbols"}
+        }
+        assert page.is_disabled("[name=multi_token]")
         assert page.locator("[name=snmp_auth]").count()==1
         assert not page.locator("[name=snmp_privacy],[name=snmp_auth_protocol]").count()
         page.select_option("[name=credential_type]", "standard")
@@ -491,16 +517,25 @@ def test_shared_forms(browser_loop):
         assert page.evaluate("identity.prepare()") is None
         page.locator("[data-token-list] [data-tree-action=reveal]").click(timeout=3000)
         assert page.evaluate("lastReveal")==["shared","token-server:host"]
-        page.click("[name=add_token]",timeout=3000)
-        assert page.locator("[name=token_target] option").count()==1
-        assert page.input_value("[name=token_target]")=="lab:two"
+        page.click("[data-token-list] [data-tree-action=edit]",timeout=3000)
+        assert page.is_disabled("[name=token_target]")
+        assert not page.locator("[name=token_type]").count()
+        page.fill("[name=token_secret]", "replacement-fixture")
+        page.click("[name=confirm_token]")
+        assert page.evaluate("identity.readTokens().tokens")=={"server:host":"replacement-fixture"}
+        assert not page.locator("[data-token-editor]").count()
+        page.click("[name=add_token]")
+        assert page.locator("[name=token_target] option").count()==2
+        page.select_option("[name=token_target]", "lab:two")
         page.fill("[name=token_secret]","test-fixture")
         page.click("[name=confirm_token]")
-        assert not page.locator("[name=add_token]").count()
+        assert not page.locator("[data-token-editor]").count()
+        assert page.is_disabled("[name=add_token]")
         assert "test-fixture" not in page.locator("[data-token-list]").inner_text()
         page.locator("[data-token-list] [data-tree-action=delete]").last.click(timeout=3000)
         page.click("[data-itops-confirm-ok]",timeout=3000)
         page.locator("[name=add_token]").wait_for(timeout=3000)
+        assert page.is_enabled("[name=add_token]")
         page.evaluate("""async()=>{
             window.requestJson=async(path,options)=>options?.method==="PUT" ?
                 identityWrites.push({path,...JSON.parse(options.body)}) : {revision:4,version:"standard"};
