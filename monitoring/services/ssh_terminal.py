@@ -134,8 +134,42 @@ async def open_terminal(host, port, login, host_public_key, *, signer=None, pass
             yield process
 
 
+class AutomationDenied(PermissionError):
+    """Fixed, user-facing SSH prerequisites. Never include remote output."""
+
+
+class CollectionCommands:
+    """One forced SSH command per operation, with no PTY and no shell input."""
+
+    def __init__(self, connection, verify):
+        self.connection = connection
+        self.verify = verify
+
+    async def operation(self, op, **fields):
+        import json
+
+        await self.verify()
+        result = await self.connection.run("itops-collect", input=json.dumps(dict(op=op, **fields)) + "\n",
+                                           timeout=15, check=False)
+        if result.exit_status:
+            raise ValueError("Opération de collecte refusée.")
+        return json.loads(result.stdout)
+
+
+class CollectionSetupRequired(AutomationDenied):
+    """The host lacks the restricted helper."""
+
+
+class CollectionConfirmationRequired(AutomationDenied):
+    """The caller must confirm their ITops password for this device."""
+
+
+class PersonalAutomationDenied(AutomationDenied):
+    """Personal terminal setup cannot resolve this automation refusal."""
+
+
 def authorized_terminal(*, manager, devices, subject, row, fields, actions, check_only=False, expected_login=None,
-                        elevated=False):
+                        elevated=False, automation=False):
     """Resolve server-side inventory data before constructing an SSH transport.
 
     Call outside the event loop. Never accept a browser-supplied row or schema.
@@ -148,6 +182,20 @@ def authorized_terminal(*, manager, devices, subject, row, fields, actions, chec
     dtype = row["device_type"]
     device_id = row["id"]
     binding = manager.resolve_ssh_binding(subject=subject, dtype=dtype, device_id=device_id)
+    if automation:
+        from monitoring.services.ssh_personal import collection_login, personal_connection
+        if row["ip"] != binding.address or elevated:
+            raise PermissionError
+        if binding.method != "personal" or not binding.can_elevate:
+            raise PersonalAutomationDenied("Vérifiez la politique SSH nominative et le droit d’élévation.")
+        if binding.root_keys:
+            raise PersonalAutomationDenied("Migration des clés root gérées requise. Conservez votre accès de secours.")
+        if binding.su_path:
+            raise CollectionSetupRequired("Préparez le serveur avec sudo restreint. Le mode su reste disponible au terminal.")
+        login = collection_login(subject, device_id)
+        if expected_login is not None and login != expected_login:
+            raise PermissionError
+        return binding, login if check_only else personal_connection(manager, binding, device_id, login)
     if row["ip"] != binding.address:
         raise PermissionError("Adresse modifiee")
     if elevated and (binding.method not in {"personal", "key"} or not binding.can_elevate):

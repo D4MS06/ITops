@@ -1,5 +1,6 @@
 """Event-loop owned PTYs. Only the authenticated HTTP endpoint issues attach tickets."""
 import asyncio
+from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from secrets import token_urlsafe
 from time import monotonic
@@ -9,10 +10,10 @@ import asyncssh
 from monitoring.repositories.mariadb_ssh_repository import ConnectionBinding
 from monitoring.services.ssh_personal import EnrollmentDenied
 from monitoring.services.ssh_sessions import Target, TerminalSessions
-from monitoring.services.ssh_terminal import ElevationUnavailable, authorized_terminal
+from monitoring.services.ssh_terminal import AutomationDenied, ElevationUnavailable, authorized_terminal
 
 
-def resolve(api, owner, subject, device, *, connect=False, expected_login=None):
+def resolve(api, owner, subject, device, *, connect=False, expected_login=None, automation=False):
     session = api.auth.get_session(owner, refresh=False)
     if not session or session.subject != subject:
         raise PermissionError
@@ -24,7 +25,7 @@ def resolve(api, owner, subject, device, *, connect=False, expected_login=None):
     fields, actions = api.device_types.load_schema(device[0])
     return authorized_terminal(manager=api.logs, devices=api.model._device_service, subject=subject,
                                row=row, fields=fields, actions=actions, check_only=not connect,
-                               expected_login=expected_login, elevated=elevated)
+                               expected_login=expected_login, elevated=elevated, automation=automation)
 
 
 @dataclass(repr=False)
@@ -119,6 +120,45 @@ class SshBroker:
             raise PermissionError
         if current != (admission.binding, admission.login):
             raise PermissionError
+
+    @asynccontextmanager
+    async def automation(self, api, session, device, address, *, confirmed=False):
+        """One private lease. Never attach a browser or request an administrator shell."""
+        from monitoring.services.ssh_terminal import CollectionCommands, CollectionConfirmationRequired, CollectionSetupRequired
+
+        owner, subject = session.token, session.subject
+        binding, login = await asyncio.to_thread(resolve, api, owner, subject, device, automation=True)
+        if binding.address != address or device in self.withdrawals:
+            raise PermissionError
+        if self.sessions.existing(owner, device):
+            raise AutomationDenied("Fermez le terminal ouvert sur cet équipement puis réanalysez.")
+        if not confirmed:
+            raise CollectionConfirmationRequired("Confirmez votre mot de passe ITops pour cette opération.")
+        admission = Admission(owner, subject, device, binding, login, (), monotonic() + 15, False)
+        handle = self.sessions.register(owner, subject, admission.target,
+                                        asyncio.current_task().cancel, policy=binding.policy)
+
+        async def verify():
+            current = await asyncio.to_thread(resolve, api, owner, subject, device, automation=True)
+            self.sessions.require_attached(owner, handle)
+            if device in self.withdrawals or current != (binding, login):
+                raise PermissionError
+
+        try:
+            current, transport = await asyncio.to_thread(
+                resolve, api, owner, subject, device, connect=True, expected_login=login, automation=True)
+            if current != binding or device in self.withdrawals:
+                raise PermissionError
+            async with transport as connection:
+                commands = CollectionCommands(connection, verify)
+                try:
+                    if await commands.operation("probe") != "ITops-collection-v1":
+                        raise ValueError
+                except ValueError:
+                    raise CollectionSetupRequired("Mettez à jour le programme de préparation SSH sur cet hôte.") from None
+                yield commands, verify
+        finally:
+            self.sessions.release(handle)
 
     async def attach(self, api, ticket):
         admission = self.tickets.pop(ticket, None)

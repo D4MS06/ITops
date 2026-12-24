@@ -56,7 +56,7 @@
 
     function renderResults(host, title, columns, rows, summary = "", actions = {}, layout = {}) {
         const tree = window.NMPSharedUi.treeView;
-        const prefix = host.hasAttribute("data-token-list")?"device-token":host.hasAttribute("data-results") ? "snmp-detail" : host.hasAttribute("data-metrics") ? "metric" : "snmp";
+        const prefix = host.hasAttribute("data-deploy-list")?"deploy":host.hasAttribute("data-token-list")?"device-token":host.hasAttribute("data-results") ? "snmp-detail" : host.hasAttribute("data-metrics") ? "metric" : "snmp";
         const escape = window.NMPSharedApi.escapeHtml;
         window.NMPSharedUi.shell.replaceContent(host,summary+tree.buildSectionMarkup({
             title,searchId:prefix+"-search",headId:prefix+"-head",bodyId:prefix+"-body",
@@ -186,6 +186,22 @@
             })};
     }
 
+    async function copyCollectorValue(value,key,success,failure,input){
+        const {notifications}=window.NMPSharedUi;
+        try{
+            await navigator.clipboard.writeText(value);
+        }catch{
+            if(input&&!input.isConnected)return;
+            if(input){
+                input.focus();
+                input.select();
+            }
+            notifications.show({key,kind:"error",message:failure});
+            return;
+        }
+        if(!input||input.isConnected)notifications.show({key,kind:"success",message:success});
+    }
+
     function tokenInterfaceUrl(device){
         const remote=window.NMPRemoteActions;
         if(!remote||!device?.web_url?.trim())return "";
@@ -210,15 +226,21 @@
         function edit(id){
             if(modal)return;
             const initial=inventory.values();
+            const login=host.querySelector("[name=snmp_username]").value.trim();
+            const loginMarkup=login?'<div class="shared-field-with-action">'+
+                ui.createFieldMarkup({key:"token_login",label:"Identifiant du jeton",value:login,readOnly:true})+
+                ui.createActionButtonMarkup({name:"copy_login",type:"button",icon:"copy",label:"Copier le login"})+
+                '</div>':"";
             modal=shell.createChildModal({
                 title:id?"Remplacer le jeton":"Ajouter un jeton",
                 presentation:"dialog",width:"min(480px, calc(100vw - 32px))",
-                bodyMarkup:'<form class="modal-form" data-token-editor><div data-token-filters></div><div data-token-fields></div>'+
+                bodyMarkup:'<form class="modal-form" data-token-editor><div data-token-filters></div>'+loginMarkup+'<div data-token-fields></div>'+
                     '<p role="alert"></p>'+ui.createModalActionsMarkup({buttons:[
                         {type:"button",name:"cancel_token",label:"Annuler"},
                         {type:"submit",name:"confirm_token",label:id?"Remplacer":"Ajouter",className:"primary-btn"}
                     ]})+'</form>',
                 onClose:reason=>{
+                    window.NMPSharedUi.notifications.dismiss("token-login");
                     if(reason!=="saved")inventory.restore(initial);
                     modal=null;
                 }
@@ -227,6 +249,9 @@
             const filters=form.querySelector("[data-token-filters]");
             const fields=form.querySelector("[data-token-fields]");
             const error=form.querySelector("[role=alert]");
+            if(login)form.elements.copy_login.onclick=()=>copyCollectorValue(
+                login,"token-login","Identifiant copié.","Copie automatique indisponible. Copiez le texte sélectionné avec Ctrl+C.",form.elements.token_login
+            );
             form.elements.cancel_token.onclick=()=>modal.close("cancel");
             const confirm=form.elements.confirm_token;
             filters.hidden=!!id;
@@ -504,14 +529,235 @@
     const assignmentValue=r=>({module:r.module,scope:scopeOf(r),os_name:r.os_name||"",record_id:r.record_id||"",
         profile_id:r.profile_id,credential_id:r.credential_id,enabled:r.enabled,include_future:!!r.include_future});
 
-    function assignmentPanel({state,catalog,host,requestJson,valid,reload,openLegacy}){
+    const deviceName=d=>[d.name,d.ip].filter(Boolean).join(" · ");
+
+    function configurationActions(device){
+        if(!permitted()||inheritance.disabled_devices?.[device.device_type]?.includes(String(device.id)))return [];
+        const title="Configurer la collecte";
+        return [{id:"device:collection",icon:"settings",title,label:title,rowAction:true}];
+    }
+
+    async function configureDevice(device,refresh){
+        const subject=state.sessionSubject;
+        const valid=()=>subject===state.sessionSubject;
+        const notify=window.NMPSharedUi.notifications;
+        try{
+            const offer=await deviceDeployment(device,valid,refresh);
+            if(!valid())return;
+            if(offer?.open)return offer.open();
+            await loadTargets();
+            refresh();
+            notify.show({key:"collector",kind:"info",message:offer?.note||"Aucune affectation disponible."});
+        }catch(error){
+            notify.show({key:"collector",kind:"error",message:error.message});
+        }
+    }
+
+    async function deviceDeployment(device,valid,reload=()=>{}){
+        if(!permitted()||!valid())return null;
+        const options={showGlobalLoading:false,errorPresentation:"inline"};
+        const [catalog,config]=await Promise.all(["catalog","status"].map(key=>requestJson("/collectors/"+key,options)));
+        if(!valid())return null;
+        if(config.revision!==catalog.revision)throw new Error("Les affectations ont changé. Actualisez la liste.");
+        const module=device.device_type, record=String(device.id);
+        if(config.disabled_devices?.[module]?.includes(record))
+            return {note:"Collecte désactivée sur la fiche. Sélectionnez Automatique pour la réactiver."};
+        const context={state:config,requestJson,valid,reload};
+        for(const [id,plan] of Object.entries(catalog.deployments||{})){
+            const target=plan.targets.find(t=>String(t.id)===record&&t.ip===device.ip);
+            if(!target)continue;
+            const rule=config.os_rules[Number(id.slice(4))];
+            if(!rule||rule.module!==module)continue;
+            if(target.configured)return {note:"Jeton de collecte existant conservé."};
+            const row={id,rule,target:deviceName(device),account:accessName(config,rule.credential_id)};
+            return {note:plan.label,label:"Déployer la collecte",open:()=>deployment(row,{
+                ...context,plans:{[id]:{...plan,targets:[target]}}
+            })};
+        }
+        if(assigned(device))return {note:"Collecte déjà configurée."};
+        const selected=catalog.devices.find(d=>d.module===module&&String(d.id)===record&&d.ip===device.ip);
+        if(!selected)return {note:"Vérifiez l’adresse et les droits sur cet équipement."};
+        return {note:"Préparation terminée. Choisissez le profil et le compte technique.",label:"Configurer la collecte",
+            open:()=>assignmentPanel({...context,catalog,host:document.body,selected})};
+    }
+
+    function deployment(row,{plans,state,requestJson,valid,reload}){
+        const {shell,formControls:ui,notifications,dialogs}=window.NMPSharedUi;
+        const plan=plans[row.id], escape=window.NMPSharedApi.escapeHtml;
+        let revision=state.revision;
+        const modal=shell.createChildModal({
+            title:"Déployer la collecte · "+row.target,presentation:"dialog",width:"min(780px, 96vw)",
+            bodyMarkup:'<form class="modal-form"><p>'+escape(plan.label)+' · '+escape(row.account)+
+                '</p><p>'+escape(plan.prerequisite||'')+' Les jetons existants sont conservés. Seuls les jetons créés par ITops peuvent être renouvelés.</p>'+
+                '<div data-deploy-list></div>'+
+                ui.createModalActionsMarkup({buttons:[
+                    {name:"inspect",type:"button",label:"Analyser"},
+                    {name:"deploy",type:"button",label:"Déployer la sélection",className:"primary-btn"},
+                    {name:"finish",type:"button",label:"Fermer"}
+                ]})+'</form>',
+            onClose:async()=>{
+                notifications.dismiss("deploy-collector");
+                if(revision!==state.revision&&valid()){await loadTargets();await reload();}
+            }
+        });
+        const form=modal.body.querySelector("form");
+        const list=form.querySelector("[data-deploy-list]");
+        const targets=plan.targets.map(t=>({...t,status:t.managed?"Géré par ITops":t.configured?"Jeton externe conservé":"À préparer"}));
+        const tree=renderResults(list,"Équipements concernés",{name:"Équipement",ip:"Adresse",status:"État"},targets,"",{
+            selectable:true,selectedRowKeys:targets.filter(t=>!t.configured).map(t=>t.id),
+            rowActions:([t])=>t.managed?[{id:"rotate",icon:"refresh",label:"Renouveler le jeton géré par ITops"}]:[],
+            onTreeAction:({rows:[t]})=>run([t],"rotate")
+        });
+        form.elements.finish.onclick=()=>modal.close();
+        form.elements.inspect.onclick=()=>run(tree.getSelectedRows().filter(t=>!t.configured||t.managed),"inspect");
+        form.elements.deploy.onclick=()=>run(tree.getSelectedRows().filter(t=>!t.configured),"deploy");
+
+        async function follow(target,action,report,update,planSteps=null,reason=""){
+            const render=(data,actions)=>{
+                if(!planSteps&&data.steps)planSteps=data.steps;
+                const check=action==="inspect";
+                let note=reason;
+                if(check&&reason){
+                    note+=" "+(data.error?"Le contrôle a échoué. Les étapes suivantes restent en attente.":
+                        data.done?"Contrôles réussis. Revenez à la sélection pour confirmer le déploiement.":
+                        "Nouvelle analyse en cours, sans déploiement.");
+                }else if(data.error&&data.completed===0){
+                    note="Aucune modification de collecte sur cet hôte.";
+                }
+                update({...data,steps:planSteps||data.steps,note,
+                    label:deviceName(target)+(check?" · Analyse":"")},actions);
+            };
+            const options={showGlobalLoading:false,errorPresentation:"inline"};
+            const active=()=>report.body.isConnected&&form.isConnected&&valid();
+            const recheck=async(reason="Contrôle demandé.")=>{
+                if(!active())return;
+                report.setBusy(true);
+                notifications.dismiss("deploy-collector");
+                try{
+                    update({label:deviceName(target)+" · Analyse",steps:planSteps,note:reason+" Nouvelle analyse en cours."});
+                    await follow(target,"inspect",report,update,planSteps,reason);
+                }finally{report.setBusy(false);}
+            };
+            const retry={name:"retrySSH",label:"Réanalyser",run:()=>recheck()};
+            try{
+                const start=session_password=>active()?requestJson("/collectors/deployments",{...options,method:"POST",
+                    body:JSON.stringify({action,assignment:row.id,revision,id:target.id,ip:target.ip,confirmed:action!=="inspect",session_password})}):null;
+                const poll=async status=>{
+                    const path="/collectors/deployments/"+encodeURIComponent(status.job);
+                    while(!status.done&&active()){
+                        render(status);
+                        await new Promise(resolve=>setTimeout(resolve,500));
+                        status=await requestJson(path,options);
+                    }
+                    return status;
+                };
+                let status=await poll(await start());
+                if(active()&&status.remedy==="elevate"){
+                    const confirmed=await window.NMPSharedUi.credentialDialogs.requestWithSessionPassword({
+                        prompt:{title:"Élévation temporaire · "+deviceName(target),
+                            help:"Confirmez votre mot de passe ITops pour "+(action==="inspect"?"analyser cet hôte":"modifier la collecte sur cet hôte")+" avec sudo restreint. La session sera fermée à la fin.",
+                            submit:"Autoriser pour cet hôte"},
+                        request:start
+                    });
+                    if(confirmed?.job)status=await poll(confirmed);
+                    else status={...status,error:"Élévation annulée. Aucune commande exécutée."};
+                }
+                if(!active())return false;
+                revision=status.revision;
+                const actions=[];
+                if(status.error&&status.completed===0){
+                    const remedy=status.remedy||"setup";
+                    if(remedy==="restricted")actions.push({name:"prepareCollection",label:"Préparer Linux · sudo restreint",run:()=>configureSSH(target,report,recheck,"restricted")});
+                    if(remedy==="setup")actions.push({name:"configureSSH",label:"Configurer l’accès SSH",run:()=>configureSSH(target,report,recheck)});
+                    if(remedy==="settings"||remedy==="setup")actions.push({name:"settingsSSH",label:"Droits et clé d’hôte",run:()=>configureSSH(target,report,recheck,true)});
+                }
+                if(status.error&&(action==="inspect"||status.completed===0))actions.push(retry);
+                if(!status.error&&action!=="inspect")target.configured=target.managed=true;
+                target.status=status.error?"À vérifier":action==="inspect"?"Prêt":"Collecte testée";
+                render(status,actions);
+                return !status.error;
+            }catch(error){
+                target.status="À vérifier";
+                render({error:error.message},action==="inspect"?[retry]:[]);
+                return false;
+            }finally{if(active())tree.render();}
+        }
+
+        async function configureSSH(target,report,recheck,settings=false){
+            const active=()=>report.body.isConnected&&form.isConnected&&valid();
+            const repo=window.NMPDeviceRepository.create({requestJson});
+            const typeCode=row.rule.module;
+            const id=target.id;
+            report.setBusy(true);
+            try{
+                const device=await repo.load(typeCode,id,{errorPresentation:"inline",showGlobalLoading:false});
+                if(!active())return;
+                if(device.ip!==target.ip||device.device_type!==typeCode||String(device.id)!==String(id))
+                    throw Error("La fiche a changé. Actualisez les affectations.");
+                if(settings==="restricted"){
+                    if(await window.NMPSharedTerminal.prepareCollection(repo,device,active)&&active())
+                        await recheck("Préparation Linux vérifiée.");
+                }else if(settings){
+                    await window.NMPDeviceEditorController.openTerminalConfig({form:report.body,
+                        credentialRepository:repo,typeCode,id,onSaved:()=>recheck("Paramètres SSH enregistrés."),
+                        normalizeErrorMessage:window.NMPSharedApi.normalizeErrorMessage});
+                }else if(await window.NMPSharedTerminal.configureDevice(repo,device,active,"deploy-ssh")&&active()){
+                    await recheck("Assistant SSH terminé. L’accès du terminal et celui du déploiement sont vérifiés séparément.");
+                }
+            }catch(error){
+                notifications.show({key:"deploy-ssh",kind:"error",message:error.message});
+            }finally{report.setBusy(false);}
+        }
+
+        async function run(selection,action){
+            const key="deploy-collector";
+            if(!selection.length){
+                notifications.show({key,kind:"error",message:"Sélectionnez au moins un équipement éligible."});
+                return;
+            }
+            if(action!=="inspect"&&!await dialogs.showConfirm({
+                title:action==="rotate"?"Renouveler le jeton":"Confirmer le déploiement",
+                message:plan.label+" · "+row.account+" · "+(action==="rotate"?
+                    "Tester le nouveau jeton avant de remplacer et révoquer l’ancien.":
+                    "Créer le compte et un jeton sur chaque hôte. Vérifier le certificat HTTPS via SSH."),
+                details:selection.map(deviceName),confirmLabel:"Confirmer"
+            }))return;
+            if(!valid()||!form.isConnected)return;
+            await ui.runSubmission(form,async()=>{
+                list.inert=true;
+                form.elements.finish.disabled=form.elements.inspect.disabled=form.elements.deploy.disabled=true;
+                const report=window.NMPSharedUi.progress.createModal({
+                    title:action==="inspect"?"Suivi de l’analyse":action==="rotate"?"Suivi du renouvellement":"Suivi du déploiement",
+                    width:"min(620px, 96vw)",closeLabel:"Retour à la sélection",
+                    onClose:()=>{notifications.dismiss(key);notifications.dismiss("deploy-ssh");}
+                });
+                report.setBusy(true);
+                let failures=0;
+                try{
+                    for(const target of selection){
+                        if(!form.isConnected||!valid())break;
+                        const render=report.track(deviceName(target));
+                        if(!await follow(target,action,report,render))failures++;
+                    }
+                }finally{
+                    report.setBusy(false);
+                    list.inert=false;
+                    form.elements.finish.disabled=form.elements.inspect.disabled=form.elements.deploy.disabled=false;
+                    if(action!=="inspect")tree.clearSelection();
+                }
+                notifications.show({key,kind:failures?"error":"success",message:failures?
+                    failures+" équipement(s) à vérifier.":action==="inspect"?"Analyse terminée.":"Déploiement terminé."});
+            });
+        }
+    }
+
+    function assignmentPanel({state,catalog,host,requestJson,valid,reload,openLegacy,selected}){
         const {shell,formControls:ui,notifications,dialogs}=window.NMPSharedUi;
         const {types,devices}=catalog;
         const isApi=id=>(catalog.token_protocols||[]).includes(state.profiles.find(p=>p.code===id)?.protocol);
         const tokens=new Map(Object.entries(catalog.proxmox_targets||{}).map(([code,id])=>["server:"+id,code]));
         const groups=catalog.token_sets||{};
         const tokenFor=(d,selected)=>d && (selected?(groups[selected]?.includes(deviceKey(d))?selected:null):tokens.get(deviceKey(d)));
-        const deviceName=d=>[d.name,d.ip].filter(Boolean).join(" · ");
         const typeName=m=>types.find(t=>t.code===m)?.label||m;
         const matches=(r,d)=>r.module===d.module && (scopeOf(r)==="type" ||
             (scopeOf(r)==="device"?d.id===r.record_id:!!osRule({os_rules:[r]},d.module,d.type)));
@@ -551,8 +797,10 @@
             const options=(items,label)=>[{value:"",label},...items];
             const select=(key,label,value,items,disabled=false)=>field({key,label,value,options:items,disabled,required:true});
             const check=(key,label,checked)=>field({key,label,checked,inputType:"checkbox",uncheckedValue:null});
-            const locked=!!rule;
-            const value=rule?assignmentValue(rule):{scope:"os",module:types[0]?.code||"",enabled:true,include_future:true};
+            const locked=!!rule||!!selected;
+            const value=rule?assignmentValue(rule):selected?
+                {scope:"device",module:selected.module,record_id:selected.id,enabled:true,include_future:false}:
+                {scope:"os",module:types[0]?.code||"",enabled:true,include_future:true};
             if(rule && !rule.owner && !testing)value.include_future=true;
             const accounts=state.credentials.filter(k=>state.account_codes?.includes(k)||k===rule?.credential_id);
             let unregister;
@@ -670,9 +918,15 @@
                 });
             };
         }
+        if(selected){
+            const existing=state.os_rules.find(r=>scopeOf(r)==="device"&&matches(r,selected));
+            return edit(existing);
+        }
+        const plans=catalog.revision===state.revision?catalog.deployments||{}:{};
         const scripts=catalog.revision===state.revision?catalog.agent_scripts||{}:{};
         renderResults(host,"Affectations",{scope:"Priorité",target:"Cible",profile:"Profil",account:"Compte technique",count:"Équipements",status:"État"} ,rows,"",{
             rowActions:([row])=>[
+                ...(plans[row.id]?[{id:"deploy",label:"Déployer la collecte",icon:"play"}]:[]),
                 ...(scripts[row.id]?[{id:"agentScript",label:"Générer le script de configuration SNMPv3",icon:"download"}]:[]),
                 ...(row.binding?[{id:"legacy",label:"Modifier",icon:"edit"}]:[
                 {id:"probe",label:"Tester la connexion",icon:"bolt"},{id:"edit",label:"Modifier",icon:"edit"},
@@ -680,6 +934,7 @@
                 {id:"delete",label:"Supprimer",icon:"trash",danger:true}])],
             onTreeAction:async({actionId,rows:[row]})=>{
                 if(!valid())return;
+                if(actionId==="deploy")return deployment(row,{plans,state,requestJson,valid,reload});
                 if(actionId==="agentScript")return agentScript(row);
                 if(row.binding)return openLegacy(row.binding.code);
                 if(["edit","probe"].includes(actionId))return edit(row.rule,actionId==="probe");
@@ -1228,7 +1483,8 @@
                 const toggle=(key,label,enabled)=>field({key,label,inputType:"checkbox",checked:enabled,uncheckedValue:null});
                 const [frequency,history]=timing(defaults,true);
                 const windowField=(key,label,fallback)=>field({key,label,inputType:"time",value:defaults[key]||fallback,required:true});
-                const launch=ui.createActionButtonMarkup({name:"collectNow",type:"button",label:"Lancer une collecte maintenant"});
+                const launch=ui.createActionButtonMarkup({name:"collectNow",type:"button",label:"Lancer une collecte maintenant"})+
+                    '<div data-cycle-progress></div>';
                 fields.innerHTML=section("Planification automatique",[
                     toggle("automatic","Activer la collecte automatique",!state.paused),frequency,
                     field({key:"window",label:"Plage horaire",value:defaults.window_start?"range":"all",
@@ -1280,12 +1536,16 @@
                         confirmLabel:"Lancer"}) || !form.isConnected)return;
                     const key="snmp-cycle",notifications=window.NMPSharedUi.notifications;
                     launching=true;run.disabled=true;
-                    notifications.show({key,kind:"loading",message:"Collecte en cours…"});
+                    const progress=form.querySelector("[data-cycle-progress]");
+                    window.NMPSharedUi.progress.render(progress,{label:"Collecte en cours…"});
                     try{
                         const result=await requestJson("/collectors/cycle",{method:"POST",body:JSON.stringify({revision:state.revision}),showGlobalLoading:false,errorPresentation:"inline"});
                         notifications.show({key,kind:result.error?"error":"success",message:result.ok+" réussies, "+result.error+" en erreur ou partielles, "+result.skipped+" ignorées."});
                     }catch(e){notifications.show({key,kind:"error",message:e.message});}
-                    finally{launching=false;run.disabled=false;await syncCycle();}
+                    finally{
+                        window.NMPSharedUi.shell.replaceContent(progress,"");
+                        launching=false;run.disabled=false;await syncCycle();
+                    }
                 };
                 return;
             }
@@ -1797,12 +2057,9 @@
                 });
                 tree=renderResults(output,"Explorateur OID",{label:"Information",oid:"OID",kind:"Nature",value:"Valeur",quality:"État"},values,"",{
                     rowActions:([r])=>r.oid==="—"?[]:[{id:"copy",icon:"copy",label:"Copier l’OID"}],
-                    onTreeAction:async({rows:[r]})=>{
-                        try{
-                            await navigator.clipboard.writeText(r.oid);
-                            notifications.show({key,kind:"success",message:"OID copié."});
-                        }catch{notifications.show({key,kind:"error",message:"Copie indisponible. Sélectionnez l’OID dans le tableau."});}
-                    }
+                    onTreeAction:({rows:[r]})=>copyCollectorValue(
+                        r.oid,key,"OID copié.","Copie indisponible. Sélectionnez l’OID dans le tableau."
+                    )
                 },{searchThreshold:0});
             }else if(expanded){
                 const items=tabs.get(selected),instances=new Map(),columns={instance:"Instance"};
@@ -2081,5 +2338,5 @@
             report(ok+" collecte(s) réussie(s) sur "+result.length,ok === result.length ? "success" : "error");
         } catch(e) { report(e.message,"error"); }
     }
-    window.NMPCollectors = {deviceMode,mount,enrichAccounts,secretActions,markup,attach,actions,detailActions,details,refresh,loadTargets};
+    window.NMPCollectors = {configurationActions,configureDevice,deviceDeployment,deviceMode,mount,enrichAccounts,secretActions,markup,attach,actions,detailActions,details,refresh,loadTargets};
 })();

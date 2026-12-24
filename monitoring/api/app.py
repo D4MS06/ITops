@@ -715,6 +715,7 @@ def _build_lifespan(services: ApiServices, stop_runtime_on_shutdown: bool):
             ssh_cleanup.cancel()
             with suppress(asyncio.CancelledError):
                 await ssh_cleanup
+            await app.state.collector_deployments.shutdown()
             await app.state.ssh_broker.shutdown()
             notification_task_runner.cancel()
             collector_runner.cancel()
@@ -5221,6 +5222,41 @@ def _register_devices_routes(app: FastAPI, get_services, require_session, requir
             raise HTTPException(422, str(exc)) from exc
         return {"ok": True, "report": report}
 
+    @terminal_routes.get("/ssh/prerequisites/sudo-builder")
+    def ssh_sudo_builder(api: ApiServices = Depends(get_services), session=Depends(require_session)):
+        from scripts.linux import prepare_sudo_bundle
+
+        require_ssh_privileges(api, session)
+        return {"source": Path(prepare_sudo_bundle.__file__).read_text(encoding="utf-8")}
+
+    @terminal_routes.post("/devices/{device_type}/{device_id}/ssh-prerequisites")
+    async def upload_ssh_prerequisite(device_type: str, device_id: str, request: Request,
+                                      api: ApiServices = Depends(get_services), session=Depends(require_session)):
+        from monitoring.services.ssh_offline import MAX_UPLOAD, import_bundle
+
+        def authorize():
+            require_ssh_privileges(api, session)
+            if terminal_context(api, session, device_type, device_id, setup=True) is None:
+                raise HTTPException(403, "Import interdit.")
+            binding = api.logs.resolve_ssh_binding(subject=session.subject, dtype=device_type, device_id=device_id)
+            if binding.method != "personal" or not binding.can_elevate:
+                raise PermissionError
+
+        try:
+            await asyncio.to_thread(authorize)
+            if request.headers.get("content-type") != "application/zip":
+                raise HTTPException(415, "Archive ZIP requise.")
+            data = bytearray()
+            async for chunk in request.stream():
+                if len(data) + len(chunk) > MAX_UPLOAD:
+                    raise HTTPException(413, "Lot limité à 32 Mio.")
+                data.extend(chunk)
+            return await asyncio.to_thread(import_bundle, data)
+        except PermissionError:
+            raise HTTPException(403, "Import interdit.") from None
+        except (ValueError, KeyError, OSError):
+            raise HTTPException(422, "Lot sudo invalide, expiré ou non enregistrable. Vérifiez le catalogue.") from None
+
     @terminal_routes.post("/devices/{device_type}/{device_id}/terminal-setup")
     def prepare_ssh_terminal(device_type: str, device_id: str, payload: SSHSetupRequest,
                              api: ApiServices = Depends(get_services), session=Depends(require_session)):
@@ -8500,12 +8536,15 @@ def _register_admin_routes(app: FastAPI, get_services, require_session) -> None:
             raise HTTPException(404, "Compte ou identifiant indisponible.") from None
         return JSONResponse(result, headers={"Cache-Control": "no-store"})
 
+    def require_account_management(session=Depends(require_snmp_accounts), api=Depends(get_services)):
+        for permission in ("update", "credentials_manage"):
+            require_custom_service_permission(api=api, session=session, service_code="technical_accounts", permission=permission)
+        return session
+
     @app.put("/collectors/accounts/{record_id}/identity")
     def save_technical_identity(record_id: str, payload: dict, request: Request,
-                                session=Depends(require_snmp_accounts), api=Depends(get_services)):
+                                session=Depends(require_account_management)):
         from monitoring.services.collector_service import Conflict
-        for permission in ("update","credentials_manage"):
-            require_custom_service_permission(api=api, session=session, service_code="technical_accounts", permission=permission)
         try:
             revision = request.app.state.collector.set_technical_identity(
                 record_id, payload.get("value"), payload.get("revision"), session.subject)
@@ -8531,6 +8570,10 @@ def _register_admin_routes(app: FastAPI, get_services, require_session) -> None:
             raise HTTPException(status_code=404, detail="Identifiant de collecte indisponible.") from None
         return JSONResponse({"device_password": password}, headers={"Cache-Control": "no-store"})
 
+    from monitoring.api.collector_deployment import register_deployment
+
+    # Specific POST routes must precede /collectors/{operation}.
+    register_deployment(app, require_account_management)
     register_collectors(app, require_role_manager_role, require_snmp_config, require_session)
 
     def require_user_manager_access(

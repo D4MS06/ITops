@@ -524,30 +524,22 @@
     }
 
     function setupReport(entry, pending) {
-        const modal = ui.shell.createChildModal({
-            presentation:"dialog",width:"min(540px, calc(100vw - 32px))",
+        const modal = ui.progress.createModal({
+            width:"min(540px, calc(100vw - 32px))",
             title:"Préparation SSH · " + entry.name,
-            bodyMarkup:'<div role="status" aria-live="polite"><progress aria-label="Préparation SSH"></progress><ul></ul><p></p></div>',
         });
-        const status = modal.body.querySelector("p");
-        status.textContent = pending;
+        const render = modal.track(pending);
         return {
             close:()=>modal.close("saved"),
             update(lines, message, done=false) {
-                modal.body.querySelector("ul").replaceChildren(...lines.map(text=>{
-                    const li = document.createElement("li");
-                    li.textContent = text;
-                    return li;
-                }));
-                status.textContent = message;
-                modal.body.querySelector("progress").hidden = done;
+                render({label:done ? message : entry.name,steps:done ? lines : [...lines,message],completed:lines.length});
             },
         };
     }
 
     async function prepare(entry, setup, repo, active = () => entries.get(entry.key) === entry, configureOnly=false) {
         const payload = {preview_progress:true};
-        const progress = "ssh-setup-" + entry.key;
+        const progress = entry.feedbackKey || "ssh-setup-" + entry.key;
         while (active()) {
             if (!entry.progress) ui.notifications.show({key:progress,kind:"loading",message:"Préparation de l’accès SSH à " + entry.name});
             let reply;
@@ -617,14 +609,119 @@
         return false;
     }
 
-    async function configureDevice(repo, device, active) {
+    function chooseSudoSource(repo,device,response,active){
+        const target=response.target;
+        const system=[target.distribution,target.version,target.codename,target.arch].join(" · ");
+        const controls=ui.formControls;
+        return new Promise(resolve=>{
+            const modal=ui.shell.createChildModal({
+                title:"Prérequis Linux · "+device.name,
+                onClose:()=>resolve(null),
+                bodyMarkup:'<form class="modal-form">'+controls.createFieldMarkup({
+                    key:"bundle",label:"Installer sudo · "+system,
+                    options:[...response.bundles.map(id=>({value:id,label:"Catalogue local · "+id.slice(0,12)})),
+                        {value:"import",label:"Importer un lot hors ligne (.zip)"},
+                        {value:"online",label:"Dépôts APT configurés sur le serveur"}],
+                    value:response.bundles[0]||"import",
+                    help:"Le mode hors ligne vérifie la signature avec le trousseau du serveur. Aucun dépôt réseau ne sera consulté."})+
+                    controls.createFieldMarkup({key:"command",label:"Commande sur le poste connecté · Python 3.11+",readOnly:true,
+                        value:["python","prepare_sudo_bundle.py",target.distribution,target.codename,target.arch].join(" ")})+
+                    controls.createFeedbackMarkup({data:{feedback:""}})+
+                    controls.createModalActionsMarkup({buttons:[{name:"builder",type:"button",label:"Télécharger le préparateur"},
+                        {name:"cancel",type:"button",label:"Annuler"},
+                        {type:"submit",className:"primary-btn",label:"Continuer"}]})+'</form>'
+            });
+            const form=modal.body.querySelector("form");
+            form.elements.cancel.onclick=()=>modal.close();
+            form.elements.builder.onclick=async()=>{
+                try{
+                    const {source}=await repo.sudoBuilder();
+                    await window.NMPSharedDownload.saveBlob(new Blob([source],{type:"text/plain"}),"prepare_sudo_bundle.py");
+                }catch(error){form.querySelector("[data-feedback]").textContent=error.message;}
+            };
+            form.onsubmit=event=>{
+                event.preventDefault();
+                return controls.runSubmission(form,async()=>{
+                    const feedback=form.querySelector("[data-feedback]");
+                    try{
+                        let id=form.elements.bundle.value;
+                        const live=()=>active()&&form.isConnected;
+                        if(id==="import"){
+                            const file=await window.NMPSharedImport.pickFile({accept:".zip"});
+                            if(!file||!live())return;
+                            if(file.size>32*1024*1024)throw Error("Le lot dépasse 32 Mio.");
+                            const entry=await repo.importPrerequisite(device,file);
+                            if(!["distribution","codename","arch"].every(k=>entry[k]===target[k]))
+                                throw Error("Lot enregistré pour une autre distribution ou architecture.");
+                            id=entry.id;
+                        }
+                        if(!live())return;
+                        const online=id==="online";
+                        if(!online&&!/^[a-f0-9]{64}$/.test(id))throw Error("Lot incorrect.");
+                        const ok=await ui.dialogs.showConfirm({title:"Installer sudo · "+device.name,
+                            message:online?"Actualiser les dépôts APT configurés et installer sudo ?":
+                                "Installer uniquement sudo après contrôle de la signature et des dépendances ?",
+                            details:[system,online?"Accès aux dépôts requis":"Lot local · "+id.slice(0,12),
+                                "L’installation peut activer des droits locaux."],
+                            danger:true,confirmLabel:"Installer sudo et continuer"});
+                        if(ok&&live()){
+                            resolve(online?"":id);
+                            modal.close("saved");
+                        }
+                    }catch(error){feedback.textContent=error.message;}
+                });
+            };
+        });
+    }
+
+    async function prepareCollection(repo, device, active, progress=()=>{}) {
+        const login=await ui.dialogs.showPrompt({
+            title:"Préparer Linux · "+device.name,label:"Compte temporaire avec sudo ou root",
+            message:"Vérifiez votre accès de secours sur "+device.ip+". Le mot de passe de préparation ne sera pas enregistré. Les comptes existants seront conservés.",
+            confirmLabel:"Vérifier la cible"
+        });
+        if(!login||!active())return false;
+        const params={restricted_setup:true,login};
+        const preview=await repo.prepareTerminal(device,{...params,enrollment:"preview"});
+        if(!active())return false;
+        if(preview.step!=="enrollment"||preview.address!==device.ip||!preview.allow_admin)
+            throw new Error("Vérifiez la politique SSH nominative et la clé de cet hôte.");
+        progress(1,"Identité enregistrée vérifiée. La connexion sera testée lors de la préparation.");
+        const password=await ui.credentialDialogs.promptSessionPassword("",{
+            title:"Accès temporaire · "+preview.address+":"+preview.port,passwordLabel:"Mot de passe Linux de "+login,
+            help:"ITops installera les clés nominatives et le programme sudo limité aux opérations de collecte. Retirez les droits temporaires après vérification.",
+            submit:"Continuer"
+        });
+        if(!password||!active())return false;
+        const result=await ui.credentialDialogs.requestWithSessionPassword({
+            prompt:{title:"Préparer "+device.name,help:"Confirmez votre mot de passe ITops pour installer et tester les accès sur "+device.ip+".",submit:"Préparer"},
+            request:async session_password=>{
+                if(!active())return null;
+                progress(1,"Vérification des prérequis, préparation et tests des deux accès…");
+                const install={...params,enrollment:"install",password,session_password};
+                const response=await repo.prepareTerminal(device,{...install,scope:preview.token});
+                if(response.step!=="sudo_required")return response;
+                if(!active()||!response.token||response.address!==preview.address||response.port!==preview.port)return null;
+                const offline_bundle=await chooseSudoSource(repo,device,response,active);
+                if(offline_bundle===null||!active())return null;
+                progress(1,offline_bundle?"Contrôle du lot hors ligne et installation locale…":"Contrôle des dépôts APT…");
+                return repo.prepareTerminal(device,{...install,scope:response.token,install_sudo:true,offline_bundle});
+            }
+        });
+        if(!result||!active())return false;
+        if(result.step!=="ready"||result.method!=="personal")throw new Error("Préparation non confirmée.");
+        ui.notifications.show({key:"deploy-ssh",kind:"success",message:"Accès nominatif et sudo restreint vérifiés. Retirez les droits temporaires de préparation."});
+        return true;
+    }
+
+    async function configureDevice(repo, device, active, feedbackKey) {
         const accepted = await ui.dialogs.showConfirm({
             title:"Configurer l’accès SSH · " + device.name,
             message:"ITops vérifiera l’identité du serveur et préparera le compte SSH principal avec les identifiants du coffre. Une clé sera déployée et testée si le serveur le permet.",
             details:[device.ip],confirmLabel:"Préparer la connexion",
         });
         if (!accepted || !active()) return false;
-        const entry = {key:keyOf(device),name:device.name,device};
+        const entry = {key:keyOf(device),name:device.name,device,feedbackKey};
         try { return await prepare(entry,repo.prepareTerminal,repo,active,true); }
         finally { if (!active() || !entry.steps) entry.progress?.close(); }
     }
@@ -696,5 +793,5 @@
             void open({ ...d, name: d.device_type + " " + d.id }, repository().terminalTicket, true, null, repository());
         }
     }
-    window.NMPSharedTerminal = Object.freeze({ open, openDevice, actions, hide, clear, restore, configureTrust, repairEnrollment, configureDevice });
+    window.NMPSharedTerminal = Object.freeze({ open, openDevice, actions, hide, clear, restore, configureTrust, repairEnrollment, configureDevice, prepareCollection });
 }());

@@ -245,7 +245,7 @@ class CollectorStore:
             (json.dumps(config),),
         )
 
-    def device_inventory(self, *, include_web=False):
+    def device_inventory(self, *, include_web=False, target=None):
         with self.transaction() as cur:
             columns = "dtype,id,name,ip,subtype"
             if include_web:
@@ -253,7 +253,9 @@ class CollectorStore:
                     ",web_url,CASE WHEN dtype='switch' THEN "
                     "JSON_VALUE(custom_data, '$.web_direct_no_proxy') END"
                 )
-            cur.execute(f"SELECT {columns} FROM devices ORDER BY dtype,name,id")
+            where = " WHERE id=%s" if target is not None else ""
+            cur.execute(f"SELECT {columns} FROM devices{where} ORDER BY dtype,name,id",
+                        (target,) if target is not None else ())
             devices = []
             for t, i, n, ip, subtype, *web in cur.fetchall():
                 device = dict(module=t, id=str(i), name=n or "", ip=ip or "", type=subtype or "")

@@ -461,6 +461,13 @@ def test_linux_enrollment_validates_logins_and_public_keys():
     admin = login_for("alice@example.org", "1", True)
     assert len(user) <= 32 and user != admin and user != login_for("alice@example.org", "2", False)
     key = asyncssh.generate_private_key("ssh-ed25519").export_public_key().decode().strip()
+    from monitoring.services.ssh_personal import collection_login
+    collection = collection_login("alice@example.org", "1")
+    forced = authorized_line(collection, key, True)
+    assert forced.replace(b"\\", b"/").startswith(b'restrict,command="/usr/bin/sudo -n /usr/local/sbin/itops-account --collect" ')
+    assert b"pty" not in forced.split(b"ssh-ed25519")[0] and b"--admin" not in forced
+    with pytest.raises(ValueError):
+        authorized_line(collection, key, False)
     assert b"sudo" not in authorized_line(user, key, True)
     assert b"--admin" in authorized_line(admin, key, True)
     assert b"--enroll" in authorized_line("itops-enroll", key, False)

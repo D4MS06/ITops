@@ -63,6 +63,12 @@ def test_policy_inventory_separates_verified_key_and_personal_enrollment(cursor)
     cursor.execute("INSERT INTO ssh_personal_keys VALUES ('1','itops-enroll','key1','pub','fingerprint')")
     row, = policy_inventory(cursor)["devices"]
     assert not row["verified_key"] and row["enrollment"] and not row["managed_keys"]
+    cursor.execute("INSERT INTO ssh_key_managers VALUES ('1','key1','host',0)")
+    assert not policy_inventory(cursor)["devices"][0]["collection_prepared"]
+    cursor.execute("INSERT INTO ssh_personal_keys VALUES ('1','ic-tech-0123456789abcdef','key2','pub','fingerprint')")
+    assert policy_inventory(cursor)["devices"][0]["collection_prepared"]
+    cursor.execute("UPDATE ssh_hosts SET approved_key='changed'")
+    assert not policy_inventory(cursor)["devices"][0]["collection_prepared"]
 
 
 def test_personal_transfer_requires_consent_and_preserves_recovery_key(cursor):

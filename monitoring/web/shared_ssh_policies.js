@@ -65,6 +65,137 @@
         }
     }
 
+    const setupRights=["credentials_manage","ssh_manage_keys","ssh_manage_privileges","ssh_verify_hosts","ssh_deploy_keys","ssh_connect","ssh_elevate"];
+    const canPrepare=modules=>modules?.some(m=>m.code==="network_equipment"&&m.granted&&
+        setupRights.every(p=>m.permissions?.includes(p)));
+    const eligible=row=>row?.linux_server&&(!row.configured||row.enabled)&&!row.root_keys&&!row.withdrawal;
+    const targetKey=d=>JSON.stringify([d.dtype||d.device_type,String(d.id),d.ip,d.os||window.NMPRemoteActions.platformLabel(d)]);
+    let candidates=new Map(), generation=0;
+
+    async function loadPreparationTargets(repo,modules){
+        const version=++generation;
+        candidates=new Map();
+        if(!canPrepare(modules))return;
+        try{
+            const {devices}=await repo.sshPolicies({showGlobalLoading:false,errorPresentation:"inline"});
+            if(version===generation)candidates=new Map(devices.filter(eligible).map(row=>[targetKey(row),!!row.collection_prepared]));
+        }catch{ /* The SSH policy endpoint is authoritative. Fail closed. */ }
+    }
+
+    function preparationActions(device,actions,modules,collection=[]){
+        if(!canPrepare(modules)||!candidates.has(targetKey(device))||
+            !window.NMPRemoteActions.builtinTargets(actions).has("ssh"))return collection;
+        if(collection.some(action=>action.id==="snmp:details"))return collection;
+        if(candidates.get(targetKey(device)))return window.NMPCollectors.configurationActions(device);
+        const title="Préparer le serveur pour ITops";
+        return [{id:"ssh-prepare",label:title,title,icon:"shield",rowAction:true}];
+    }
+
+    async function prepareDevice(repo,device,modules,workspace,refresh=()=>{}){
+        const key=targetKey(device);
+        const active=()=>workspace.isConnected&&canPrepare(modules)&&key===targetKey(device);
+        const feedback=(message,kind)=>ui.notifications.show({key:"prepare-device",kind,message});
+        const lookup=async()=>{
+            if(!active())return;
+            const {devices}=await repo.sshPolicies();
+            const row=devices.find(r=>targetKey(r)===key);
+            if(!active()||!eligible(row)||!(await window.NMPRemoteActions.sshTargets(repo,[device])).length)
+                throw new Error("Équipement ou accès SSH modifié. Actualisez la liste.");
+            return row;
+        };
+        try{
+            const row=await lookup();
+            if(!row||!active())return;
+            const prepare=async()=>{
+                if(!active())return;
+                const modal=ui.progress.createModal({title:"Préparer le serveur pour ITops",width:"min(620px,96vw)"});
+                const live=()=>active()&&modal.body.isConnected;
+                const update=modal.track(device.name+" · "+device.ip);
+                const steps=["Identité SSH enregistrée et droits de préparation","Prérequis Linux et installation",
+                    "Connexion SSH nominative","Contrôle de sudo restreint"];
+                let completed=0;
+                const progress=(count,note)=>{completed=count;update({steps,completed,note});};
+                modal.setBusy(true);
+                try{
+                    progress(0,"Conservez une console de secours indépendante ouverte.");
+                    const ready=await window.NMPSharedTerminal.prepareCollection(repo,device,live,progress);
+                    if(!ready||!live()){modal.close();return;}
+                    candidates.set(key,true);
+                    refresh();
+                    progress(steps.length,"Recherche de l’affectation de collecte…");
+                    let offer;
+                    try{offer=await window.NMPCollectors?.deviceDeployment(device,active,refresh);}
+                    catch{offer={note:"Préparation réussie. Vérifiez les affectations dans Synchronisation → Collecte."};}
+                    if(!live())return;
+                    modal.setBusy(false);
+                    update({steps,completed,done:true,note:offer?.note||"Aucune collecte à déployer pour ce serveur."},
+                        offer?.open?[{name:"deployPrepared",label:offer.label,run:()=>{
+                            if(!live())return;
+                            modal.close();
+                            offer.open();
+                        }}]:[]);
+                }catch(error){
+                    modal.setBusy(false);
+                    update({steps,completed,error:error.message,note:"Vérifiez la console de secours avant de reprendre."});
+                }
+            };
+            if(row.configured&&row.enrollment)return await prepare();
+            return await configureHost(row,true,{repo,workspace,feedback,reload:async()=>{},lookup,prepare});
+        }catch(error){feedback(error.message,"error");}
+    }
+
+    async function configureHost(row,restricted,{repo,workspace,feedback,reload,lookup,prepare}) {
+        const active = ()=>workspace.isConnected;
+        const device = {device_type:row.dtype,id:row.id,name:row.name,ip:row.ip};
+        const options = {form:workspace,credentialRepository:repo,typeCode:row.dtype,id:row.id,name:row.name};
+        const refresh = async()=> {
+            if (!active()) return;
+            const current=await lookup();
+            if(!active()||!current?.enabled||current.withdrawal)return;
+            return current;
+        };
+        async function roles(current) {
+            if (!current?.linux_server) return;
+            await window.NMPDeviceEditorController.openPersonalSSH({...options,wizard:true,
+                managed:current.managed_keys, onSaved:reload, onPrepare:async()=>{
+                    try {
+                        if(restricted)await prepare(device);
+                        else await window.NMPSharedTerminal.repairEnrollment(repo,device,active);
+                    }
+                    catch(error) { feedback(error.message,"error"); }
+                    finally { if (active()) await reload(); }
+                }});
+        }
+        if(!row.configured && row.linux_server){
+            restricted=true;
+            const params={restricted_setup:true,enrollment:"preview"};
+            const preview=await repo.prepareTerminal(device,params);
+            if(!active())return;
+            if(preview.step!=="trust"||!preview.token||preview.address!==device.ip)
+                throw new Error("Identité à vérifier. Actualisez la liste.");
+            const result=await ui.credentialDialogs.requestWithSessionPassword({
+                prompt:{title:"Vérifier l’identité de "+device.name,
+                    help:preview.address+":"+preview.port+" · "+preview.fingerprint+" — Comparez cette empreinte depuis la console de secours avant de confirmer. Aucun accès partagé ne sera créé.",
+                    submit:"Confirmer l’identité"},
+                request:session_password=>active()?repo.prepareTerminal(device,
+                    {...params,enrollment:"install",scope:preview.token,session_password}):null
+            });
+            if(result?.step==="pinned")await roles(await refresh());
+        }else if (!row.configured && !Object.keys(row.inherited).length) {
+            let ready, current;
+            try { ready = await window.NMPSharedTerminal.configureDevice(repo,device,active); }
+            finally { current = await refresh(); }
+            if (ready && !current && active()) throw new Error("Accès non configuré. Vérifiez vos droits de connexion et de déploiement SSH.");
+            if (ready) await roles(current);
+        } else if (!row.enabled || !row.linux_server) {
+            await window.NMPDeviceEditorController.openTerminalConfig({...options,onSaved:async()=>{
+                await roles(await refresh());
+            }});
+        } else {
+            await roles(row);
+        }
+    }
+
     async function mount(root, repo) {
         const initial = root.firstElementChild;
         let state;
@@ -163,6 +294,8 @@
         ], [
             {id:"configureSSH",icon:"settings",title:"Configurer l’accès SSH",
                 visible:([r])=>compatible.has(r.id) && !r.withdrawal},
+            {id:"prepareCollection",icon:"play",title:"Préparer Linux · sudo restreint",
+                visible:([r])=>eligible(r) && compatible.has(r.id)},
             {id:"withdrawSSH",icon:"trash",title:"Supprimer l’accès SSH",danger:true,
                 visible:([r])=>r.configured && !r.withdrawal},
             {id:"withdrawLocalSSH",icon:"ban",title:"Bloquer le terminal SSH",danger:true,
@@ -171,41 +304,22 @@
                 visible:([r])=>["pending","verified"].includes(r.withdrawal)},
             {id:"resetSSH",icon:"shield",title:"Réautoriser la première connexion",
                 visible:([r])=>r.withdrawal==="withdrawn"},
-        ], (row,action)=>action==="configureSSH" ? configure(row) : withdraw({row,repo,workspace,feedback,reload}));
+        ], async (row,action)=>{
+            if(action==="configureSSH")return configure(row);
+            if(action==="prepareCollection"){
+                if(!row.configured||!row.enrollment)return configure(row,true);
+                const device={device_type:row.dtype,id:row.id,name:row.name,ip:row.ip};
+                if(await window.NMPSharedTerminal.prepareCollection(repo,device,()=>workspace.isConnected))await reload();
+                return;
+            }
+            return withdraw({row,repo,workspace,feedback,reload});
+        });
         showAll.addEventListener("change",()=>devices.render());
-        async function configure(row) {
-            const active = ()=>workspace.isConnected;
-            const device = {device_type:row.dtype,id:row.id,name:row.name,ip:row.ip};
-            const options = {form:workspace,credentialRepository:repo,typeCode:row.dtype,id:row.id,name:row.name};
-            const refresh = async()=> {
-                if (!active()) return;
+        function configure(row,restricted=false){
+            return configureHost(row,restricted,{repo,workspace,feedback,reload,lookup:async()=>{
                 await reload();
-                const current = state.devices.find(d=>d.id===row.id && d.dtype===row.dtype && d.ip===row.ip);
-                if (!active() || !current?.enabled || current.withdrawal || !compatible.has(row.id)) return;
-                return current;
-            };
-            async function roles(current) {
-                if (!current?.linux_server) return;
-                await window.NMPDeviceEditorController.openPersonalSSH({...options,wizard:true,
-                    managed:current.managed_keys, onSaved:reload, onPrepare:async()=>{
-                        try { await window.NMPSharedTerminal.repairEnrollment(repo,device,active); }
-                        catch(error) { feedback(error.message,"error"); }
-                        finally { if (active()) await reload(); }
-                    }});
-            }
-            if (!row.configured && !Object.keys(row.inherited).length) {
-                let ready, current;
-                try { ready = await window.NMPSharedTerminal.configureDevice(repo,device,active); }
-                finally { current = await refresh(); }
-                if (ready && !current && active()) throw new Error("Accès non configuré. Vérifiez vos droits de connexion et de déploiement SSH.");
-                if (ready) await roles(current);
-            } else if (!row.enabled || !row.linux_server) {
-                await window.NMPDeviceEditorController.openTerminalConfig({...options,onSaved:async()=>{
-                    await roles(await refresh());
-                }});
-            } else {
-                await roles(row);
-            }
+                return compatible.has(row.id)?state.devices.find(d=>targetKey(d)===targetKey(row)):null;
+            },prepare:device=>window.NMPSharedTerminal.prepareCollection(repo,device,()=>workspace.isConnected)});
         }
         async function reload() {
             await load();
@@ -273,5 +387,5 @@
         rules.render();
         devices.render();
     }
-    window.NMPSharedSSHPolicies = Object.freeze({mount,withdraw});
+    window.NMPSharedSSHPolicies = Object.freeze({mount,withdraw,loadPreparationTargets,preparationActions,prepareDevice});
 }());

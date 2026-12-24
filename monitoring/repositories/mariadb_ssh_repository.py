@@ -233,6 +233,15 @@ def policy_inventory(cursor, update=None, *, enrollment_only=False):
     trusted = set(cursor.fetchall())
     cursor.execute("SELECT device_id,root_keys FROM ssh_key_managers")
     managers = dict(cursor.fetchall())
+    cursor.execute("""SELECT m.device_id FROM ssh_key_managers m
+                      JOIN ssh_hosts h ON h.device_id=m.device_id AND h.approved_key=m.host_key
+                      JOIN ssh_personal_keys k ON k.device_id=m.device_id
+                        AND k.login='itops-enroll' AND k.key_id=m.key_id
+                      WHERE m.root_keys=0 AND EXISTS (
+                          SELECT 1 FROM ssh_personal_keys c
+                          WHERE c.device_id=m.device_id AND c.login LIKE 'ic-%'
+                      )""")
+    prepared = {row[0] for row in cursor.fetchall()}
     cursor.execute("SELECT device_id,COUNT(*) FROM ssh_key_removals GROUP BY device_id")
     removals = dict(cursor.fetchall())
     devices = []
@@ -248,6 +257,7 @@ def policy_inventory(cursor, update=None, *, enrollment_only=False):
                             linux_server=is_linux_server(dtype, subtype), native_su=bool(su),
                             configured=bool(host), pinned_only=not host and (ident, dtype, ip) in trusted,
                             withdrawal=withdrawals.get(ident, ""),
+                            collection_prepared=bool(enabled and approved and login and not su and ident in prepared),
                             enrollment=bool(login), managed_keys=ident in managers, root_keys=bool(managers.get(ident)),
                             removals=removals.get(ident, 0), **policy_status(rules, target, saved),
                             overrides=overrides.get(ident, {})))
@@ -479,6 +489,10 @@ def write_terminal_config(cursor, *, dtype, device_id, current, values):
     if current["trust_configured"] and current["port"] != values["port"]:
         # Only an unpinned reference mode can reach this branch.
         cursor.execute("UPDATE ssh_host_trust SET port=%s WHERE device_id=%s", (values["port"], device_id))
+    if values.get("personal_only"):
+        if current["account_id"] or current["approved_key"] or values["roles"]:
+            raise PermissionError
+        return
     if current["account_id"]:
         cursor.execute("UPDATE ssh_accounts SET enabled=%s WHERE account_id=%s",
                        (int(values["enabled"]), account_id))
@@ -639,7 +653,7 @@ def withdrawal_step(cursor, target, action, check):
 
 def queue_key_removals(cursor):
     """Move obsolete keys out of service before attempting any external cleanup."""
-    from monitoring.services.ssh_personal import login_for
+    from monitoring.services.ssh_personal import collection_login, login_for
 
     cursor.execute("""SELECT h.device_id,h.dtype,h.enabled FROM ssh_key_managers m
                       JOIN ssh_hosts h ON h.device_id=m.device_id
@@ -654,11 +668,12 @@ def queue_key_removals(cursor):
         levels = personal_subjects(cursor, dtype=dtype, device_id=device_id, with_levels=True,
                                    grants=grants) if enabled else {}
         keep = {login_for(user, device_id, False) for user in levels}
+        keep.update(collection_login(user, device_id) for user, level in levels.items() if level == "admin")
         keep.update(login_for(user, device_id, True) for user, level in levels.items() if level == "admin")
         cursor.execute("""SELECT login,key_id,public_key FROM ssh_personal_keys
                           WHERE device_id=%s AND login<>'itops-enroll' FOR UPDATE""", (device_id,))
         for login, key_id, public in cursor.fetchall():
-            if login in keep or not re.fullmatch(r"i[ta]-[a-z0-9-]{1,10}-[a-f0-9]{16}", login):
+            if login in keep or not re.fullmatch(r"i[tac]-[a-z0-9-]{1,10}-[a-f0-9]{16}", login):
                 continue
             cursor.execute("""INSERT INTO ssh_key_removals(key_id,device_id,login,public_key)
                               VALUES (%s,%s,%s,%s)""", (key_id, device_id, login, public))

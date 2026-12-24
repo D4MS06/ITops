@@ -6,6 +6,7 @@
 /monitoring/
 !/monitoring/tests/
 /scripts/linux/
+/scripts/itops_ssh_linux.py
 /scripts/install_runtime_assets.py
 /scripts/prepare_local_maps.py
 /deployment/

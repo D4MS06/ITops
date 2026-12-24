@@ -15,3 +15,5 @@ Lire ce fichier pour orienter une intervention, puis consulter uniquement les do
 - [caddy_reverse_proxy.md](caddy_reverse_proxy.md) - exploitation du reverse proxy Caddy. A lire pour un deploiement HTTPS.
 
 `archive/` contient les analyses, audits et specifications remplacees ou historiques. Elles ne sont pas des references d'implementation sans verification du code.
+
+- [Maintenance multi-OS des serveurs, projet futur](modules/maintenance_multi_os.md)

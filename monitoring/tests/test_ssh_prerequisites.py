@@ -48,6 +48,25 @@ class Host:
         return SimpleNamespace(exit_status=code, stdout=output)
 
 
+@pytest.mark.parametrize(("detail", "expected"), [
+    ("Temporary failure resolving", "DNS"),
+    ("Could not get lock /var/lib/apt/lists/lock", "occupé"),
+    ("401  Unauthorized", "401/403"),
+    ("NO_PUBKEY", "Signature"),
+    ("Certificate verification failed", "TLS"),
+    ("Network is unreachable", "passerelle"),
+    ("404  Not Found", "introuvable"),
+    ("unexpected", "non identifiée"),
+])
+def test_refresh_diagnostic_is_redacted(detail, expected):
+    from monitoring.services.ssh_prerequisites import apt_refresh_error
+
+    result = SimpleNamespace(stdout="https://login:secret@example.invalid", stderr=detail + " secret")
+    message = apt_refresh_error(result, debian_only=True)
+    assert expected in message and "debian.sources uniquement" in message
+    assert "secret" not in message and "example.invalid" not in message
+
+
 def test_confirmed_install_only_and_recheck():
     host = Host()
     with pytest.raises(SudoRequired):

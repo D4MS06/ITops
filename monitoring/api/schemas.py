@@ -902,6 +902,8 @@ class SSHSetupRequest(BaseModel):
     preview_progress: StrictBool = False
     model_config = ConfigDict(extra="forbid")
     enrollment: Literal["", "preview", "install"] = ""
+    offline_bundle: str = Field(default="", pattern=r"^([a-f0-9]{64})?$")
+    restricted_setup: StrictBool = False
     install_sudo: StrictBool = False
     native_accounts: StrictBool = False
     root_keys: StrictBool = False

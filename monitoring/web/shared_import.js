@@ -487,6 +487,7 @@
         input.type = "file";
         input.accept = accept;
         return new Promise((resolve) => {
+            input.addEventListener("cancel", () => resolve(null), { once:true });
             input.addEventListener(
                 "change",
                 () => resolve(input.files && input.files[0] ? input.files[0] : null),

@@ -34,6 +34,10 @@ def login_for(subject, device_id, elevated):
     return ("ia-" if elevated else "it-") + label + "-" + suffix
 
 
+def collection_login(subject, device_id):
+    return "ic-" + login_for(subject, device_id, False)[3:]
+
+
 def new_key(device_id, login):
     return provision_key(_secrets_store(legacy=False), device_id, login, login)
 
@@ -61,13 +65,15 @@ with tempfile.TemporaryDirectory(dir='/root', prefix='.itops-') as folder:
 """
 
 
-async def _sudo_install(conn, source, public_key, password, allow_admin, *, su_path="", withdraw=False):
+async def _sudo_install(conn, source, public_key, password, allow_admin, *, su_path="", withdraw=False, restricted=False):
     prompt = "Password: " if su_path else "ITOPS-SUDO-" + token_hex(16)
     ready = "ITOPS-INSTALL-READY\n"
     stage = ["/usr/bin/python3", "-I", "-c", _SUDO_STAGE, hashlib.sha256(source).hexdigest(),
              str(len(source)), "--standard-only" if su_path else "--install"]
     if withdraw:
         stage[-1] = "--withdraw"
+    elif restricted:
+        stage.append("--allow-collect")
     elif allow_admin and not su_path:
         stage.append("--allow-admin")
     command = (["/usr/bin/env", "LC_ALL=C", su_path, "-", "root", "-c", shlex.join(stage)]
@@ -94,24 +100,24 @@ async def _sudo_install(conn, source, public_key, password, allow_admin, *, su_p
         raise ValueError(error) from exc
 
 
-async def _root_install(conn, source, public_key, allow_admin, *, standard=False, native_manager=False, withdraw=False):
-    remote = "/root/.itops-install-" + token_hex(16) + ".py"
+async def _root_install(conn, source, public_key, allow_admin, *, standard=False, native_manager=False, withdraw=False, restricted=False):
+    from monitoring.services.ssh_offline import staged_file
+
+    async with staged_file(conn, source, ".py") as remote:
+        return await _run_root_installer(conn, remote, public_key, allow_admin, standard, native_manager, withdraw, restricted)
+
+
+async def _run_root_installer(conn, remote, public_key, allow_admin, standard, native_manager, withdraw, restricted):
     command = "/usr/bin/python3 -I " + remote + (" --standard-only" if standard else " --install")
     if withdraw:
         command = "/usr/bin/python3 -I " + remote + " --withdraw"
     elif native_manager:
         command = "/usr/bin/python3 -I " + remote + " --install-native"
+    elif restricted:
+        command += " --allow-collect"
     elif allow_admin:
         command += " --allow-admin"
-    async with conn.start_sftp_client() as sftp:
-        flags = asyncssh.FXF_WRITE | asyncssh.FXF_CREAT | asyncssh.FXF_EXCL
-        output = await sftp.open(remote, flags, attrs=asyncssh.SFTPAttrs(permissions=0o600), encoding=None)
-        try:
-            async with output:
-                await output.write(source)
-            return await conn.run(command, input=public_key + "\n", timeout=20)
-        finally:
-            await sftp.remove(remote)
+    return await conn.run(command, input=public_key + "\n", timeout=20)
 
 
 def installer_source():
@@ -121,7 +127,7 @@ def installer_source():
     return script.read_bytes().replace(b"\r\n", b"\n")
 
 
-async def install_enrollment(binding, device_id, password, *, login="root", install_sudo=False, native=None, root_keys=False):
+async def install_enrollment(binding, device_id, password, *, login="root", install_sudo=False, native=None, root_keys=False, restricted=False, bundle=""):
     """Deploy the packaged installer only, using the previously pinned SSH host."""
     signer = enrollment_signer(_secrets_store(legacy=False), binding, device_id)
     source = installer_source()
@@ -130,7 +136,8 @@ async def install_enrollment(binding, device_id, password, *, login="root", inst
         try:
             async with ssh_connection(*args, login, binding.host_key, password=password) as conn:
                 su = await check_prerequisites(conn, allow_package=login == "root" and binding.can_elevate,
-                                               confirmed=install_sudo, detect_native=True)
+                                               confirmed=install_sudo, detect_native=not restricted,
+                                               restricted=restricted, bundle=bundle)
                 if binding.root_keys and not su:
                     raise ValueError("Le mode root géré est déjà activé. Vérifiez le changement des outils Linux.")
                 if su and native is None:
@@ -155,9 +162,9 @@ async def install_enrollment(binding, device_id, password, *, login="root", inst
                         raise ValueError("Préparation des comptes standard refusée. Vérifiez les comptes existants.")
                     return
                 if login == "root":
-                    result = await _root_install(conn, source, binding.public_key, binding.can_elevate)
+                    result = await _root_install(conn, source, binding.public_key, binding.can_elevate, restricted=restricted)
                 else:
-                    result = await _sudo_install(conn, source, binding.public_key, password, binding.can_elevate)
+                    result = await _sudo_install(conn, source, binding.public_key, password, binding.can_elevate, restricted=restricted)
                 if result.exit_status != 0:
                     raise ValueError("Installation refusée. Vérifiez le compte itops-enroll et les fichiers existants.")
         except asyncssh.PermissionDenied as exc:

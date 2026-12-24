@@ -2551,6 +2551,55 @@
         return new SharedModalController(options);
     }
 
+    // Render only confirmed work. A missing total represents indeterminate progress.
+    function showOperationProgress(host, {label, steps = [], completed = 0, total, error = "", note = "", done = false}) {
+        const max = steps.length || total;
+        const count = Math.max(0, Math.min(Number(completed) || 0, max || 0));
+        const markup = steps.length ? '<ol class="shared-operation-steps">' + steps.map((text, index) => {
+            const status = index < count ? "done" : index > count ? "waiting" : error ? "failed" : done ? "waiting" : "active";
+            const caption = {done:"Validé", waiting:"En attente", failed:"Échec", active:"En cours"}[status];
+            return '<li data-step="'+status+'"><span role="img" aria-label="'+caption+'">'+
+                ({done:"✓",waiting:"",failed:"×",active:"…"}[status])+'</span>'+defaultEscape(text)+'</li>';
+        }).join("")+'</ol>' : error ? "" : '<progress aria-label="'+defaultEscape(label)+'" '+
+            (Number.isFinite(max)&&max>0?'value="'+count+'" max="'+max+'"':"")+'></progress>';
+        replaceSharedContent(host, '<div class="shared-operation" aria-live="polite"><strong>'+defaultEscape(label)+
+            (max?' · '+count+' / '+Number(max):"")+'</strong>'+markup+
+            (error?'<p role="alert">'+defaultEscape(error)+'</p>':"")+
+            (note?'<p>'+defaultEscape(note)+'</p>':"")+'</div>');
+    }
+
+    function createProgressModal(options = {}) {
+        const modal = createChildModal({...options, presentation:"dialog",
+            bodyMarkup:(options.bodyMarkup || "") + '<div data-operation-log></div>'});
+        const log = modal.body.querySelector("[data-operation-log]");
+        const closeButton = modal.panel.querySelector('[data-action="modal:close"]');
+        return Object.freeze({...modal,
+            setBusy(busy){
+                log.dataset.sharedFormBusy = String(busy);
+                closeButton.disabled = busy;
+                log.querySelectorAll("button").forEach(button=>{button.disabled=busy;});
+            },
+            track(label){
+                const block = document.createElement("div");
+                log.append(block);
+                const update = (data, actions=[]) => {
+                    showOperationProgress(block, {label, ...data});
+                    if(!actions.length)return;
+                    const controls = document.createElement("div");
+                    replaceSharedContent(controls, createModalActionsMarkup({buttons:actions.map(({name,label})=>({
+                        name,label,type:"button",disabled:log.dataset.sharedFormBusy==="true"
+                    }))}));
+                    controls.querySelectorAll("button").forEach((button,index)=>{
+                        button.onclick=actions[index].run;
+                    });
+                    block.append(controls);
+                };
+                update({});
+                return update;
+            }
+        });
+    }
+
     function createChildModal(options = {}) {
         const root = document.createElement("div");
         const backdrop = document.createElement("div");
@@ -5244,6 +5293,7 @@
             createSettingsActionButtonMarkup,
             createModalActionsMarkup,
         },
+        progress: {render:showOperationProgress, createModal:createProgressModal},
         notifications: {show:showNotification, dismiss:dismissNotification, clear:clearNotifications},
         dialogs: {
             alert: showAlertDialog,

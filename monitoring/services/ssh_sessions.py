@@ -46,6 +46,10 @@ class TerminalSessions:
         self._resume = resume_seconds
         self._active: dict[str, _Session] = {}
 
+    def release(self, handle):
+        """Forget a completed operation without invoking its cancellation hook."""
+        self._active.pop(handle, None)
+
     def _remove(self, handle):
         self._active.pop(handle).close()
 

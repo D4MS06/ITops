@@ -1179,10 +1179,12 @@ function ensureSupervisionTreeView() {
 function networkEquipmentAccessActions(device) {
     const remote = configuredDefaultRemoteActionForTree(device);
     const schema = state.deviceSchemas[device.device_type] || {};
+    const actions = schemaRemoteActionsForDevice(schema, device);
+    const collection=globalThis.NMPCollectors?.detailActions([device])||[];
     return [
         ...(remote && !window.NMPRemoteActions.usesTerminal(remote) ? [{ id: "device:remote-default", icon: window.NMPRemoteActions.actionIcon(remote), title: `Prise en main avec ${remote.label || remote.action_key}` }] : []),
-        ...(window.NMPSharedTerminal?.actions(schemaRemoteActionsForDevice(schema, device), state.moduleAccess) || []),
-        ...(globalThis.NMPCollectors?.detailActions([device]) || []),
+        ...(window.NMPSharedTerminal?.actions(actions, state.moduleAccess) || []),
+        ...(window.NMPSharedSSHPolicies?.preparationActions(device, actions, state.moduleAccess, collection) || collection),
         ...(hasStoredDevicePassword(device) ? [{ id: "device:reveal-password", icon: "reveal-password", title: "Afficher le mot de passe stocké" }] : []),
     ];
 }
@@ -8170,7 +8172,8 @@ async function refreshSnapshot() {
 }
 
 async function loadInventory() {
-    await getDeviceRepository().loadAll();
+    const repo=getDeviceRepository();
+    await Promise.all([repo.loadAll(),window.NMPSharedSSHPolicies?.loadPreparationTargets(repo,state.moduleAccess)]);
     if (state.currentSection === "inventory") {
         await Promise.allSettled([...new Set(state.inventory.map((item) => item.device_type).filter(Boolean))]
             .map((typeCode) => ensureDeviceTypeSchema(typeCode)));
@@ -8886,6 +8889,14 @@ contextMenu.addEventListener("click", async (event) => {
 });
 
 async function runDeviceContextAction(action, device, typeCode = "") {
+    if (action === "ssh-prepare" || action === "device:collection") {
+        const refresh=()=>{
+            if(state.currentSection==="inventory")renderInventoryList();
+            else if(state.snapshot)renderDevices(state.snapshot);
+        };
+        if(action==="device:collection")return window.NMPCollectors.configureDevice(device,refresh);
+        return window.NMPSharedSSHPolicies.prepareDevice(getDeviceRepository(),device,state.moduleAccess,document.body,refresh);
+    }
     if (action === "ssh-terminal") {
         const terminal = embeddedPortalModuleCode && window.parent !== window
             ? window.parent.NMPSharedTerminal : window.NMPSharedTerminal;

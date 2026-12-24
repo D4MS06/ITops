@@ -73,6 +73,40 @@ def test_setup_approval_bound_to_host_and_role(monkeypatch):
         prepare()
 
 
+def test_new_restricted_host_pins_without_saving_credentials(monkeypatch):
+    from unittest.mock import AsyncMock
+    from fastapi import HTTPException
+    from monitoring.api.app import _stable_version_token, _assert_version_token
+
+    cfg = dict(address="192.0.2.1", port=22, policy="deny", account_id=None,
+               host_enabled=False, approved_key="", scope={"os": "ProxmoxVE"})
+    writes = []
+
+    def config(update=None, **kw):
+        if update:
+            writes.append(update(cfg))
+        return cfg
+
+    manager = SimpleNamespace(terminal_config=config, ssh_inventory=lambda **kw: [])
+    identity = AsyncMock(return_value=("key", "fingerprint"))
+    monkeypatch.setattr(ssh_setup, "host_identity", identity)
+
+    def prepare(mode, token=""):
+        request = SSHSetupRequest(restricted_setup=True, enrollment=mode, scope=token)
+        return ssh_setup.prepare(manager, None, "alice", dict(dtype="server", device_id="1"),
+                                 request, _stable_version_token, _assert_version_token)
+
+    preview = prepare("preview")
+    assert not writes and preview["step"] == "trust"
+    identity.return_value = ("other", "changed")
+    with pytest.raises(HTTPException):
+        prepare("install", preview["token"])
+    assert not writes
+    identity.return_value = ("key", "fingerprint")
+    assert prepare("install", preview["token"])["step"] == "pinned"
+    assert writes == [dict(approved_key="key", roles=[], enabled=True, policy="deny", port=22, personal_only=True)]
+
+
 def test_personal_install_uses_server_config_and_current_grant(monkeypatch):
     from fastapi import HTTPException
     from monitoring.api.app import _stable_version_token, _assert_version_token
@@ -181,6 +215,28 @@ def test_personal_install_uses_server_config_and_current_grant(monkeypatch):
     params["scope"] = challenge["root_token"]
     assert prepare(**params)["step"] == "ready"
     assert events[-2:] == ["root", True]
+    from contextlib import asynccontextmanager
+    from unittest.mock import AsyncMock
+
+    async def limited_install(selected, device_id, password, **kwargs):
+        assert kwargs["restricted"] and password == "ephemeral" and kwargs["login"] == "installer"
+
+    @asynccontextmanager
+    async def probe(repo, selected, device, login):
+        assert login.startswith("ic-") and not selected.su_path
+        yield SimpleNamespace(run=AsyncMock(return_value=SimpleNamespace(
+            exit_status=0, stdout='"ITops-collection-v1"')))
+
+    monkeypatch.setattr(ssh_personal, "install_enrollment", limited_install)
+    monkeypatch.setattr(ssh_personal, "personal_connection", probe)
+    binding = replace(binding, su_path="/bin/su", root_keys=False)
+    options = dict(restricted_setup=True, login="installer")
+    scope = prepare(enrollment="preview", **options)["token"]
+    with pytest.raises(ValueError):
+        prepare(enrollment="install", scope=scope, **options)
+    with pytest.raises(HTTPException):
+        prepare(enrollment="install", scope=scope, restricted_setup=True, login="root", password="ephemeral")
+    assert prepare(enrollment="install", scope=scope, password="ephemeral", **options)["step"] == "ready"
     config["host_enabled"] = False
     with pytest.raises(PermissionError):
         prepare(enrollment="preview")

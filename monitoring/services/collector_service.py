@@ -331,6 +331,12 @@ class Configuration(Contract):
         default_factory=list, max_length=500
     )
 
+    def trust_certificate(self, data):
+        self.trusted_certificates = [
+            t for t in self.trusted_certificates
+            if (t.module, t.record_id) != (data.module, data.record_id)
+        ] + [data]
+
     def trusted_certificate(self, module, record_id, ip):
         return next(
             (
@@ -907,14 +913,14 @@ class Collector:
             )
         return cfg.model_copy(update={"bindings": bindings})
 
-    def _inventory_catalog(self, actor, *, include_web=False):
+    def _inventory_catalog(self, actor, *, include_web=False, target=None):
         if not self.is_admin(actor) or not self.permits_source(
             actor, "device", "", "read"
         ):
             raise PermissionError
         return dict(
-            types=self.store.device_types(),
-            devices=self.store.device_inventory(include_web=include_web),
+            types=self.store.device_types() if target is None else [],
+            devices=self.store.device_inventory(include_web=include_web, target=target),
         )
 
     @staticmethod
@@ -941,11 +947,15 @@ class Collector:
         catalog = self._inventory_catalog(actor)
         if scripts:
             cfg, revision = self.snapshot()
+            from monitoring.services.collector_deployment import deployments
+
+            candidates = self.token_candidates(cfg, catalog["devices"])
             catalog.update(
+                deployments=deployments(self, cfg, catalog["devices"], candidates),
                 revision=revision,
                 proxmox_targets=cfg.proxmox_targets,
                 token_sets={k: list(group.refs) for k, group in cfg.token_sets.items()},
-                token_candidates=self.token_candidates(cfg, catalog["devices"]),
+                token_candidates=candidates,
                 token_protocols=list(TOKEN_PROTOCOLS),
                 hypervisors=[
                     d["id"]
@@ -1316,14 +1326,12 @@ class Collector:
                 and not cfg.token_sets[code].refs
                 else Access
             )
-            access = model.model_validate(
-                read_credential_fields(
-                    self.secrets,
-                    cfg.access_ref(code, module, rid)
-                    if module is not None
-                    else cfg.credentials[code],
-                )
-            )
+            ref = cfg.access_ref(code, module, rid) if module is not None else cfg.credentials[code]
+            fields = read_credential_fields(self.secrets, ref)
+            managed = fields.pop("deployment", None)
+            if managed and module is not None:
+                fields["username"] = managed["username"]
+            access = model.model_validate(fields)
             if access.code == code:
                 return access
         except (KeyError, ValueError):
@@ -1411,7 +1419,7 @@ class Collector:
             )
         return current + 1
 
-    def set_technical_identity(self, record_id, data, revision, actor, *, link=None):
+    def set_technical_identity(self, record_id, data, revision, actor, *, link=None, deployment=None):
         if not self.is_admin(actor):
             raise PermissionError
         record = self.technical_record(record_id)
@@ -1483,7 +1491,7 @@ class Collector:
                             profiles[binding.profile_id], data["username"], updates[key]
                         )
             return self._save_device_tokens(
-                cfg, revision, record_id, existing, label, data
+                cfg, revision, record_id, existing, label, data, deployment=deployment
             )
         if existing in cfg.token_sets:
             if data != {"version": "standard", "detach": True}:
@@ -1551,7 +1559,7 @@ class Collector:
             target=target,
         )
 
-    def _save_device_tokens(self, snapshot, revision, record_id, existing, label, data):
+    def _save_device_tokens(self, snapshot, revision, record_id, existing, label, data, *, deployment=None):
         """Apply a partial update. Omitted devices keep their exact vault reference."""
         updates = data.get("tokens", {})
         removed = data.get("remove_ids", [])
@@ -1594,9 +1602,14 @@ class Collector:
                 auth=secret,
                 networks=previous.networks if previous else [],
             )
-            ref = "collector-" + uuid.uuid4().hex
+            ref = ("collector-managed-" if deployment else "collector-") + uuid.uuid4().hex
             refs[rid] = ref
             pending[ref] = access
+        if deployment:
+            if len(updates) != 1 or removed:
+                raise ValueError
+            if deployment.trust:
+                cfg.trust_certificate(deployment.trust)
         cfg.technical_accounts[code] = record_id
         cfg.token_sets[code] = DeviceTokens(
             refs=refs,
@@ -1627,7 +1640,10 @@ class Collector:
                     raise Conflict
                 for ref, access in pending.items():
                     written.append(ref)
-                    store_credential_fields(self.secrets, ref, access.model_dump())
+                    fields = access.model_dump()
+                    if deployment:
+                        fields["deployment"] = deployment.metadata
+                    store_credential_fields(self.secrets, ref, fields)
                 self.store.save(cur, cfg.model_dump())
         except Exception:
             for ref in written:
@@ -1966,12 +1982,7 @@ class Collector:
                     data, collector_tls.TrustedCertificate
                 ) or not self.is_admin(actor):
                     raise PermissionError
-                cfg.trusted_certificates = [
-                    t
-                    for t in cfg.trusted_certificates
-                    if (t.module, t.record_id) != (data.module, data.record_id)
-                ]
-                cfg.trusted_certificates.append(data)
+                cfg.trust_certificate(data)
             elif section == "device_mode":
                 self._device_mode(cfg, DeviceMode.model_validate(data), actor)
             elif section == "assignments":

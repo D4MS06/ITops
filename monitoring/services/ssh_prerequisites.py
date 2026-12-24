@@ -65,6 +65,37 @@ def sudo_only(plan):
     return match.group(1)
 
 
+def apt_refresh_error(result, *, debian_only):
+    """Only return fixed diagnostics. APT output can contain authenticated URLs."""
+    output = (str(result.stdout or "") + "\n" + str(getattr(result, "stderr", "") or "")).casefold()
+    checks = (
+        (("could not get lock", "unable to lock", "is held by process"),
+         "APT est occupé. Attendez la fin de la tâche en cours puis réessayez."),
+        (("no space left on device",), "Espace disque insuffisant. Vérifiez /var sur le serveur."),
+        (("read-only file system",), "Le système de fichiers est en lecture seule. Vérifiez le stockage."),
+        (("temporary failure resolving", "could not resolve", "name or service not known"),
+         "Résolution DNS impossible. Vérifiez le DNS du serveur et du proxy éventuel."),
+        (("407 proxy", "proxy authentication required"), "Le proxy exige une authentification. Vérifiez le proxy APT."),
+        (("401 unauthorized", "403 forbidden", "401  unauthorized", "403  forbidden"),
+         "Accès au dépôt refusé (HTTP 401/403). Vérifiez les autorisations du dépôt ou du proxy."),
+        (("not valid yet", "release file is expired", "is expired (invalid since"),
+         "Date de validité du dépôt incorrecte. Vérifiez l’heure du serveur et la fraîcheur du miroir."),
+        (("certificate verification failed", "certificate issuer", "tls handshake"),
+         "Échec TLS. Vérifiez l’heure, les certificats et le proxy HTTPS."),
+        (("no_pubkey", "expkeysig", "badsig", "invalid signature", "missing key", "signatures couldn't be verified"),
+         "Signature du dépôt non validée. Vérifiez le trousseau de clés et la configuration Signed-By."),
+        (("404 not found", "404  not found", "does not have a release file"),
+         "Dépôt introuvable. Vérifiez son adresse et la version Debian configurée."),
+        (("is not signed", "clearsigned file isn't valid"), "Dépôt non signé ou réponse invalide. Vérifiez la source APT."),
+        (("network is unreachable", "no route to host", "connection timed out", "could not connect", "connection refused"),
+         "Dépôt inaccessible. Vérifiez la passerelle, le pare-feu et le proxy du serveur."),
+    )
+    reason = next((message for patterns, message in checks if any(p in output for p in patterns)),
+                  "Cause non identifiée. Consultez la sortie d’APT depuis la console du serveur.")
+    scope = "debian.sources uniquement" if debian_only else "sources configurées"
+    return f"Échec de l’actualisation APT ({scope}). {reason} Installation de sudo non lancée."
+
+
 async def install_sudo(conn):
     # Proxmox separates Debian base packages from subscription repositories.
     # Limit this invocation to the existing Debian source when available.
@@ -79,7 +110,7 @@ async def install_sudo(conn):
         raise ValueError("Des paquets sont en attente de configuration. Vérifiez dpkg sur la cible.")
     refresh = await conn.run(apt + "-o APT::Update::Error-Mode=any --no-list-cleanup update", timeout=120)
     if refresh.exit_status != 0:
-        raise ValueError("Actualisation APT impossible. Vérifiez les dépôts, leur signature, le réseau et les verrous APT.")
+        raise ValueError(apt_refresh_error(refresh, debian_only=debian.exit_status == 0))
     plan = await conn.run(apt + "--simulate " + INSTALL, timeout=30)
     if plan.exit_status != 0:
         raise ValueError("Le paquet sudo est indisponible ou incompatible dans les dépôts configurés.")
@@ -90,7 +121,7 @@ async def install_sudo(conn):
         raise ValueError("L’installation de sudo a échoué. Vérifiez l’état d’APT avant de réessayer.")
 
 
-async def check_prerequisites(conn, *, allow_package, confirmed, detect_native=False):
+async def check_prerequisites(conn, *, allow_package, confirmed, detect_native=False, restricted=False, bundle=""):
     missing = await missing_tools(conn)
     if detect_native and set(missing) == SUDO_TOOLS:
         for path in ("/usr/bin/su", "/bin/su"):
@@ -109,9 +140,15 @@ async def check_prerequisites(conn, *, allow_package, confirmed, detect_native=F
             package = await conn.run("LC_ALL=C /usr/bin/dpkg-query -W sudo", timeout=8)
             if package.exit_status == 1:
                 await check_existing_policy(conn)
+                from monitoring.services.ssh_offline import identify, install_offline
+
+                target = await identify(conn) if restricted else None
                 if not confirmed:
-                    raise SudoRequired
-                await install_sudo(conn)
+                    raise SudoRequired(target)
+                if bundle:
+                    await install_offline(conn, bundle, target)
+                else:
+                    await install_sudo(conn)
                 missing = await missing_tools(conn)
                 if not missing:
                     return

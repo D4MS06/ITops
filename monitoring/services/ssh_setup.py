@@ -49,17 +49,54 @@ def prepare_enrollment(manager, devices, subject, target, request, config, versi
     from monitoring.services.ssh_personal import NativeRequired, install_enrollment, login_for, new_key, verify_enrollment
     from monitoring.services.ssh_prerequisites import SudoRequired
 
+    if getattr(request, "restricted_setup", False) and not config["approved_key"]:
+        from monitoring.services.ssh_trust import verify_identity
+
+        if (config["account_id"] or config["host_enabled"] or manager.ssh_inventory(**target)
+                or not is_linux_server(target["dtype"], config["scope"]["os"])
+                or request.native_accounts or request.root_keys or request.install_sudo
+                or request.login or request.password):
+            raise PermissionError
+        address, port = config["address"], config["port"]
+        ip_address(address)
+        key, fingerprint = asyncio.run(host_identity(address, port))
+        verify_identity(config, fingerprint)
+        challenge = version(["restricted-host", target, subject, config, key])
+        if request.enrollment == "preview":
+            return dict(step="trust", fingerprint=fingerprint, address=address, port=port, token=challenge)
+        assert_version(expected=challenge, received=request.scope, resource_label="Identité SSH")
+
+        def pin(current):
+            assert_version(expected=version(config), received=version(current), resource_label="SSH")
+            return dict(approved_key=key, roles=[], enabled=True, policy=current["policy"],
+                        port=port, personal_only=True)
+
+        manager.terminal_config(**target, update=pin)
+        return {"step": "pinned"}
+
     binding = manager.resolve_ssh_binding(subject=subject, **target)
     if (binding.method != "personal" or not config["host_enabled"] or
             not is_linux_server(target["dtype"], config["scope"]["os"]) or
             (binding.address, binding.port, binding.host_key, binding.public_key) !=
             (config["address"], config["port"], config["approved_key"], config["enrollment_key"])):
         raise PermissionError
-    pair = devices.get_access_credentials(**target, access="ssh")
-    login = pair.get("login", "").strip()
-    if not login or not pair.get("password") or login == "itops-enroll":
-        raise ValueError("Dans la fiche, renseignez un compte SSH de préparation root ou autorisé à utiliser sudo ou su.")
-    token = version([target, subject, config, binding.key_id, binding.can_elevate, login, binding.su_path, binding.root_keys])
+    restricted = getattr(request, "restricted_setup", False)
+    if restricted:
+        import re
+        if not binding.can_elevate or binding.root_keys or request.native_accounts or request.root_keys:
+            raise PermissionError
+        login = request.login.strip()
+        if not re.fullmatch(r"[a-z_][a-z0-9_-]{0,31}", login) or login.startswith(("itops-", "ic-", "ia-", "it-")):
+            raise ValueError("Compte de préparation Linux invalide.")
+        if request.enrollment == "install" and not request.password:
+            raise ValueError("Mot de passe temporaire requis.")
+        pair = {"password": request.password}
+    else:
+        pair = devices.get_access_credentials(**target, access="ssh")
+        login = pair.get("login", "").strip()
+        if not login or not pair.get("password") or login == "itops-enroll":
+            raise ValueError("Renseignez le compte SSH de préparation dans la fiche.")
+    token = version([target, subject, config, binding.key_id, binding.can_elevate, login, binding.su_path, binding.root_keys, restricted])
     if request.enrollment == "preview":
         return dict(step="enrollment", address=binding.address, port=binding.port, token=token,
                     login=login, sudo=login != "root", allow_admin=binding.can_elevate,
@@ -77,7 +114,11 @@ def prepare_enrollment(manager, devices, subject, target, request, config, versi
         return users, version([token, "native", path, users])
 
     device_id = target["device_id"]
-    options = {}
+    options = {"restricted": True} if restricted else {}
+    if request.offline_bundle:
+        if not restricted or not request.install_sudo:
+            raise PermissionError
+        options["bundle"] = request.offline_bundle
     path = ""
     expected = package_token if request.install_sudo else token
     if request.root_keys and (not request.native_accounts or login != "root" or not binding.can_elevate):
@@ -116,8 +157,11 @@ def prepare_enrollment(manager, devices, subject, target, request, config, versi
         return dict(step="native", token=challenge, users=users, su_path=exc.path,
                     root_token=version([challenge, "managed-root"]) if login == "root" else None,
                     address=binding.address, port=binding.port)
-    except SudoRequired:
-        return dict(step="sudo_required", token=package_token, address=binding.address, port=binding.port)
+    except SudoRequired as exc:
+        from monitoring.services.ssh_offline import catalog
+        info = exc.args[0] if exc.args else None
+        return dict(step="sudo_required", token=package_token, address=binding.address, port=binding.port,
+                    target=info, bundles=catalog(info) if info else [])
     except TimeoutError as exc:
         raise ValueError("Délai de préparation dépassé. Vérifiez l’état de la cible avant de recommencer.") from exc
     if manager.resolve_ssh_binding(subject=subject, **target) != binding:
@@ -126,6 +170,19 @@ def prepare_enrollment(manager, devices, subject, target, request, config, versi
         path = ""
     selected = replace(binding, su_path=path, root_keys=request.root_keys)
     asyncio.run(verify_enrollment(manager, selected, device_id, subject))
+    if restricted:
+        from monitoring.services.ssh_personal import collection_login, personal_connection
+        from monitoring.services.ssh_terminal import CollectionCommands
+
+        async def probe():
+            async def verify():
+                if await asyncio.to_thread(manager.resolve_ssh_binding, subject=subject, **target) != binding:
+                    raise PermissionError
+            async with personal_connection(manager, selected, device_id, collection_login(subject, device_id)) as conn:
+                if await CollectionCommands(conn, verify).operation("probe") != "ITops-collection-v1":
+                    raise PermissionError
+
+        asyncio.run(probe())
     manager.save_ssh_linux_profile(subject, target, binding, path, request.root_keys)
     return {"step": "ready", "method": "personal"}
 
@@ -136,6 +193,8 @@ def prepare(manager, devices, subject, target, request, version, assert_version)
         raise ValueError("Accès SSH supprimé. Pour le réactiver, ouvrez Coffre de secrets → Politiques d’accès SSH. Recherchez l’équipement, cliquez sur le bouclier « Réautoriser la première connexion », puis relancez le terminal.")
     if config.get("withdrawal"):
         raise ValueError("Nettoyage SSH inachevé. Dans Coffre de secrets → Politiques d’accès SSH, recherchez l’équipement et choisissez « Reprendre le retrait SSH ». Une fois terminé, choisissez « Réautoriser la première connexion ».")
+    if getattr(request, "restricted_setup", False) and not request.enrollment:
+        raise PermissionError
     if request.enrollment:
         return prepare_enrollment(manager, devices, subject, target, request, config, version, assert_version)
     initial = not config["account_id"]

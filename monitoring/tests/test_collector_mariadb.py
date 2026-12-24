@@ -1083,3 +1083,164 @@ def test_device_tokens(isolated_db, tmp_path):
         account, dict(payload, version="api_token"), rev, "sa"
     )
     assert engine.account_secret(code, "token-server:p2") == "second-fixture"
+
+
+def test_deployment(isolated_db, tmp_path, monkeypatch):
+    import json
+    from scripts import itops_ssh_linux as helper
+    from contextlib import asynccontextmanager
+    from monitoring.services import collector_tls
+    from monitoring.services.collector_profiles import templates
+    from monitoring.services.collector_deployment import DeploymentJobs, RequestTarget
+
+    engine = Collector(isolated_db, ApplicationSecretsVault(tmp_path / "vault"))
+    isolated_db.save_device_type(code="server", label="Serveur")
+    for n in range(1, 4):
+        isolated_db.upsert_device(
+            dtype="server",
+            item=dict(
+                id=f"p{n}",
+                name=f"PVE{n}",
+                ip=f"192.0.2.{n}",
+                type="Linux" if n == 3 else "ProxmoxVE",
+            ),
+        )
+    account = isolated_db.save_custom_service_record(
+        service_code="technical_accounts", values={"account_name": "API"}, children=[]
+    )["id"]
+    rev = engine.set_technical_identity(
+        account,
+        dict(
+            version="api_token",
+            username="test@pve!read",
+            multi_token=True,
+            tokens={"server:p1": "original-fixture"},
+        ),
+        0,
+        "sa",
+    )
+    code = engine.technical_identity(account)["code"]
+    profile = next(t for t in templates() if t.code == "proxmox_api")
+    rev = engine.change("profiles", profile.model_dump(), rev)
+    rev = engine.change(
+        "assignments",
+        dict(
+            scope="type",
+            module="server",
+            profile_id=profile.code,
+            credential_id=code,
+            enabled=True,
+            include_future=True,
+        ),
+        rev,
+        actor="sa",
+    )
+    plan = engine.assignment_catalog("sa", scripts=True)["deployments"]["rule0"]
+    assert [r["id"] for r in plan["targets"]] == ["p1", "p2"]
+    users, tokens, commands = [], {}, []
+    cert = "fixture"
+    monkeypatch.setattr(
+        collector_tls, "inspect_certificate", AsyncMock(return_value=cert)
+    )
+    monkeypatch.setattr(collector_tls, "describe", lambda _: {})
+    monkeypatch.setattr(collector_tls, "fingerprint", lambda value: value)
+    engine.drivers = {"proxmox": AsyncMock(return_value=[dict(quality="ok")])}
+
+    def remote(args, **kw):
+        commands.append(args)
+        result = ""
+        if args[0].endswith("pveversion"):
+            result = "pve-manager/8.4.0/test"
+        elif args[0].endswith("openssl"):
+            result = cert
+        elif args[0].endswith("pveum"):
+            op = args[1:3]
+            if op == ["user", "list"]:
+                result = json.dumps(users)
+            elif op == ["user", "add"]:
+                users.append(dict(userid=args[3], comment=args[5]))
+            elif op == ["acl", "modify"]:
+                assert "PVEAuditor" in args
+            elif op == ["user", "token"]:
+                if args[3] == "add":
+                    name = args[5]
+                    tokens[name] = dict(tokenid=name, comment=args[9], privsep=1)
+                    result = json.dumps(
+                        {"full-tokenid": args[4] + "!" + name, "value": "new-fixture"}
+                    )
+                elif args[3] == "list":
+                    result = json.dumps(list(tokens.values()))
+                elif args[3] == "remove":
+                    del tokens[args[5]]
+                else:
+                    raise AssertionError
+            else:
+                raise AssertionError
+        return SimpleNamespace(stdout=result, exit_status=0)
+
+    @asynccontextmanager
+    async def automation(api, session, device, ip, *, confirmed):
+        assert device == ("server", "p2") and ip == "192.0.2.2"
+        async def operation(op, **fields):
+            return helper.collection_operation(dict(op=op, **fields))
+
+        yield SimpleNamespace(operation=operation), AsyncMock()
+
+    monkeypatch.setattr(helper, "subprocess", SimpleNamespace(run=remote, DEVNULL=-3))
+
+    state = SimpleNamespace(
+        collector=engine,
+        services=None,
+        ssh_broker=SimpleNamespace(automation=automation),
+    )
+    jobs = DeploymentJobs()
+    session = SimpleNamespace(token="session", subject="sa")
+
+    async def run():
+        def request(revision=rev, rid="p2", ip="192.0.2.2"):
+            return RequestTarget("rule0", revision, rid, ip)
+
+        async def submit(action, target):
+            result = await jobs.start(state, session, target, action)
+            with pytest.raises(KeyError):
+                jobs.status(SimpleNamespace(token="other"), result["job"])
+            await asyncio.gather(*jobs.tasks)
+            status = jobs.status(session, result["job"])
+            assert "fixture" not in repr(status)
+            return status
+
+        with pytest.raises(PermissionError):
+            await submit("rotate", request(rid="p1", ip="192.0.2.1"))
+        with pytest.raises(Conflict):
+            await submit("deploy", request(ip="192.0.2.9"))
+        check = await submit("inspect", request())
+        assert not check["error"] and check["completed"] == len(check["steps"])
+        assert not users and not tokens
+        result = await submit("deploy", request())
+        assert not result["error"] and result["completed"] == len(result["steps"])
+        assert engine.account_secret(code, "token-server:p2") == "new-fixture"
+        assert set(tokens) == {"read"}
+        assert (
+            engine.snapshot()[0].trusted_certificate("server", "p2", "192.0.2.2")
+            == cert
+        )
+        with pytest.raises(Conflict):
+            await submit("deploy", request())
+        current = request(result["revision"])
+        with pytest.raises(Conflict):
+            await submit("deploy", current)
+        engine.drivers["proxmox"].return_value = [dict(quality="auth_error")]
+        failed = await submit("rotate", current)
+        assert failed["error"] and set(tokens) == {"read"}
+        assert engine.snapshot()[1] == result["revision"]
+        engine.drivers["proxmox"].return_value = [dict(quality="ok")]
+        rotated = await submit("rotate", current)
+        assert not rotated["error"] and len(tokens) == 1 and "read" not in tokens
+        assert engine.technical_identity(account)["username"] == "test@pve!read"
+        cfg, _ = engine.snapshot()
+        assert engine._stored_access(
+            cfg, code, "server", "p2"
+        ).username == "test@pve!" + next(iter(tokens))
+        assert engine.account_secret(code, "token-server:p1") == "original-fixture"
+
+    asyncio.run(run())

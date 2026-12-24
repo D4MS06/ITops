@@ -48,6 +48,9 @@ def test_shared_forms(browser_loop):
             "shared_ui",
             "shared_download",
             "shared_remote_actions",
+            "shared_device_repository",
+            "shared_terminal",
+            "shared_ssh_policies",
             "shared_collectors",
             "shared_device_editor",
             "shared_device_editor_controller",
@@ -95,11 +98,21 @@ def test_shared_forms(browser_loop):
             Object.defineProperty(crypto,"randomUUID",{value:undefined});
             window.state = {sessionSubject:"sa"};
             window.writes=[];
-            window.requestJson = async (path,options) => path.endsWith("/agent_script") ?
+            window.requestJson = async (path,options) =>
+                path==="/devices/server/p1" ? {device_type:"server",id:"p1",ip:"192.0.2.7",name:"PVE1"} :
+                path==="/devices/server/p1/terminal-setup" ? (window.setupCalled=true,window.failSSH=false,{step:"ready",method:"key"}) :
+                path==="/devices/server/p1/terminal-config" ? {address:"192.0.2.7",port:22,roles:[],eligible_roles:[]} :
+                path.endsWith("/agent_script") ?
                 {script:options.body} : ["/collectors/profiles","/collectors/settings","/collectors/assignments","/collectors/credentials","/collectors/device_mode"].includes(path) ?
                 (writes.push(JSON.parse(options.body)),{revision:2}) : path.endsWith("/cycle") ? (window.cycleRequest=JSON.parse(options.body),{ok:1,error:0,skipped:0}) :
                 path.endsWith("/schedule") ? {revision:1,paused:false,schedule:{targets:1,last_cycle:100,next_cycle:115,next_collection:160}} :
-                path.endsWith("/catalog") ? {revision:1,agent_scripts:{rule1:{system:"proxmox",credential_id:"vault"}},types:[{code:"switch",label:"Switch",systems:["Synology DSM","Linux"]}], devices:[{module:"switch",type:"Synology DSM",id:"x",ip:"192.0.2.1",name:"Syno-Info"}]} : path.endsWith("/supervision")?{items:[{code:"fixture",name:"Syno-Info",outcome:"success",started:42}]}: path.endsWith("/probe")?(JSON.parse(options.body).approve_certificate==="AB:CD"?{quality:"ok",revision:2}:
+                path.endsWith("/deployments") ? (window.deployed=JSON.parse(options.body),
+                    {job:"test",steps:deployed.action==="inspect"?["SSH","API"]:["SSH","API","Coffre"],completed:0,done:false}) :
+                path.endsWith("/deployments/test") && (window.failSSH||(window.deployed.id==="p3"&&!deployed.session_password)) ? {steps:["SSH","API"],completed:0,done:true,error:"Accès SSH refusé",remedy:window.remedy||"setup",revision:1} :
+                path.endsWith("/deployments/test") ? {steps:deployed.action==="inspect"?["SSH","API"]:["SSH","API","Coffre"],completed:deployed.action==="inspect"?2:3,done:true,revision:1} :
+                path.endsWith("/catalog") ? {revision:1,deployments:{rule1:{label:"Lecture seule",targets:[
+                    {id:"p1",name:"PVE1",ip:"192.0.2.7",configured:false},{id:"p3",name:"PVE3",ip:"192.0.2.9",configured:false},{id:"p2",name:"PVE2",ip:"192.0.2.8",configured:true}
+                ]}},agent_scripts:{rule1:{system:"proxmox",credential_id:"vault"}},types:[{code:"switch",label:"Switch",systems:["Synology DSM","Linux"]}], devices:[{module:"switch",type:"Synology DSM",id:"x",ip:"192.0.2.1",name:"Syno-Info"}]} : path.endsWith("/supervision")?{items:[{code:"fixture",name:"Syno-Info",outcome:"success",started:42}]}: path.endsWith("/probe")?(JSON.parse(options.body).approve_certificate==="AB:CD"?{quality:"ok",revision:2}:
                 {quality:"tls_untrusted",certificate:{name:"pve.test",expires:"2030-01-01",fingerprint:"AB:CD"},revision:1}): path.includes("runs") ?
                 {summary:{success:{count:1,average_ms:10}},runs:[{code:"fixture",started:1,duration_ms:10,outcome:"success"}]} :
                 path.includes("history") ? [3,2,1].map(n=>({observed_at:n,values:[
@@ -291,6 +304,126 @@ def test_shared_forms(browser_loop):
         page.click("[name=settings]")
         page.click("[name=navigate][value=assignments]")
         assert not page.locator("[name=agentScript]").count()
+        page.click('[data-tree-action="deploy"]')
+        assert page.locator("#deploy-body [data-tree-select-row]").first.is_checked()
+        assert not page.locator("#deploy-body [data-tree-select-row]").last.is_checked()
+        assert not page.locator("#deploy-body [data-tree-action=rotate]").count()
+        page.evaluate("window.failSSH=true")
+        page.click("[name=deploy]")
+        page.click("[data-itops-confirm-ok]")
+        report=page.get_by_role("dialog").filter(has_text="Suivi du déploiement")
+        page.wait_for_function("document.querySelectorAll('[data-step=failed]').length===2")
+        first=report.locator("[data-operation-log] > div").first
+        assert not page.locator("[data-deploy-list]").locator("xpath=ancestor::form").locator("[data-step]").count()
+        first.locator("[name=settingsSSH]").click()
+        page.get_by_role("dialog").filter(has_text="Configurer le terminal SSH").get_by_role("button",name="Annuler").click()
+        first.locator("[name=configureSSH]").click()
+        page.get_by_role("button",name="Préparer la connexion",exact=True).click()
+        page.wait_for_function("window.setupCalled")
+        page.wait_for_function("document.querySelectorAll('[data-step=done]').length===2")
+        assert page.evaluate("deployed.action")=="inspect" and page.evaluate("deployed.id")=="p1"
+        assert first.locator("[data-step=waiting]").count()==1
+        assert first.locator("[data-step=active]").count()==0
+        assert "Contrôles réussis" in first.inner_text()
+        assert not first.locator("[data-step=failed],[name=configureSSH],[name=settingsSSH]").count()
+        assert report.locator("[name=configureSSH]").count()==1
+        assert report.locator("[data-step=failed]").count()==1
+        second=report.locator("[data-operation-log] > div").last
+        page.evaluate("window.remedy='manual'")
+        second.locator("[name=retrySSH]").click()
+        second.locator("[name=configureSSH]").wait_for(state="detached")
+        second.locator("[data-step=failed]").wait_for()
+        assert second.locator("[data-step=waiting]").count()==2
+        assert "Le contrôle a échoué" in second.inner_text()
+        assert not second.locator("[name=configureSSH],[name=settingsSSH]").count()
+        assert second.locator("[name=retrySSH]").count()==1
+        page.evaluate("window.remedy='restricted'")
+        second.locator("[name=retrySSH]").click()
+        second.locator("[name=prepareCollection]").wait_for()
+        assert not second.locator("[name=configureSSH],[name=settingsSSH]").count()
+        page.evaluate("window.remedy='elevate'")
+        second.locator("[name=retrySSH]").click()
+        page.locator(".credential-prompt-dialog [name=session_password]").fill("test-only")
+        page.get_by_role("button", name="Autoriser pour cet hôte").click()
+        second.locator("[data-step=done]").first.wait_for()
+        assert page.evaluate("deployed.id==='p3' && deployed.session_password==='test-only'")
+        assert first.locator("[data-step=done]").count()==2
+        report.get_by_role("button",name="Retour à la sélection").click()
+        page.locator("#deploy-body [data-tree-select-row]").first.check()
+        page.click('[name=deploy]')
+        page.click("[data-itops-confirm-ok]")
+        page.wait_for_function("document.querySelectorAll('[data-step=done]').length===3")
+        assert page.evaluate("deployed")==dict(assignment="rule1",revision=1,id="p1",ip="192.0.2.7",action="deploy",confirmed=True)
+        page.get_by_role("button",name="Retour à la sélection").click()
+        page.click("[name=finish]")
+        page.evaluate("""async () => {
+            window.setupSteps=[];
+            const device={device_type:"server",device_subtype:"ProxmoxVE",id:"p1",name:"PVE1",ip:"192.0.2.7"};
+            const access=[{code:"network_equipment",granted:true,permissions:[
+                "ssh_manage_keys","ssh_manage_privileges","credentials_manage","ssh_verify_hosts","ssh_connect","ssh_elevate","ssh_deploy_keys"
+            ]}];
+            const actions=[{target_kind:"builtin",target_value:"ssh",action_key:"ssh"}];
+            const policy={dtype:"server",os:"ProxmoxVE",linux_server:true,id:"p1",ip:device.ip,configured:true,enabled:true,enrollment:true};
+            const repo={getSchema:()=>({actions}),loadSchema:async()=>{},sshPolicies:async()=>({devices:[policy]}),
+                prepareTerminal:async (d,p)=>{
+                setupSteps.push(p.enrollment);
+                if(!p.restricted_setup || p.login!=="installer")throw Error("scope");
+                if(p.enrollment==="preview")return {step:"enrollment",allow_admin:true,address:d.ip,port:22,token:"test"};
+                if(p.password!=="temporary"||p.session_password!=="session"||p.scope!=="test")throw Error("credentials");
+                if(!p.install_sudo)return {step:"sudo_required",address:d.ip,port:22,token:"test",
+                    target:{distribution:"debian",version:"13",codename:"trixie",arch:"amd64"},bundles:["a".repeat(64)]};
+                if(p.offline_bundle!=="a".repeat(64))throw Error("offline");
+                return {step:"ready",method:"personal"};
+            }};
+            const ssh=NMPSharedSSHPolicies;
+            await ssh.loadPreparationTargets(repo,access);
+            if(ssh.preparationActions(device,actions,access)[0]?.id!=="ssh-prepare"||
+                ssh.preparationActions(device,actions,[]).length||ssh.preparationActions(device,[],access).length||
+                ssh.preparationActions({...device,device_subtype:"Windows"},actions,access).length||
+                ssh.preparationActions({...device,ip:"192.0.2.10"},actions,access).length)throw Error("Eligibility");
+            window.currentActions=()=>ssh.preparationActions(device,actions,access,NMPCollectors.detailActions([device]));
+            window.prepared=ssh.prepareDevice(repo,device,access,document.body,()=>window.redrawn=true);
+
+        }""")
+        page.fill("[name=itops_prompt_value]", "installer")
+        page.press("[name=itops_prompt_value]", "Enter")
+        for password in ("temporary", "session"):
+            page.fill(".credential-prompt-dialog input", password)
+            page.press(".credential-prompt-dialog input", "Enter")
+        assert page.locator("select[name=bundle]").input_value()=="a"*64
+        assert "trixie amd64" in page.locator("[name=command]").input_value()
+        page.locator("form").filter(has=page.locator("select[name=bundle]")).locator("button[type=submit]").click()
+        page.get_by_role("button",name="Installer sudo et continuer").click()
+        page.evaluate("prepared")
+        page.click("[name=deployPrepared]")
+        assert page.locator("[data-deploy-list] [data-tree-select-row]").count()==1
+        assert "PVE1" in page.locator("[data-deploy-list]").inner_text()
+        page.click("[name=finish]")
+        assert page.evaluate("setupSteps")==["preview","install","install"]
+        assert page.evaluate("redrawn && currentActions().map(a=>a.id)")==["device:collection"]
+        page.evaluate("""async () => {
+            const original=window.requestJson;
+            window.restoreRequests=()=>{window.requestJson=original;};
+            window.requestJson=(path,options)=>path.endsWith("/catalog")?
+                {revision:1,devices:[{module:"server",id:"p1",name:"PVE1",ip:"192.0.2.7"}],
+                    types:[{code:"server",label:"Serveur",systems:["Linux"]}]}:
+                path.endsWith("/visible-targets")?{targets:[["device","server","p1"]]}:original(path,options);
+            await NMPCollectors.configureDevice({device_type:"server",id:"p1",ip:"192.0.2.7"},()=>{});
+        }""")
+        assert page.locator("[data-target] [name=record_id]").input_value()=="p1"
+        assert page.locator("[data-target] [name=record_id]").is_disabled()
+        page.locator("form").filter(has=page.locator("[data-target]")).locator("[name=cancel]").click()
+        page.evaluate("NMPCollectors.loadTargets()")
+        assert page.evaluate("currentActions().map(a=>a.id)")==["snmp:details"]
+        page.evaluate("restoreRequests()")
+        page.evaluate("NMPSharedUi.notifications.dismiss('deploy-ssh')")
+        page.evaluate("""() => {
+            const box=document.createElement("div");
+            NMPSharedUi.progress.render(box,{label:"Test",total:5,completed:3});
+            if(box.querySelector("progress").value!==3)throw Error("progress");
+            NMPSharedUi.progress.render(box,{label:"Test",steps:["SSH","API","Coffre"],completed:1,error:"Échec"});
+            if(!box.querySelector("[data-step=failed]")||!box.querySelector("[data-step=waiting]"))throw Error("steps");
+        }""")
         icon=page.locator('[data-tree-action="agentScript"]')
         icon.wait_for(timeout=4000)
         assert icon.count()==1
@@ -478,6 +611,12 @@ def test_shared_forms(browser_loop):
         page.select_option("[name=token_target]", "server:host")
         page.fill("[name=token_secret]", "first-fixture")
         page.evaluate("() => {window.open=(...args)=>window.opened=args;}")
+        page.evaluate("""() => Object.defineProperty(navigator, "clipboard", {
+            configurable:true, value:{writeText:async value=>{window.copied=value;}}
+        }) && true""")
+        page.click("[name=copy_login]", timeout=3000)
+        assert page.evaluate("window.copied") == "test@pve!read"
+        page.evaluate("() => { delete navigator.clipboard; }")
         page.click("[name=open_interface]")
         assert page.evaluate("window.opened") == ["https://192.0.2.3:8006/", "_blank", "noopener,noreferrer"]
         assert page.input_value("[name=token_secret]") == "first-fixture"
@@ -532,6 +671,12 @@ def test_shared_forms(browser_loop):
         assert page.is_disabled("[name=token_target]")
         assert page.is_visible("[name=open_interface]")
         assert not page.locator("[name=token_type]").count()
+        page.evaluate("() => {Object.defineProperty(navigator,'clipboard',{configurable:true,value:null});}")
+        page.click("[name=copy_login]", timeout=3000)
+        assert page.locator("[name=token_login]").evaluate(
+            "el => el.readOnly && el.selectionStart === 0 && el.selectionEnd === el.value.length && !!el.value"
+        )
+        page.evaluate("() => {delete navigator.clipboard;}")
         page.fill("[name=token_secret]", "replacement-fixture")
         page.click("[name=confirm_token]")
         assert page.evaluate("identity.readTokens().tokens")=={"server:host":"replacement-fixture"}

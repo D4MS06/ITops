@@ -145,7 +145,7 @@
                 `/devices/${encodeURIComponent(row.dtype)}/${encodeURIComponent(row.id)}/ssh-withdrawal`,
                 payload ? {method:"POST",body:JSON.stringify(payload),errorPresentation:"inline",showGlobalLoading:false}
                         : {cache:"no-store",errorPresentation:"inline"}),
-            sshPolicies: () => requestJson("/ssh/policies", {cache:"no-store"}),
+            sshPolicies: (options={}) => requestJson("/ssh/policies", {...options,cache:"no-store"}),
             changeSSHPolicy: payload => requestJson("/ssh/policies", {
                 method:"POST", body:JSON.stringify(payload), errorPresentation:"inline"}),
             sshAccounts: () => requestJson("/ssh/accounts", { cache: "no-store" }),
@@ -161,6 +161,10 @@
             elevateTerminal: (device, session_password) => requestJson(
                 `/devices/${encodeURIComponent(device.device_type)}/${encodeURIComponent(device.id)}/terminal-elevate`,
                 {method:"POST",body:JSON.stringify({session_password}),errorPresentation:"inline"}),
+            sudoBuilder: () => requestJson("/ssh/prerequisites/sudo-builder", {cache:"no-store",errorPresentation:"inline"}),
+            importPrerequisite: (device, file) => requestJson(
+                `/devices/${encodeURIComponent(device.device_type)}/${encodeURIComponent(device.id)}/ssh-prerequisites`,
+                {method:"POST",headers:{"Content-Type":"application/zip"},body:file,errorPresentation:"inline"}),
             prepareTerminal: (device, payload) => requestJson(
                 `/devices/${encodeURIComponent(device.device_type)}/${encodeURIComponent(device.id)}/terminal-setup`,
                 {method:"POST",body:JSON.stringify(payload),errorPresentation:"inline",showGlobalLoading:false}),
