@@ -99,6 +99,12 @@ def test_shared_forms(browser_loop):
             window.state = {sessionSubject:"sa"};
             window.writes=[];
             window.requestJson = async (path,options) =>
+                path==="/devices/server/p3" ? {device_type:"server",id:"p3",ip:"192.0.2.9",name:"PVE3"} :
+                path==="/devices/server/p3/terminal-setup" ? (JSON.parse(options.body).enrollment==="preview"
+                    ? {step:"enrollment",allow_admin:true,address:"192.0.2.9",port:22,token:"test"}
+                    : (window.remedy="elevate",{step:"ready",method:"personal"})) :
+                path==="/devices/server/p3/terminal-config" ? {address:"192.0.2.9",port:22,roles:[],eligible_roles:["admin"],personal_roles:{},admin_eligible:["admin"]} :
+                path==="/devices/server/p3/ssh-personal" ? (window.policySaved=JSON.parse(options.body),window.remedy="restricted",{ok:true}) :
                 path==="/devices/server/p1" ? {device_type:"server",id:"p1",ip:"192.0.2.7",name:"PVE1"} :
                 path==="/devices/server/p1/terminal-setup" ? (window.setupCalled=true,window.failSSH=false,{step:"ready",method:"key"}) :
                 path==="/devices/server/p1/terminal-config" ? {address:"192.0.2.7",port:22,roles:[],eligible_roles:[]} :
@@ -337,12 +343,33 @@ def test_shared_forms(browser_loop):
         assert "Le contrôle a échoué" in second.inner_text()
         assert not second.locator("[name=configureSSH],[name=settingsSSH]").count()
         assert second.locator("[name=retrySSH]").count()==1
-        page.evaluate("window.remedy='restricted'")
+        page.evaluate("window.remedy='policy'")
         second.locator("[name=retrySSH]").click()
+        second.locator("[name=policySSH]").click()
+        page.locator("[name=personal_0]").select_option("admin")
+        page.locator("[name=prepareLinux]").uncheck()
+        page.get_by_role("dialog").filter(has_text="Configurer l’accès SSH · PVE3").get_by_role("button",name="Enregistrer",exact=True).click()
+        page.locator(".credential-prompt-dialog [name=session_password]").fill("test-only")
+        page.locator(".credential-prompt-dialog").get_by_role("button",name="Enregistrer",exact=True).click()
+        second.locator("[name=policySSH]").wait_for(state="detached")
+        assert page.evaluate("policySaved.roles.admin===true && deployed.action==='inspect' && deployed.id==='p3'")
+        assert first.locator("[data-step=done]").count()==2
         second.locator("[name=prepareCollection]").wait_for()
         assert not second.locator("[name=configureSSH],[name=settingsSSH]").count()
-        page.evaluate("window.remedy='elevate'")
+        page.evaluate("window.remedy='policy'")
         second.locator("[name=retrySSH]").click()
+        second.locator("[name=policySSH]").click()
+        page.locator("[name=personal_0]").select_option("admin")
+        assert page.locator("[name=prepareLinux]").is_checked()
+        page.get_by_role("dialog").filter(has_text="Configurer l’accès SSH · PVE3").get_by_role("button",name="Enregistrer",exact=True).click()
+        page.fill(".credential-prompt-dialog input", "session")
+        page.press(".credential-prompt-dialog input", "Enter")
+        page.fill("[name=itops_prompt_value]", "installer")
+        page.press("[name=itops_prompt_value]", "Enter")
+        for password in ("temporary", "session"):
+            page.fill(".credential-prompt-dialog input", password)
+            page.press(".credential-prompt-dialog input", "Enter")
+        page.wait_for_function("window.remedy==='elevate'")
         page.locator(".credential-prompt-dialog [name=session_password]").fill("test-only")
         page.get_by_role("button", name="Autoriser pour cet hôte").click()
         second.locator("[data-step=done]").first.wait_for()

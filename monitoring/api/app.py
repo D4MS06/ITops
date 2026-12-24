@@ -50,6 +50,7 @@ from monitoring.services.custom_service_diagnostics import (
     build_custom_service_text_encoding_audit,
 )
 from monitoring.services.module_permissions import (
+    MODULE_PERMISSION_LABELS,
     can_manage_owned_custom_service,
     custom_service_module_code,
     normalize_module_permissions,
@@ -5092,16 +5093,21 @@ def _register_devices_routes(app: FastAPI, get_services, require_session, requir
     from monitoring.api.ssh_routes import ssh_router
     terminal_routes = ssh_router()
 
-    def can_configure_terminal(api, session, *, setup=False):
-        manager = getattr(api, "logs", None)
-        subject = getattr(session, "subject", "")
-        if not subject or not hasattr(manager, "subject_effective_module_permissions"):
-            return False
-        grants = manager.subject_effective_module_permissions(subject=subject, module_code="network_equipment")
+    def missing_terminal_permissions(api, session, *, setup=False, policies=False):
         required = {"ssh_manage_keys", "ssh_verify_hosts", "credentials_manage"}
         if setup:
             required.update(("ssh_deploy_keys", "ssh_connect"))
-        return required.issubset(grants)
+        if policies:
+            required.add("ssh_manage_privileges")
+        manager = getattr(api, "logs", None)
+        subject = getattr(session, "subject", "")
+        if not subject or not hasattr(manager, "subject_effective_module_permissions"):
+            return required
+        grants = manager.subject_effective_module_permissions(subject=subject, module_code="network_equipment")
+        return required.difference(grants)
+
+    def can_configure_terminal(api, session, *, setup=False):
+        return not missing_terminal_permissions(api, session, setup=setup)
 
     def terminal_context(api, session, device_type, device_id, *, setup=False):
         if not can_configure_terminal(api, session, setup=setup):
@@ -5134,14 +5140,19 @@ def _register_devices_routes(app: FastAPI, get_services, require_session, requir
             raise HTTPException(422, str(exc)) from exc
         return {"ok": True}
 
-    def require_ssh_privileges(api, session):
-        if not can_configure_terminal(api, session) or not api.logs.subject_has_module_permission(
-                subject=session.subject, module_code="network_equipment", permission="ssh_manage_privileges"):
-            raise HTTPException(403, "Configuration des accès nominatifs interdite.")
+    def require_ssh_privileges(api, session, *, describe_missing=False):
+        missing = missing_terminal_permissions(api, session, policies=True)
+        if missing:
+            if not describe_missing:
+                raise HTTPException(403, "Configuration des accès nominatifs interdite.")
+            raise HTTPException(403, detail=[
+                {"loc": ["permissions", code], "msg": MODULE_PERMISSION_LABELS[code]}
+                for code in sorted(missing)
+            ])
 
     @terminal_routes.get("/ssh/policies")
     def ssh_policies(api: ApiServices = Depends(get_services), session=Depends(require_session)):
-        require_ssh_privileges(api, session)
+        require_ssh_privileges(api, session, describe_missing=True)
         state = api.logs.ssh_policies()
         return dict(state, version_token=_stable_version_token(state))
 

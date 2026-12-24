@@ -271,6 +271,8 @@ Le niveau avec privilèges associe `ssh_connect`, `ssh_elevate` et `ssh_role_adm
 
 ## Politiques d’accès SSH
 
+Si l’ouverture des politiques est refusée, ITops affiche les droits effectifs manquants sur Équipements réseau. Un administrateur habilité peut ouvrir **Configurer les permissions** et sélectionner les droits à ajouter à son rôle. Ils s’appliquent à tous les membres du rôle. L’éditeur utilise la sauvegarde versionnée des rôles et conserve les droits existants. La lecture du module est implicite et la gestion des identifiants inclut leur consultation. Après enregistrement, le portail rouvre les politiques et vérifie les droits auprès du serveur. En cas de sélection partielle, seuls les droits encore manquants apparaissent.
+
 Dans le portail, ouvrir Coffre de secrets → Politiques d’accès SSH. Le gestionnaire du coffre doit disposer dans Équipements réseau de la gestion des identifiants, des clés et de la vérification des empreintes, ainsi que de « Configurer les accès nominatifs et sudo ». Ce dernier droit est explicite (`ssh_manage_privileges`). Il n’accorde aucune élévation de session. Les modifications nécessitent le mot de passe de session et la version de l’inventaire affiché.
 
 1. Vérifier les rôles. Le rôle de connexion doit avoir `ssh_connect`. Pour proposer Administrateur, ce même rôle doit aussi avoir `ssh_elevate`.

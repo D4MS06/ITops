@@ -164,6 +164,10 @@ class CollectionConfirmationRequired(AutomationDenied):
     """The caller must confirm their ITops password for this device."""
 
 
+class CollectionPolicyRequired(AutomationDenied):
+    """The effective SSH policy cannot authorize collection yet."""
+
+
 class PersonalAutomationDenied(AutomationDenied):
     """Personal terminal setup cannot resolve this automation refusal."""
 
@@ -186,8 +190,10 @@ def authorized_terminal(*, manager, devices, subject, row, fields, actions, chec
         from monitoring.services.ssh_personal import collection_login, personal_connection
         if row["ip"] != binding.address or elevated:
             raise PermissionError
-        if binding.method != "personal" or not binding.can_elevate:
-            raise PersonalAutomationDenied("Vérifiez la politique SSH nominative et le droit d’élévation.")
+        if binding.method != "personal":
+            raise CollectionPolicyRequired("Accès SSH partagé. Configurez un accès nominatif avec élévation pour votre rôle.")
+        if not binding.can_elevate:
+            raise CollectionPolicyRequired("Accès nominatif sans élévation. Vérifiez la politique de cet équipement et le droit d’élévation du rôle.")
         if binding.root_keys:
             raise PersonalAutomationDenied("Migration des clés root gérées requise. Conservez votre accès de secours.")
         if binding.su_path:

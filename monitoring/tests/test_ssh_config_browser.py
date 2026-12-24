@@ -105,6 +105,51 @@ def test_ssh_config_form(browser_loop):
         assert p.evaluate("saved.enabled && saved.roles.join(',') === 'tech' && saved.port === 22 && saved.policy === 'confirm'")
         assert not p.locator('[name=hostKey]').count()
         p.add_script_tag(path=web/"shared_ssh_policies.js")
+        p.add_script_tag(path=web/"shared_admin_controller.js")
+        p.evaluate("""async()=>{
+            const host=document.createElement("section");
+            document.body.append(host);
+            const role={code:"admin",label:"Admin",version_token:"v1",sort_order:3,module_codes:["network_equipment","other"],
+                module_permissions:{network_equipment:["read","ssh_connect"],other:["read"]}};
+            const previous=window.fetch;
+            const required={ssh_manage_privileges:"Configurer les accès nominatifs et sudo",ssh_verify_hosts:"Valider les empreintes SSH"};
+            window.fetch=async(path,options)=>{
+                if(path==="/ssh/policies"){
+                    const detail=Object.entries(required).filter(([code])=>!role.module_permissions.network_equipment.includes(code))
+                        .map(([code,msg])=>({loc:["permissions",code],msg}));
+                    return Response.json({detail},{status:403});
+                }
+                if(path!=="/admin/roles/admin"||options.method!=="PUT")throw Error("unexpected");
+                window.grant=JSON.parse(options.body);
+                Object.assign(role,window.grant);
+                return Response.json(role);
+            };
+            const repo={sshPolicies:opts=>NMPSharedApi.requestJson("/ssh/policies",opts)};
+            const mount=async(admin)=>{
+                host.innerHTML="<section>Chargement</section>";
+                await NMPSharedSSHPolicies.mount(host,repo,{configurePermissions:admin?(missing,active)=>
+                    NMPSharedAdminController.openPermissionGrant({missing,role,active,moduleCode:"network_equipment",
+                        moduleLabel:"Équipements réseau",requestJson:NMPSharedApi.requestJson,invalidateAdminData:()=>{},
+                        onSaved:()=>mount(true)}):null});
+            };
+            host.innerHTML="<section>Chargement</section>";
+            await NMPSharedSSHPolicies.mount(host,{sshPolicies:async()=>{throw Error("Service indisponible");}});
+            if(host.textContent!=="Service indisponible"||host.querySelector("button"))throw Error("wrong fallback");
+            await mount(false);
+            if(host.querySelector("button")||!host.textContent.includes(required.ssh_verify_hosts))throw Error("permissions");
+            await mount(true);
+            window.finishGrant=()=>{host.remove();window.fetch=previous;};
+        }""")
+        p.locator('[data-action="configure-permissions"]').click()
+        assert not p.locator('[name=grant_0]').is_checked()
+        p.locator('[name=grant_0]').check()
+        p.locator('form').filter(has=p.locator('[name=grant_0]')).locator('button[type=submit]').click()
+        p.wait_for_function("window.grant && !document.querySelector('[name=grant_0]')")
+        assert p.evaluate("grant.version_token==='v1' && grant.sort_order===3 && grant.module_permissions.other.join()==='read'")
+        assert p.evaluate("grant.module_permissions.network_equipment.join()==='read,ssh_connect,ssh_manage_privileges'")
+        assert p.get_by_text("Valider les empreintes SSH",exact=True).count()==1
+        assert not p.get_by_text("Configurer les accès nominatifs et sudo",exact=True).count()
+        p.evaluate("finishGrant()")
         p.evaluate("""async () => {
             const state = {eligible_roles:["tech"],admin_eligible:[],version_token:"v1",rules:[],
                 devices:[{id:"1",name:"Test",dtype:"server",os:"Linux",ip:"127.0.0.1",

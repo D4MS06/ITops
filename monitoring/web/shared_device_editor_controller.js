@@ -54,11 +54,13 @@
         } });
     }
 
-    async function openPersonalSSH({form, credentialRepository, typeCode, id, name, normalizeErrorMessage, onSaved, wizard=false, managed=false, onPrepare}) {
+    async function openPersonalSSH({form, credentialRepository, typeCode, id, name, normalizeErrorMessage, onSaved, wizard=false, managed=false, onPrepare, collectionAddress}) {
         const config = await credentialRepository.terminalConfig(typeCode, id);
         if (!form.isConnected) return;
         const ui = window.NMPSharedUi;
         const field = ui.createFieldMarkup;
+        if (collectionAddress && config.address !== collectionAddress)
+            throw Error("Adresse SSH modifiée. Actualisez les affectations.");
         const roles = config.eligible_roles;
         const levels = {deny:"interdit",user:"standard",admin:"administrateur"};
         const needsKey = !config.enrollment_key && roles.some(role =>
@@ -77,7 +79,8 @@
                         config.personal_roles[role] === false ? "user" : "none"})).join("")}
                 ${wizard ? field({key:"prepareLinux",label:managed ? "Réparer et vérifier les accès Linux" : "Préparer et vérifier les accès Linux",
                     inputType:"checkbox",uncheckedValue:null,checked:!managed,
-                    help:"Avec un rôle nominatif, ITops proposera la préparation après enregistrement. L’activation de l’accès root par clé reste à confirmer."})
+                    help:collectionAddress ? "Pour la collecte, votre rôle doit autoriser l’élévation. La préparation vérifie sudo restreint et conserve les accès de secours." :
+                        "Avec un rôle nominatif, ITops proposera la préparation après enregistrement. L’activation de l’accès root par clé reste à confirmer."})
                     : field({key:"publicKey",label:"Clé publique d’inscription",readOnly:true,
                         multiline:true,value:config.enrollment_key || "Disponible après le premier enregistrement."})}
                 <p>Interdit bloque l’accès par ITops. Hériter réapplique les politiques ou, en leur absence, les accès partagés. Les comptes déjà créés restent sur le serveur.</p>
@@ -112,7 +115,7 @@
             if (!result) return;
             modal.close("saved");
             ui.notifications.show({kind:"success",message:"Accès nominatifs enregistrés."});
-            await onSaved?.();
+            if (!collectionAddress || !run) await onSaved?.();
             if (wizard) {
                 if (run && form.isConnected) await onPrepare();
                 return;

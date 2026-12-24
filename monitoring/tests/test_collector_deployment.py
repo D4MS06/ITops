@@ -27,11 +27,25 @@ def test_ssh_failure_diagnostics():
     assert "fixture" not in ssh_failure(PermissionError("fixture"))
 
 
+@pytest.mark.parametrize("method, message", [("key", "partagé"), ("personal", "sans élévation")])
+def test_collection_policy_before_connection(monkeypatch, method, message):
+    from monitoring.services import device_action_policy
+    from monitoring.services.ssh_terminal import CollectionPolicyRequired, authorized_terminal
+
+    monkeypatch.setattr(device_action_policy, "active_builtin_accesses", lambda **kw: {"ssh"})
+    binding = SimpleNamespace(method=method, address="192.0.2.7", can_elevate=False)
+    manager = SimpleNamespace(resolve_ssh_binding=lambda **kw: binding)
+    with pytest.raises(CollectionPolicyRequired, match=message):
+        authorized_terminal(manager=manager, devices=None, subject="test", fields=[], actions=[],
+                            row=dict(device_type="server", id="p1", ip=binding.address), automation=True)
+
+
 def test_ssh_remedies():
     import asyncssh
     from monitoring.services.collector_deployment import ssh_remedy
-    from monitoring.services.ssh_terminal import PersonalAutomationDenied
+    from monitoring.services.ssh_terminal import CollectionPolicyRequired, PersonalAutomationDenied
 
+    assert ssh_remedy(CollectionPolicyRequired("rôle")) == "policy"
     assert ssh_remedy(PersonalAutomationDenied("nominatif")) == "manual"
     assert ssh_remedy(asyncssh.HostKeyNotVerifiable("host")) == "settings"
     assert ssh_remedy(asyncssh.PermissionDenied("key")) == "restricted"

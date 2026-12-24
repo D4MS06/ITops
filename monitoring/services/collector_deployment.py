@@ -16,7 +16,7 @@ from monitoring.services.collector_service import Conflict, device_key
 from monitoring.services.proxmox_deployment import ProxmoxDeployment
 from monitoring.services.ssh_sessions import ConcurrentSession
 from monitoring.services.ssh_terminal import (
-    AutomationDenied, CollectionConfirmationRequired, CollectionSetupRequired, PersonalAutomationDenied,
+    AutomationDenied, CollectionPolicyRequired, CollectionConfirmationRequired, CollectionSetupRequired, PersonalAutomationDenied,
 )
 from monitoring.services.ssh_personal import EnrollmentDenied
 
@@ -121,6 +121,8 @@ def ssh_remedy(exc):
         return "retry"
     if isinstance(exc, CollectionConfirmationRequired):
         return "elevate"
+    if isinstance(exc, CollectionPolicyRequired):
+        return "policy"
     if isinstance(exc, PersonalAutomationDenied):
         return "manual"
     if isinstance(exc, asyncssh.HostKeyNotVerifiable):

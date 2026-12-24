@@ -27690,6 +27690,37 @@ async function handleNoCodeModalSubmit(form) {
     return false;
 }
 
+async function openSSHPolicies() {
+    await openConfigurationWorkspace("Politiques d’accès SSH", ({root}) =>
+        window.NMPSharedSSHPolicies.mount(root,window.NMPDeviceRepository.create({requestJson}),{
+            configurePermissions:hasGlobalAdminRole() ? async (missing,current)=>{
+                const token=state.token;
+                const active=()=>current() && token===state.token && hasGlobalAdminRole();
+                invalidateAdminData(["roles"]);
+                await loadAdministrationData({includeModules:false,includeRoles:true,includeUsers:false});
+                if(!active())return;
+                const code=String(state.sessionRoleCode||"").trim().toLowerCase();
+                const role=state.adminData.roles.find(r=>r.code===code);
+                if(!role?.version_token)throw Error("Rôle introuvable. Actualisez votre session.");
+                window.NMPSharedAdminController.openPermissionGrant({
+                    role,moduleCode:"network_equipment",moduleLabel:"Équipements réseau",
+                    missing,requestJson,invalidateAdminData,active,
+                    onSaved:async()=>{
+                        window.NMPSharedUi.notifications.show({key:"ssh-permissions",kind:"success",message:"Permissions du rôle enregistrées."});
+                        state.moduleAccessLoaded=false;
+                        try {
+                            await loadPortalModules({forceRefresh:true});
+                        } catch {
+                            window.NMPSharedUi.notifications.show({key:"ssh-permissions",kind:"error",
+                                message:"Permissions enregistrées. Actualisez le portail pour recharger les droits des modules."});
+                        }
+                        if(active())await openSSHPolicies();
+                    }
+                });
+            } : null,
+        }));
+}
+
 async function openRolesModal(options = {}) {
     await loadAdministrationData({ includeModules: true, includeRoles: true, includeUsers: false });
     state.adminData.roleNavigationEntities = null;
@@ -28075,8 +28106,7 @@ topMenuPanel.addEventListener("click", async (event) => {
             return;
         }
         if (action === "menu:security:ssh-policies") {
-            await openConfigurationWorkspace("Politiques d’accès SSH", ({root}) =>
-                window.NMPSharedSSHPolicies.mount(root, window.NMPDeviceRepository.create({requestJson})));
+            await openSSHPolicies();
             return;
         }
         if (action === "menu:security:ssh") {

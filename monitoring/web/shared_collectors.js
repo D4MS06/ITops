@@ -667,6 +667,7 @@
                 const actions=[];
                 if(status.error&&status.completed===0){
                     const remedy=status.remedy||"setup";
+                    if(remedy==="policy")actions.push({name:"policySSH",label:"Configurer la politique SSH",run:()=>configureSSH(target,report,recheck,"policy")});
                     if(remedy==="restricted")actions.push({name:"prepareCollection",label:"Préparer Linux · sudo restreint",run:()=>configureSSH(target,report,recheck,"restricted")});
                     if(remedy==="setup")actions.push({name:"configureSSH",label:"Configurer l’accès SSH",run:()=>configureSSH(target,report,recheck)});
                     if(remedy==="settings"||remedy==="setup")actions.push({name:"settingsSSH",label:"Droits et clé d’hôte",run:()=>configureSSH(target,report,recheck,true)});
@@ -694,7 +695,14 @@
                 if(!active())return;
                 if(device.ip!==target.ip||device.device_type!==typeCode||String(device.id)!==String(id))
                     throw Error("La fiche a changé. Actualisez les affectations.");
-                if(settings==="restricted"){
+                if(settings==="policy"){
+                    await window.NMPDeviceEditorController.openPersonalSSH({
+                        form:report.body,credentialRepository:repo,typeCode,id,name:device.name,
+                        wizard:true,collectionAddress:device.ip,normalizeErrorMessage:window.NMPSharedApi.normalizeErrorMessage,
+                        onSaved:()=>recheck("Politique SSH enregistrée."),
+                        onPrepare:()=>active()&&configureSSH(target,report,recheck,"restricted")
+                    });
+                }else if(settings==="restricted"){
                     if(await window.NMPSharedTerminal.prepareCollection(repo,device,active)&&active())
                         await recheck("Préparation Linux vérifiée.");
                 }else if(settings){

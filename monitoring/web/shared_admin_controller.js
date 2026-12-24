@@ -210,6 +210,46 @@
         return false;
     }
 
+    async function saveRole(requestJson, invalidateAdminData, editCode, payload) {
+        await requestJson(editCode ? `/admin/roles/${encodeURIComponent(editCode)}` : "/admin/roles", {
+            method:editCode ? "PUT" : "POST", errorPresentation:"inline",
+            body:JSON.stringify({...payload, code:editCode || payload.code}),
+        });
+        invalidateAdminData(["roles","users"]);
+    }
+
+    function openPermissionGrant({role, moduleCode, moduleLabel, missing, requestJson, invalidateAdminData, active, onSaved}) {
+        const ui = window.NMPSharedUi;
+        const controls = ui.formControls;
+        const escape = window.NMPSharedApi.escapeHtml;
+        const current = role.module_permissions?.[moduleCode] || [];
+        const pending = missing.filter(([code]) => !current.includes(code));
+        if (!pending.length) throw Error("Le rôle possède déjà ces droits. Vérifiez le rôle affecté au compte et l’activation du module.");
+        const modal = ui.shell.createChildModal({
+            title:"Configurer les permissions · " + moduleLabel,
+            bodyMarkup:`<form class="modal-form">
+                <p>Les droits sélectionnés seront accordés à tous les membres du rôle <strong>${escape(role.code)}</strong>.</p>
+                <p class="muted">Les droits accordés impliquent la lecture du module.${pending.some(([code])=>code==="credentials_manage") ? " La gestion des identifiants inclut la consultation des secrets." : ""}</p>
+                ${pending.map(([,label],i)=>ui.createFieldMarkup({key:"grant_"+i,label,inputType:"checkbox",uncheckedValue:null})).join("")}
+                ${controls.createFeedbackMarkup({data:{feedback:""}})}
+                ${controls.createModalActionsMarkup({buttons:[{preset:"cancel"},{preset:"save"}]})}
+            </form>`,
+        });
+        const form=modal.body.querySelector("form");
+        controls.createController({form,onSubmit:async()=>{
+            if(!active())throw Error("La session ou la page a changé.");
+            const additions=pending.filter((_,i)=>form.elements["grant_"+i].checked).map(([code])=>code);
+            if(!additions.length)throw Error("Sélectionnez au moins un droit.");
+            await saveRole(requestJson,invalidateAdminData,role.code,{
+                label:role.label, version_token:role.version_token, sort_order:role.sort_order,
+                module_codes:[...new Set([...role.module_codes,moduleCode])],
+                module_permissions:{...role.module_permissions,[moduleCode]:[...new Set([...current,...additions])]},
+            });
+            modal.close("saved");
+            if(active())await onSaved();
+        }});
+    }
+
     async function handleModalSubmit(form, options = {}) {
         if (!(form instanceof HTMLFormElement)) {
             return false;
@@ -233,15 +273,7 @@
                 const parsed = parseRoleForm(form);
                 const editCode = normalizeLower(parsed?.editCode);
                 const payload = parsed?.payload || fallbackParseRoleForm(form).payload;
-                await requestJson(editCode ? `/admin/roles/${encodeURIComponent(editCode)}` : "/admin/roles", {
-                    method: editCode ? "PUT" : "POST",
-                    errorPresentation: "inline",
-                    body: JSON.stringify({
-                        ...payload,
-                        code: editCode || payload.code,
-                    }),
-                });
-                invalidateAdminData(["roles", "users"]);
+                await saveRole(requestJson, invalidateAdminData, editCode, payload);
                 await openRolesModal();
             }, { feedback: feedbackNode(documentRef, "modal-role-feedback"), normalizeErrorMessage });
             return true;
@@ -274,6 +306,7 @@
     }
 
     window.NMPSharedAdminController = {
+        openPermissionGrant,
         handleModalClick,
         handleModalSubmit,
     };

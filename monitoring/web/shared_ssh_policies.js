@@ -196,12 +196,12 @@
         }
     }
 
-    async function mount(root, repo) {
+    async function mount(root, repo, {configurePermissions}={}) {
         const initial = root.firstElementChild;
         let state;
         let compatible;
         async function load() {
-            const next = await repo.sshPolicies();
+            const next = await repo.sshPolicies({errorPresentation:"inline"});
             const inventory = next.devices.map(d=>({id:d.id,device_type:d.dtype,device_subtype:d.os}));
             const targets = await window.NMPRemoteActions.sshTargets(repo,inventory);
             compatible = new Set(targets.map(d=>d.id));
@@ -230,10 +230,28 @@
         try {
             await load();
         } catch (error) {
-            if (initial && root.firstElementChild === initial) {
-                initial.textContent = "Vérifiez les droits de gestion des identifiants, des clés, des empreintes et le droit « Configurer les accès nominatifs et sudo » dans Équipements réseau.";
+            if (!initial || root.firstElementChild !== initial) return;
+            const missing=Object.entries(error.fieldErrors||{})
+                .filter(([name])=>/^permissions\.[a-z_]+$/.test(name))
+                .map(([name,label])=>[name.split(".")[1],label]);
+            if(error.status===403 && missing.length){
+                const escape=window.NMPSharedApi.escapeHtml;
+                const action=configurePermissions ? ui.createActionButtonMarkup({
+                    action:"configure-permissions",label:"Configurer les permissions",type:"button"
+                }) : "<p>Demandez ces droits à un administrateur.</p>";
+                ui.shell.replaceContent(initial,`<p role="alert">Droits manquants dans Équipements réseau</p>
+                    <ul>${missing.map(([,label])=>`<li>${escape(label)}</li>`).join("")}</ul>${action}`);
+                const button=initial.querySelector('[data-action="configure-permissions"]');
+                if(button)button.onclick=async()=>{
+                    button.disabled=true;
+                    try{await configurePermissions(missing,()=>initial.isConnected&&root.firstElementChild===initial);}
+                    catch(e){ui.notifications.show({key:"ssh-permissions",kind:"error",message:e.message});}
+                    finally{button.disabled=false;}
+                };
+                return;
             }
-            throw error;
+            initial.textContent = error.message || "Impossible de charger les politiques SSH.";
+            return;
         }
         if (root.firstElementChild !== initial) return;
         const levelLabel = (role,mode) => mode === "user" && state.role_admin?.includes(role)

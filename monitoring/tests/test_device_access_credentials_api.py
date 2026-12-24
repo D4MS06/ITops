@@ -183,8 +183,18 @@ def test_terminal_config_requires_explicit_rights_and_current_revision(monkeypat
     personal = "/devices/switch/1/ssh-personal"
     params = dict(roles={"tech": False}, session_password="session",
                   version_token=client.get(url).json()["version_token"])
-    assert client.put(personal, json=params).status_code == 403
-    assert client.get("/ssh/policies").status_code == 403
+    refused = client.put(personal, json=params)
+    assert refused.status_code == 403
+    assert isinstance(refused.json()["detail"], str)
+    denied = client.get("/ssh/policies")
+    assert denied.status_code == 403
+    assert denied.json()["detail"] == [
+        {"loc": ["permissions", "ssh_manage_privileges"], "msg": "Configurer les accès nominatifs et sudo"}
+    ]
+    grants.remove("ssh_verify_hosts")
+    denied = client.get("/ssh/policies")
+    assert {item["loc"][1] for item in denied.json()["detail"]} == {"ssh_verify_hosts", "ssh_manage_privileges"}
+    grants.add("ssh_verify_hosts")
     setup_url = "/devices/switch/1/terminal-setup"
     install = dict(enrollment="install", session_password="session")
     assert client.post(setup_url, json=install).status_code == 403
