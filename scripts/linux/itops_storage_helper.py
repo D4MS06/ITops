@@ -125,7 +125,6 @@ def ensure_smb_mount(payload: dict) -> dict:
             [
                 "[Unit]",
                 f"Description=ITops SMB automount {target_id}",
-                "After=network-online.target",
                 "",
                 "[Automount]",
                 f"Where={mount_path}",

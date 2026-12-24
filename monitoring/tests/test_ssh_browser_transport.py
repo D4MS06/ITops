@@ -17,7 +17,7 @@ from fastapi.staticfiles import StaticFiles
 from monitoring.api.ssh_routes import register_ssh_routes
 from monitoring.repositories.mariadb_ssh_repository import ConnectionBinding
 from monitoring.services.device_service import DeviceService
-from monitoring.tests.test_ssh_config_browser import browser_loop
+from monitoring.tests.test_ssh_config_browser import browser_loop as browser_loop
 
 
 class LocalServer(asyncssh.SSHServer):
@@ -308,6 +308,18 @@ def test_terminal_in_browser(browser_endpoint):
         page.get_by_role("button", name="Utiliser le mot de passe").click()
         page.get_by_role("button", name="Local1", exact=True).wait_for()
         page.wait_for_function("document.querySelector('.xterm-rows')?.textContent.includes('ready>')")
+        # The last row must fit inside the content area, even after resizing.
+        def check_terminal_bounds():
+            page.wait_for_function("""() => {
+                const terminal = document.querySelector('.ssh-screen:not([hidden]) .xterm');
+                const screen = terminal?.querySelector('.xterm-screen');
+                if (!screen || !screen.clientHeight) return false;
+                const area = terminal.getBoundingClientRect();
+                const grid = screen.getBoundingClientRect();
+                return grid.bottom <= area.bottom + 0.5 && grid.right <= area.right + 0.5;
+            }""", timeout=2500)
+
+        check_terminal_bounds()
         replay = page.evaluate("""() => new Promise(resolve => {
             const socket = new WebSocket((location.protocol === "https:" ? "wss://" : "ws://") + location.host + "/terminal/ws");
             socket.onopen = () => socket.send(window.used);
@@ -319,6 +331,13 @@ def test_terminal_in_browser(browser_endpoint):
         page.locator('[name=palette]').select_option("green")
         page.locator("form").filter(has=page.locator("[name=fontSize]")).locator("button[type=submit]").click()
         page.wait_for_function("document.querySelector('.xterm-screen').parentElement.style.backgroundColor === 'rgb(6, 21, 15)' || document.querySelector('.xterm-rows').style.fontSize === '18px' || getComputedStyle(document.querySelector('.xterm-rows')).fontSize === '18px'")
+        original_viewport = page.viewport_size
+        for height in (631, 745, 910):
+            page.set_viewport_size({"width": 960, "height": height})
+            page.evaluate("() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))")
+            check_terminal_bounds()
+        page.set_viewport_size(original_viewport)
+        check_terminal_bounds()
         page.locator(".xterm-screen").click()
         page.keyboard.press("ArrowUp")
         page.keyboard.type("abc")
@@ -374,9 +393,11 @@ def test_terminal_in_browser(browser_endpoint):
         page.locator(".credential-prompt-dialog button[type=submit]").click()
         page.get_by_role("button", name="ADMIN · Local3", exact=True).wait_for()
         assert page.locator(".ssh-workspace.ssh-admin").count() == 1
+        check_terminal_bounds()
         page.get_by_role("button", name="Quitter le mode administrateur").click()
         assert page.get_by_role("button", name="Local3", exact=True).get_attribute("aria-pressed") == "true"
         assert not page.locator(".ssh-workspace.ssh-admin").count()
+        check_terminal_bounds()
         page.evaluate("openConsole('4')")
         page.get_by_role("button", name="Passer administrateur").click()
         page.locator("[name=session_password]").fill("confirm")

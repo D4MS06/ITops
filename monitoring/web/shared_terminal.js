@@ -105,7 +105,6 @@
         indicator = button(document.querySelector(".nav-actions"), "SSH", () => select(current));
         indicator.hidden = true;
         observer = new ResizeObserver(fit);
-        observer.observe(workspace);
         document.addEventListener("click", event => {
             if (event.target.closest("[data-top-menu-button], #top-menu-panel, #cards-grid")) hide();
         }, true);
@@ -149,7 +148,9 @@
 
     function select(entry) {
         if (!entry || entries.get(entry.key) !== entry) return;
+        observer.disconnect();
         current = entry;
+        observer.observe(entry.container);
         updatePrivileges();
         workspace.hidden = false;
         for (const item of entries.values()) {
@@ -174,6 +175,7 @@
         const ws = entry.socket;
         if (explicit && ws?.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ close: true }));
         ws?.close();
+        observer.unobserve(entry.container);
         entry.term.dispose();
         entry.container.remove();
         entry.tab.remove();
